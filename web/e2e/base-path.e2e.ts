@@ -1,7 +1,8 @@
 import { expect, test } from "./fixtures";
 
 // A second server on the same node, under BASE_PATH with SITE_NAME set (scripts/e2e.sh,
-// docs/CONFIG.md "Site"). Every page, file, API call, live channel and link is under the base.
+// docs/CONFIG.md "Site address and name"). Every page, file, API call, live channel and link is
+// under the base.
 const site = process.env["E2E_BASE_PATH_URL"] ?? "";
 const base = new URL(site || "http://x/").pathname;
 const NAME = "Example explorer";
