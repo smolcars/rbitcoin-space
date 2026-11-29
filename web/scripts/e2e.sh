@@ -69,8 +69,9 @@ eval "$(python3 "$regtest" env | sed 's/^/export /')"
 # node. Every limit is at its default: each test names itself as a separate client in
 # X-Forwarded-For (e2e/fixtures.ts), which the server reads only from the proxy named here. The block
 # table lives in the run's directory, so the mining pages have data and nothing outlives the run.
+# `exec`, so the PID `$!` gives a caller that runs it in the background is the server's own.
 serve() {
-  env -i PATH="$PATH" LISTEN_ADDR=127.0.0.1:0 WEB_DIR="$run/dist" LOG_FORMAT=json \
+  exec env -i PATH="$PATH" LISTEN_ADDR=127.0.0.1:0 WEB_DIR="$run/dist" LOG_FORMAT=json \
     TRUSTED_PROXY_HEADER=X-Forwarded-For TRUSTED_PROXIES=127.0.0.1 LOG_CLIENT_ADDR=true \
     REGTEST_RPC_HOST="$REGTEST_RPC_HOST" REGTEST_RPC_PORT="$REGTEST_RPC_PORT" \
     REGTEST_RPC_USER="$REGTEST_RPC_USER" REGTEST_RPC_PASSWORD="$REGTEST_RPC_PASSWORD" \

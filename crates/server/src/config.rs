@@ -680,7 +680,8 @@ impl Config {
             Some(_) => {
                 return Err(format!(
                     "BASE_PATH must be / and up to {MAX_BASE_PATH} characters of segments of \
-                     letters, digits, '-', '_', '.' and '~', with no trailing /: /explorer"
+                     letters, digits, '-', '_', '.' and '~', with no trailing /, and not a \
+                     probe's path (/healthz, /readyz): /explorer"
                 ));
             }
         };
@@ -727,7 +728,10 @@ fn base_path(v: &str) -> bool {
     let Some(rest) = v.strip_prefix('/') else {
         return false;
     };
+    // The probes answer at the root under any base path; a base that is one of them would take
+    // its request first, and a monitor would read the home page as the probe.
     v.len() <= MAX_BASE_PATH
+        && !matches!(v, "/healthz" | "/readyz")
         && rest.split('/').all(|seg| {
             !seg.is_empty()
                 && seg != "."
@@ -1088,7 +1092,13 @@ mod tests {
     #[test]
     fn base_path_is_the_root_unless_set_to_clean_segments() {
         assert_eq!(parse(&[]).unwrap().base_path, "");
-        for good in ["/explorer", "/a/b", "/space-1.2_x~y"] {
+        for good in [
+            "/explorer",
+            "/a/b",
+            "/space-1.2_x~y",
+            "/healthz/x",
+            "/readyz2",
+        ] {
             assert_eq!(parse(&[("BASE_PATH", good)]).unwrap().base_path, good);
         }
         let long = format!("/{}", "a".repeat(MAX_BASE_PATH - 1));
@@ -1108,6 +1118,8 @@ mod tests {
             "/a%20b",
             "/\"a",
             "https://example.com/a",
+            "/healthz",
+            "/readyz",
             &format!("/{}", "a".repeat(MAX_BASE_PATH)),
         ] {
             let e = parse(&[("BASE_PATH", bad)]).unwrap_err();
