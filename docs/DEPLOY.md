@@ -335,6 +335,7 @@ Tested with Caddy 2.11.9, with a certificate from a file in place of an automati
    |---|---|---|
    | Terminate TLS and redirect HTTP to HTTPS | Browsers switch features off on plain HTTP (the clipboard API among them), and anything on the path can read or change the pages | `listen 443 ssl`, `return 301 https://$host$request_uri` |
    | Forward every path unchanged, every network prefix included | The app, `/api`, `/app` and `/signet/…` are one site | `location / { proxy_pass http://127.0.0.1:8080; }` |
+   | Under a path of the host rather than its root, set `BASE_PATH` to it and forward that path unchanged, prefix kept | The server serves everything under it and writes it into every link ([`CONFIG.md`](CONFIG.md#site-address-and-name)) | `location /explorer/ { proxy_pass http://127.0.0.1:8080; }` with `BASE_PATH=/explorer` |
    | Pass `Host` as the browser sent it, port included | `/app/ws` refuses an upgrade whose `Origin` is not that host ([`SECURITY.md`](SECURITY.md) rule 21) | `proxy_set_header Host $http_host;` |
    | Upgrade WebSockets on `/app/ws` and `/api/v1/ws`, under every prefix | Live blocks, mempool and followed transactions | `proxy_http_version 1.1;` and the `Upgrade` and `Connection` headers |
    | Keep an idle WebSocket open for at least 60 s | The server pings a quiet socket every 30 s (`WS_IDLE_TIMEOUT_SECS`) | `proxy_read_timeout` is 60 s by default |
@@ -348,7 +349,7 @@ Tested with Caddy 2.11.9, with a certificate from a file in place of an automati
 
 A CDN in front must also honour the server's `Cache-Control` (confirmed blocks are cacheable for long, live answers are `no-store`) and key pages on the whole URL, query string included, since a page's head names that page for link previews ([`FRONTEND.md`](FRONTEND.md#link-previews)).
 
-Whatever the proxy, set `SITE_URL` in `.env` to the site's public address (`https://explorer.example.com`), so a link pasted into a chat app shows the site's picture and not only text ([`CONFIG.md`](CONFIG.md#site-address)).
+Whatever the proxy, set `SITE_URL` in `.env` to the site's public address (`https://explorer.example.com`), so a link pasted into a chat app shows the site's picture and not only text ([`CONFIG.md`](CONFIG.md#site-address-and-name)).
 
 ### A proxy in a container
 

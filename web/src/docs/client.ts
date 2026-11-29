@@ -1,13 +1,16 @@
 // The docs pages' one script (web/docs.html). The pages read whole without it; it adds the theme
 // switch, copy buttons and the page menu, and shows the MCP actions where the server runs MCP.
 import { copyByCommand, copyText } from "../lib/copy";
+import { BASE_PATH, underBase } from "../lib/site";
 import { SITE } from "./pages";
 
 const root = document.documentElement;
 const main = document.querySelector<HTMLElement>(".docs-main");
 const status = document.querySelector<HTMLElement>(".copied");
+// The page's Markdown copy as the build names it, from the root; fetched under the base path.
 const mdPath = main?.dataset["md"] ?? "/docs.md";
-const mcpUrl = `${location.origin}/mcp`;
+const here = `${location.origin}${BASE_PATH}`;
+const mcpUrl = `${here}/mcp`;
 
 let toastTimer = 0;
 function say(text: string): void {
@@ -24,7 +27,7 @@ async function copy(text: string, done = "Copied"): Promise<void> {
 }
 
 function pageMarkdown(): Promise<string> {
-  return fetch(mdPath).then((r) => {
+  return fetch(underBase(mdPath)).then((r) => {
     if (!r.ok) throw new Error(String(r.status));
     return r.text();
   });
@@ -126,9 +129,9 @@ function headerHeight(): void {
 
 /** Examples name rbitcoin.space; on another server they name the one the reader is on. */
 function localExamples(): void {
-  if (location.origin === SITE || !/^https?:$/.test(location.protocol)) return;
+  if (here === SITE || !/^https?:$/.test(location.protocol)) return;
   for (const code of document.querySelectorAll<HTMLElement>("pre.code code")) {
-    code.textContent = (code.textContent ?? "").replaceAll(SITE, location.origin);
+    code.textContent = (code.textContent ?? "").replaceAll(SITE, here);
   }
 }
 
@@ -234,7 +237,7 @@ function pageMenu(): void {
 /** The MCP actions show only where this server runs MCP (`MCP_ENABLED`). */
 async function mcpActions(): Promise<void> {
   try {
-    const r = await fetch("/app/config");
+    const r = await fetch(underBase("/app/config"));
     const config: unknown = await r.json();
     if (typeof config !== "object" || config === null || !("mcp" in config)) return;
     if (config.mcp !== true) return;

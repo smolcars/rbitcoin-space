@@ -3,6 +3,7 @@ import { render } from "@solidjs/web";
 import "../../design/tokens.css";
 import "./styles/global.css";
 import { watchFiles } from "./lib/chunks";
+import { BASE_PATH } from "./lib/site";
 import { routes } from "./routes";
 import { Shell } from "./shell/Shell";
 
@@ -53,7 +54,7 @@ if (root) {
   void Promise.all([Promise.race([font, timeout]), ...styled]).then(([faces]) => {
     if (!faces.some((f) => f.status === "loaded")) useFallbackFonts();
     // The browser restores scroll on back and forward, as it did before the router could.
-    const Router = createRouter({ routes, scrollRestoration: false });
+    const Router = createRouter({ routes, base: BASE_PATH, scrollRestoration: false });
     render(() => <Router>{(page) => <Shell>{page.children}</Shell>}</Router>, root);
   });
 }

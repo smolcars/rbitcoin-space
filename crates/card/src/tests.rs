@@ -292,6 +292,9 @@ fn states() -> Vec<(&'static str, Card)> {
     ]
 }
 
+/// The name every fixture is drawn with.
+const SITE: &str = "rbitcoin.space";
+
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/cards")
 }
@@ -306,7 +309,7 @@ fn pixels(png: &[u8]) -> Vec<u8> {
 fn every_state_draws_as_its_fixture() {
     let write = std::env::var("CARD_FIXTURES").as_deref() == Ok("write");
     for (name, card) in states() {
-        let png = draw(&card);
+        let png = draw(&card, SITE);
         let path = fixtures().join(format!("{name}.png"));
         if write {
             std::fs::create_dir_all(fixtures()).unwrap();
@@ -334,8 +337,8 @@ fn every_state_draws_as_its_fixture() {
 #[test]
 fn the_same_card_gives_the_same_bytes_and_a_small_png() {
     for (name, card) in states() {
-        let png = draw(&card);
-        assert_eq!(png, draw(&card), "{name}");
+        let png = draw(&card, SITE);
+        assert_eq!(png, draw(&card, SITE), "{name}");
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(
             &png[16..24],
@@ -351,7 +354,7 @@ fn the_same_card_gives_the_same_bytes_and_a_small_png() {
 #[test]
 fn every_figure_fits_inside_the_margin() {
     for (name, card) in states() {
-        let px = pixels(&draw(&card));
+        let px = pixels(&draw(&card, SITE));
         let width = WIDTH as usize;
         for y in 100..440 {
             for x in 1150..width {
@@ -413,4 +416,30 @@ fn ten_bands_widen_to_twelve_with_the_lowest_kept_whole() {
     assert_eq!(Layers::new(&[7; 12], 2.0).fill, 1.0);
     assert_eq!(Layers::new(&[7; 12], f64::NAN).fill, 0.0);
     assert_eq!(Layers::new(&[7; 3], -1.0).bands[2], 7);
+}
+
+/// A long site name shrinks to fit beside the network's name and leaves the default's size as it
+/// was; the longest the server takes keeps a clear gap before the network.
+#[test]
+fn a_long_site_name_shrinks_and_never_reaches_the_network() {
+    use crate::layout::site_size as size;
+    assert_eq!(size(SITE, 600.0), 32.0);
+    let long = "W".repeat(40);
+    let s = size(&long, 600.0);
+    assert!(s < 32.0, "{s}");
+    assert!(crate::text::width(&long, s) * 1.08 <= 600.01, "{s}");
+    for (name, card) in states() {
+        let px = pixels(&draw(&card, &long));
+        let width = WIDTH as usize;
+        // Where the network's dot begins: right-aligned name at 1144, dot half a size before it.
+        let net = card.network.name();
+        let dot = 1144.0 - crate::text::width(net, 28.0) - 28.0 * 0.5 - 28.0 * 0.22;
+        let gap = (dot as usize - 24)..(dot as usize - 1);
+        for y in 30..80 {
+            for x in gap.clone() {
+                let i = (y * width + x) * 3;
+                assert_eq!(&px[i..i + 3], &[255, 255, 255], "{name}: ink at ({x}, {y})");
+            }
+        }
+    }
 }

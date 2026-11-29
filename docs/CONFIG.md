@@ -85,11 +85,13 @@ VTXO pages for Ark implementations, per network ([`ARK.md`](ARK.md)). Off unless
 |---|---|---|
 | `ONION_LOCATION` | unset | The site's onion service, `http://` and a v3 address (56 characters, `a`–`z` and `2`–`7`, then `.onion`), no path. When set, every HTML page carries `Onion-Location: <it><path and query>`, which Tor Browser offers to open; other answers do not. Any other form stops the server at startup. Tor Browser honours it only on an HTTPS page ([`DEPLOY.md`](DEPLOY.md#as-a-tor-onion-service)) |
 
-## Site address
+## Site address and name
 
 | Variable | Default | What it does |
 |---|---|---|
 | `SITE_URL` | unset | The site's public address, `http://` or `https://` and a host with an optional port, nothing after it but one `/` (dropped): `https://rbitcoin.space`. When set, every page's head carries a link preview picture (a transaction's and a block's own card, the site's picture for the rest) and the page's own address (`og:image`, `og:url` and the rest, [`FRONTEND.md`](FRONTEND.md#link-previews)), so a pasted link shows a large card; unset, the card is text only. Never taken from the request's `Host`, which a client chooses. Any other form stops the server at startup |
+| `SITE_NAME` | `rbitcoin.space` | What the site calls itself: the header, the footer, the end of every page title, `og:site_name` and the name drawn on transaction and block cards ([`FRONTEND.md`](FRONTEND.md#link-previews)). 1 to 40 printable ASCII characters, no space at either end; the pages escape it. The logo, the site's link preview picture and the public docs stay the project's. Any other value stops the server at startup |
+| `BASE_PATH` | unset (the root) | The path the whole site is served under, for a host that serves other things beside it: `/` and segments of letters, digits, `-`, `_`, `.` and `~`, with no trailing `/`, at most 128 characters: `/explorer`. Every page, file, API, socket, card and docs page moves under it (`/explorer/signet/api/…`), and every link, call and address the site writes names it; anything else on the host is a 404 the server answers, but `/healthz` and `/readyz`, which answer at the root as well, for the image's health check and monitors. The limits, the request log and `Onion-Location` read the path beneath it. Under a base path the docs pages are served from memory without their `.br` and `.gz` copies. Any other value stops the server at startup |
 
 ## Logging
 

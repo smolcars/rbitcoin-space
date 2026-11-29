@@ -9,6 +9,12 @@ export default defineConfig({
   plugins: [docs(), precompress({ own: true })],
   // public/ is the explorer build's to copy.
   publicDir: false,
+  // Under BASE_PATH the site moves at run time, after the build. A page's files from the root are
+  // moved by the server (crates/server/src/pages.rs); scripts and stylesheets name the files
+  // beside them relatively, so they load from wherever they were loaded from.
+  experimental: {
+    renderBuiltUrl: (file, { hostType }) => (hostType === "html" ? `/${file}` : { relative: true }),
+  },
   build: {
     outDir: "dist",
     emptyOutDir: false,

@@ -52,6 +52,10 @@ pub struct ServerStarting<'a> {
     pub onion_location: Option<&'a str>,
     /// `SITE_URL`, or null when unset. The site's public address.
     pub site_url: Option<&'a str>,
+    /// `SITE_NAME`, or its default.
+    pub site_name: &'a str,
+    /// `BASE_PATH`, empty for the root.
+    pub base_path: &'a str,
     pub max_body_bytes: usize,
     pub request_timeout_secs: u64,
     pub max_connections: usize,
@@ -1792,6 +1796,8 @@ mod tests {
                 cloudflare_web_analytics: false,
                 onion_location: None,
                 site_url: None,
+                site_name: "rbitcoin.space",
+                base_path: "",
                 max_body_bytes: 1,
                 request_timeout_secs: 1,
                 max_connections: 1,

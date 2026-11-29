@@ -1,6 +1,7 @@
 import { type Accessor, Show } from "solid-js";
 import { Link } from "../components/Link";
 import { paths } from "../lib/network";
+import { SITE_NAME, underBase } from "../lib/site";
 import { Logo } from "./Logo";
 import "./Footer.css";
 
@@ -14,7 +15,7 @@ export function Footer(props: {
         <div class="site-footer__brand">
           <Logo />
           <p>
-            <span class="site-footer__name">rbitcoin.space</span>
+            <span class="site-footer__name">{SITE_NAME}</span>
             <span class="muted">A block explorer for rbitcoin.</span>
           </p>
         </div>
@@ -35,7 +36,7 @@ export function Footer(props: {
               </Link>
             </Show>
             {/* The public docs are pages of their own, outside the app: the router lets them load. */}
-            <a class="tap" href="/docs" rel="external">
+            <a class="tap" href={underBase("/docs")} rel="external">
               Docs
             </a>
             <a

@@ -2,6 +2,7 @@
 import { useLocation } from "@solidjs/router";
 import { type Accessor, createContext, createEffect, createMemo, useContext } from "solid-js";
 import { NETWORK_NAMES, type Network, networkFromPath } from "./network";
+import { SITE_NAME } from "./site";
 
 /** Puts a part of a page on a network its path does not name (the decoder's transaction). */
 export const NetworkScope = createContext<Network | null>(null);
@@ -19,7 +20,7 @@ export function usePageTitle(title: () => string): void {
   const network = useNetwork();
   createEffect(
     () =>
-      `${network() === "mainnet" ? "" : `${NETWORK_NAMES[network()]}: `}${title()} | rbitcoin.space`,
+      `${network() === "mainnet" ? "" : `${NETWORK_NAMES[network()]}: `}${title()} | ${SITE_NAME}`,
     (text) => {
       document.title = text;
     },

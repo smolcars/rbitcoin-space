@@ -3,7 +3,11 @@
 //! copy; an address without one is the HTML, or the copy for a client whose `Accept` header
 //! prefers `text/markdown`, as an agent's can. Nothing here reads anything but those files.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
+
+use axum::body::Bytes;
 
 use axum::extract::{Request, State};
 use axum::http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE, LINK, VARY};
@@ -22,16 +26,66 @@ const MAX_PATH: usize = 256;
 #[derive(Clone)]
 pub(crate) struct Docs {
     files: ServeDir,
+    /// Under `BASE_PATH`, every page and copy with its links moved under it, read once at start
+    /// and keyed by its file's path (`/docs/limits.html`); `None` at the root, where the files
+    /// are served as built.
+    moved: Option<Arc<HashMap<String, Bytes>>>,
+    /// `BASE_PATH`, for the `Link` header's address.
+    base: Arc<str>,
 }
 
 impl Docs {
-    pub(crate) fn new(web_dir: &Path) -> Self {
+    pub(crate) fn new(web_dir: &Path, base: &str) -> Self {
         let files = ServeDir::new(web_dir)
             .precompressed_br()
             .precompressed_gzip()
             .append_index_html_on_directories(false);
-        Self { files }
+        let moved = (!base.is_empty()).then(|| Arc::new(moved(web_dir, base)));
+        Self {
+            files,
+            moved,
+            base: Arc::from(base),
+        }
     }
+}
+
+/// Every `.html` and `.md` file under `web_dir/docs`, and `docs.md`, with its links under `base`.
+fn moved(web_dir: &Path, base: &str) -> HashMap<String, Bytes> {
+    let mut out = HashMap::new();
+    let mut add = |file: &Path| {
+        let Ok(rel) = file.strip_prefix(web_dir) else {
+            return;
+        };
+        let (Some(rel), Ok(text)) = (rel.to_str(), std::fs::read_to_string(file)) else {
+            return;
+        };
+        let mut text = crate::pages::under_base(&text, base);
+        // A page's script reads the base path where the shell's does (`web/src/lib/site.ts`).
+        if rel.ends_with(".html")
+            && let Some(at) = text.find("<head>")
+        {
+            text.insert_str(
+                at + "<head>".len(),
+                &format!("<meta name=\"base-path\" content=\"{base}\" />"),
+            );
+        }
+        out.insert(format!("/{rel}"), Bytes::from(text));
+    };
+    add(&web_dir.join("docs.md"));
+    let mut dirs = vec![web_dir.join("docs")];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for path in entries.flatten().map(|e| e.path()) {
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "html" || e == "md") {
+                add(&path);
+            }
+        }
+    }
+    out
 }
 
 /// A docs address: the page's slug (`""` for the overview) and whether the address itself asks
@@ -138,16 +192,25 @@ pub(crate) async fn serve(State(docs): State<Docs>, req: Request) -> Response {
         (false, true) => "/docs/index.html".to_owned(),
         (false, false) => format!("/docs/{slug}.html"),
     };
-    let Ok(file_uri) = Uri::try_from(file) else {
-        return not_found();
+    let mut res = if let Some(moved) = &docs.moved {
+        let Some(bytes) = moved.get(&file) else {
+            return not_found();
+        };
+        // Its type as the file server would give it; the Markdown one is set below.
+        ([(CONTENT_TYPE, "text/html")], bytes.clone()).into_response()
+    } else {
+        let Ok(file_uri) = Uri::try_from(file) else {
+            return not_found();
+        };
+        let (mut parts, body) = req.into_parts();
+        parts.uri = file_uri;
+        let Ok(res) = docs.files.oneshot(Request::from_parts(parts, body)).await;
+        let res = res.into_response();
+        if res.status() == StatusCode::NOT_FOUND {
+            return not_found();
+        }
+        res
     };
-    let (mut parts, body) = req.into_parts();
-    parts.uri = file_uri;
-    let Ok(res) = docs.files.oneshot(Request::from_parts(parts, body)).await;
-    let mut res = res.into_response();
-    if res.status() == StatusCode::NOT_FOUND {
-        return not_found();
-    }
     let headers = res.headers_mut();
     if !by_address {
         headers.append(VARY, HeaderValue::from_static("accept"));
@@ -158,7 +221,8 @@ pub(crate) async fn serve(State(docs): State<Docs>, req: Request) -> Response {
             HeaderValue::from_static("text/markdown; charset=utf-8"),
         );
     } else if let Ok(link) = HeaderValue::from_str(&format!(
-        "<{md_path}>; rel=\"alternate\"; type=\"text/markdown\""
+        "<{}{md_path}>; rel=\"alternate\"; type=\"text/markdown\"",
+        docs.base
     )) {
         headers.insert(LINK, link);
     }

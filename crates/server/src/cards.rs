@@ -69,6 +69,8 @@ const BUILD_WAIT: Duration = Duration::from_secs(3);
 pub struct Cards {
     /// The site's static link preview picture, read at start from the built frontend.
     fallback: Option<Bytes>,
+    /// `SITE_NAME`, drawn on every card.
+    site: Arc<str>,
     slots: Semaphore,
     kept: Mutex<Kept>,
     /// Cards being built now, which identical requests wait for instead of building again.
@@ -191,12 +193,14 @@ impl Kept {
 
 impl Cards {
     /// `web_dir` holds the built frontend, whose `/assets` has the static picture.
-    pub fn new(web_dir: Option<&Path>) -> Self {
+    /// `site` is `SITE_NAME`, drawn on every card.
+    pub fn new(web_dir: Option<&Path>, site: &str) -> Self {
         let fallback = web_dir
             .and_then(|d| std::fs::read(d.join(crate::pages::IMAGE.trim_start_matches('/'))).ok())
             .map(Bytes::from);
         Self {
             fallback,
+            site: Arc::from(site),
             slots: Semaphore::new(DRAWS),
             kept: Mutex::default(),
             building: Mutex::default(),
@@ -248,7 +252,8 @@ impl Cards {
     {
         let _slot = self.slots.try_acquire().ok()?;
         let (card, settled) = tokio::time::timeout(BUILD_WAIT, build).await.ok()??;
-        let png = tokio::task::spawn_blocking(move || card::draw(&card))
+        let site = Arc::clone(&self.site);
+        let png = tokio::task::spawn_blocking(move || card::draw(&card, &site))
             .await
             .ok()?;
         let png = Bytes::from(png);
@@ -782,7 +787,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_build_every_request_left_leaves_nothing_behind_and_a_waiter_takes_over() {
-        let cards = Cards::new(None);
+        let cards = Cards::new(None, "rbitcoin.space");
         let key = |n: u32| Key::Block(Network::Mainnet, BlockId::Height(n));
         // Requests for distinct cards, each cancelled mid-build.
         for n in 0..5 {
@@ -809,7 +814,7 @@ mod tests {
     /// build outlives its hold. Counted in the map, the build still goes with its last waiter.
     #[test]
     fn a_build_goes_with_its_last_waiter_though_a_handle_outlives_it() {
-        let cards = Cards::new(None);
+        let cards = Cards::new(None, "rbitcoin.space");
         let key = Key::Block(Network::Mainnet, BlockId::Height(1));
         let (a, b) = (Waiting::new(&cards, &key), Waiting::new(&cards, &key));
         let handle = Arc::clone(&a.flight);

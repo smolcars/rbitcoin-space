@@ -19,9 +19,6 @@ use tokio::sync::Semaphore;
 use crate::config::Network;
 use crate::{ApiError, NetworkContext, esplora, lightning};
 
-/// Ends every title, as `usePageTitle` in `web/src/lib/page.ts` ends it.
-const SITE: &str = "rbitcoin.space";
-
 /// Block table reads for previews running at once, server-wide. Past it a block's head goes
 /// without its facts, so a flood of block paths holds at most this many of a store's readers.
 const STORE_READS: usize = 2;
@@ -32,7 +29,8 @@ const STORE_READS: usize = 2;
 /// address; a test holds the name to the file's hash (docs/FRONTEND.md, "Link previews").
 pub(crate) const IMAGE: &str = "/assets/preview-55449820.png";
 
-/// What the picture shows, for a reader who cannot see it.
+/// What the picture shows, for a reader who cannot see it. The picture is the project's, whatever
+/// `SITE_NAME` says.
 const IMAGE_ALT: &str = "The rbitcoin.space logo: a crab lifting a block of layers.";
 
 /// The narrow no-break space the frontend groups digits with (`NNBSP` in `lib/format.ts`).
@@ -41,8 +39,11 @@ const NNBSP: char = '\u{202f}';
 /// The built shell, read once at start, and what a head is made from.
 pub(crate) struct Pages {
     shell: Option<Shell>,
-    /// `SITE_URL`, without a trailing slash: the absolute addresses a picture card needs.
+    /// `SITE_URL` and `BASE_PATH`, without a trailing slash: the absolute addresses a picture card
+    /// needs.
     site: Option<String>,
+    /// `SITE_NAME`, escaped: it ends every title, as `usePageTitle` in `web/src/lib/page.ts` ends it.
+    name: String,
     networks: Vec<Arc<NetworkContext>>,
     reads: Semaphore,
 }
@@ -56,11 +57,19 @@ struct Shell {
 }
 
 impl Shell {
-    fn new(mut raw: String) -> Self {
+    /// The build's shell for a site called `name` (escaped) under `base` (`BASE_PATH`).
+    fn new(raw: &str, name: &str, base: &str) -> Self {
+        // The build names its files from the root. Under a base path they move with every route;
+        // the shell is our own build, so its only root paths are those attributes.
+        let mut raw = under_base(raw, base);
         // The page puts the release in its summary URLs, so a browser never answers one release's
         // page with another's cached miner (docs/FRONTEND.md, Block summaries).
         if let Some(at) = raw.find("</head>") {
             raw.insert_str(at, &revision_tag());
+        }
+        // The site's name and base path open the head, for `boot.js` to read before first paint.
+        if let Some(at) = raw.find("<head>") {
+            raw.insert_str(at + "<head>".len(), &site_tags(name, base));
         }
         let start = raw.find("<title>");
         let end = start.and_then(|s| {
@@ -68,11 +77,35 @@ impl Shell {
                 .find("</title>")
                 .map(|e| s + e + "</title>".len())
         });
-        Self {
-            title: start.zip(end),
-            raw,
-        }
+        // A page we cannot describe keeps the build's title: the site's name.
+        let title = start.zip(end).map(|(s, e)| {
+            let element = format!("<title>{name}</title>");
+            raw.replace_range(s..e, &element);
+            (s, s + element.len())
+        });
+        Self { title, raw }
     }
+}
+
+/// A page of our own build with every root path in its `src` and `href` attributes, and its
+/// Markdown links, moved under `base` (`BASE_PATH`). Only for files the build wrote: their only
+/// root paths are those, and nothing in them comes from a client or the chain.
+pub(crate) fn under_base(text: &str, base: &str) -> String {
+    if base.is_empty() {
+        return text.to_owned();
+    }
+    text.replace(" src=\"/", &format!(" src=\"{base}/"))
+        .replace(" href=\"/", &format!(" href=\"{base}/"))
+        .replace("](/", &format!("]({base}/"))
+}
+
+/// The `<meta>` elements naming the site and its base path, as `web/src/lib/site.ts` reads them.
+/// `name` is escaped; a base path holds nothing that needs it (`config::base_path`).
+fn site_tags(name: &str, base: &str) -> String {
+    format!(
+        "\n    <meta name=\"site-name\" content=\"{name}\" />\n    \
+         <meta name=\"base-path\" content=\"{base}\" />"
+    )
 }
 
 /// The `<meta>` element naming the commit the server was built from: 40 hex digits or `unknown`,
@@ -96,13 +129,18 @@ impl Pages {
     pub(crate) fn new(
         web_dir: Option<&Path>,
         site: Option<&str>,
+        name: &str,
+        base: &str,
         networks: Vec<Arc<NetworkContext>>,
     ) -> Self {
+        let mut escaped = String::new();
+        escape(name, &mut escaped);
         Self {
             shell: web_dir
                 .and_then(|d| std::fs::read_to_string(d.join("index.html")).ok())
-                .map(Shell::new),
-            site: site.map(str::to_owned),
+                .map(|raw| Shell::new(&raw, &escaped, base)),
+            site: site.map(|s| format!("{s}{base}")),
+            name: escaped,
             networks,
             reads: Semaphore::new(STORE_READS),
         }
@@ -650,7 +688,7 @@ fn escape(s: &str, out: &mut String) {
 
 /// Where a page is, for the picture card's absolute addresses.
 struct Address<'a> {
-    /// `SITE_URL`, checked at start: an origin with no trailing slash.
+    /// `SITE_URL` and `BASE_PATH`, checked at start: no trailing slash.
     site: &'a str,
     /// The request's path, as the client sent it.
     path: &'a str,
@@ -699,31 +737,32 @@ fn card(network: Network, rest: &str) -> Option<Card> {
 
 /// The title element and the preview tags that replace the build's `<title>`. With the site's
 /// address, a picture card; without it, a text card, as no absolute address can be written.
-fn render(network: Network, head: &Head, at: Option<&Address<'_>>) -> String {
+/// `site` is the site's name, escaped.
+fn render(network: Network, head: &Head, site: &str, at: Option<&Address<'_>>) -> String {
     let mut title = String::from(title_prefix(network));
     escape(&head.title, &mut title);
     let mut description = String::new();
     escape(&head.description, &mut description);
     let mut out = format!(
-        "<title>{title} | {SITE}</title>\n    \
+        "<title>{title} | {site}</title>\n    \
          <meta name=\"description\" content=\"{description}\" />\n    \
          <meta property=\"og:title\" content=\"{title}\" />\n    \
          <meta property=\"og:description\" content=\"{description}\" />\n    \
          <meta property=\"og:type\" content=\"website\" />\n    \
-         <meta property=\"og:site_name\" content=\"{SITE}\" />\n    "
+         <meta property=\"og:site_name\" content=\"{site}\" />\n    "
     );
     let Some(at) = at else {
         out.push_str("<meta name=\"twitter:card\" content=\"summary\" />");
         return out;
     };
-    let mut site = String::new();
-    escape(at.site, &mut site);
-    let mut url = site.clone();
+    let mut origin = String::new();
+    escape(at.site, &mut origin);
+    let mut url = origin.clone();
     escape(at.path, &mut url);
     if let Some(by) = at.by {
         let _ = write!(url, "?by={by}");
     }
-    let (mut image, mut alt) = (site.clone(), String::new());
+    let (mut image, mut alt) = (origin.clone(), String::new());
     match &at.card {
         Some(c) => {
             escape(&c.path, &mut image);
@@ -770,7 +809,10 @@ pub(crate) async fn page(State(pages): State<Arc<Pages>>, uri: Uri) -> Response 
                 by,
                 card: card(network, split(path).1),
             });
-            format!("{before}{}{after}", render(network, &head, at.as_ref()))
+            format!(
+                "{before}{}{after}",
+                render(network, &head, &pages.name, at.as_ref())
+            )
         }
         _ => shell.raw.clone(),
     };
@@ -886,7 +928,7 @@ mod tests {
             by: None,
             card: None,
         };
-        let html = render(Network::Mainnet, &tx(), Some(&at));
+        let html = render(Network::Mainnet, &tx(), "rbitcoin.space", Some(&at));
         assert!(html.contains(
             "content=\"https://rbitcoin.space/tx/&quot;&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;&amp;\""
         ));
@@ -934,7 +976,7 @@ mod tests {
                 alt: "a <b> & \"c\"".into(),
             }),
         };
-        let html = render(Network::Mainnet, &tx(), Some(&at));
+        let html = render(Network::Mainnet, &tx(), "rbitcoin.space", Some(&at));
         for tag in [
             "<meta property=\"og:image\" content=\"https://rbitcoin.space/app/card/tx/a.png\" />",
             "<meta name=\"twitter:image\" content=\"https://rbitcoin.space/app/card/tx/a.png\" />",

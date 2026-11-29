@@ -50,7 +50,7 @@ use axum::http::header::{
     ACCESS_CONTROL_EXPOSE_HEADERS, ACCESS_CONTROL_MAX_AGE, CACHE_CONTROL, CONTENT_SECURITY_POLICY,
     CONTENT_TYPE, HeaderName, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
 };
-use axum::http::{HeaderMap, HeaderValue, Method};
+use axum::http::{HeaderMap, HeaderValue, Method, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
@@ -321,6 +321,8 @@ pub struct App {
     /// Summarised once more at shutdown, so the last window's refusals are not lost.
     refusals: Arc<refusals::Refusals>,
     log_client_addr: bool,
+    /// `BASE_PATH`, which the connection-level limits read paths beneath.
+    base: Arc<str>,
 }
 
 impl App {
@@ -335,7 +337,10 @@ impl App {
             .merge(app_config::routes(config));
         let sockets = ws::Sockets::new(&config.ws, config.limits.request_timeout);
         // Link preview cards' slots and drawn pictures, for the whole server (`cards`).
-        let cards = Arc::new(cards::Cards::new(config.web_dir.as_deref()));
+        let cards = Arc::new(cards::Cards::new(
+            config.web_dir.as_deref(),
+            &config.site_name,
+        ));
         // One large-address join at the node at a time, for the whole server (`ledger`).
         let lane = Arc::new(tokio::sync::Semaphore::new(1));
         let mut enabled_networks = Vec::new();
@@ -420,6 +425,8 @@ impl App {
         let pages = Arc::new(pages::Pages::new(
             config.web_dir.as_deref(),
             config.site_url.as_deref(),
+            &config.site_name,
+            &config.base_path,
             enabled_networks.clone(),
         ));
         let contexts = enabled_networks.clone();
@@ -435,13 +442,11 @@ impl App {
                 .with_state(decoder),
         );
         let networks = Arc::new(enabled_networks);
-        app = app.route(
-            "/readyz",
-            get(move || {
-                let networks = Arc::clone(&networks);
-                async move { health::readyz(&networks) }
-            }),
-        );
+        let readyz = get(move || {
+            let networks = Arc::clone(&networks);
+            async move { health::readyz(&networks) }
+        });
+        app = app.route("/readyz", readyz);
         // `/<anything>/api/...` is an API call for a network we do not know, never a page.
         for path in API_PATHS {
             app = app.route(&format!("/{{network}}{path}"), any(not_found));
@@ -510,7 +515,7 @@ impl App {
                 )
                 .layer(axum::handler::Handler::with_state(
                     docs::serve,
-                    docs::Docs::new(dir),
+                    docs::Docs::new(dir, &config.base_path),
                 ));
                 let app = ["/docs", "/docs/", "/docs/{*page}", "/docs.md"]
                     .into_iter()
@@ -519,6 +524,13 @@ impl App {
                     .fallback_service(cache("no-cache").layer(pages))
             }
         };
+
+        // A path outside `BASE_PATH` reaches no route; refused here, inside the layers below, so
+        // its 404 is finished and logged as any other.
+        let base = Arc::<str>::from(config.base_path.as_str());
+        if !base.is_empty() {
+            app = app.layer(middleware::from_fn(outside_base));
+        }
 
         let csp = if config.cloudflare_web_analytics {
             CLOUDFLARE_CSP
@@ -541,7 +553,10 @@ impl App {
             ))
             .layer(middleware::map_response(move |res| finish(res, csp)))
             .layer(middleware::from_fn_with_state(
-                config.onion_location.clone().map(Arc::<str>::from),
+                config
+                    .onion_location
+                    .as_ref()
+                    .map(|o| Arc::<str>::from(format!("{o}{base}"))),
                 onion_location,
             ))
             .layer(middleware::from_fn(cors))
@@ -549,6 +564,14 @@ impl App {
                 request_log::RequestLogger::new(config, Arc::clone(&refusals)),
                 request_log::log_request,
             ));
+        // `BASE_PATH` comes off first, so every layer, route and handler sees the path it would
+        // see at the root. `Router::layer` runs after routing, so the router goes inside it.
+        let router = if base.is_empty() {
+            router
+        } else {
+            let strip = middleware::from_fn_with_state(Arc::clone(&base), base_path);
+            Router::new().fallback_service(tower::Layer::layer(&strip, router))
+        };
         Self {
             router,
             limiter,
@@ -557,6 +580,7 @@ impl App {
             networks: contexts,
             refusals,
             log_client_addr: config.log_client_addr,
+            base,
         }
     }
 
@@ -597,6 +621,7 @@ impl App {
             sockets.close_all();
         };
         let early = Arc::new(serve::Early {
+            base: self.base,
             limiter: self.limiter,
             refusals: Arc::clone(&self.refusals),
         });
@@ -708,6 +733,59 @@ fn refused_early(path: &str, refused: limits::Refused) -> Response {
     res
 }
 
+/// A path beneath `BASE_PATH`: `/explorer` and `/explorer/` are `/`, `/explorer/x` is `/x`; `None`
+/// for a path outside it. The root as base leaves every path as it is.
+pub(crate) fn beneath<'a>(base: &str, path: &'a str) -> Option<&'a str> {
+    if base.is_empty() {
+        return Some(path);
+    }
+    match path.strip_prefix(base)? {
+        "" => Some("/"),
+        rest if rest.starts_with('/') => Some(rest),
+        _ => None,
+    }
+}
+
+/// Marks a request for a path outside `BASE_PATH`, which [`outside_base`] refuses.
+#[derive(Clone, Copy)]
+struct OutsideBase;
+
+/// `BASE_PATH` taken off the request's path ([`beneath`]). A path outside it keeps its path and is
+/// marked, but for the probes, which stay at the root for the image's health check and monitors.
+async fn base_path(State(base): State<Arc<str>>, mut req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    match beneath(&base, path) {
+        Some(rest) => {
+            let target = match req.uri().query() {
+                Some(q) => format!("{rest}?{q}"),
+                None => rest.to_owned(),
+            };
+            // Part of a path and query that parsed once, so this parses too.
+            let mut parts = req.uri().clone().into_parts();
+            parts.path_and_query = target.parse().ok();
+            match Uri::from_parts(parts) {
+                Ok(uri) => *req.uri_mut() = uri,
+                Err(_) => {
+                    req.extensions_mut().insert(OutsideBase);
+                }
+            }
+        }
+        None if matches!(path, "/healthz" | "/readyz") => {}
+        None => {
+            req.extensions_mut().insert(OutsideBase);
+        }
+    }
+    next.run(req).await
+}
+
+/// The 404 for a request [`base_path`] marked.
+async fn outside_base(req: Request, next: Next) -> Response {
+    if req.extensions().get::<OutsideBase>().is_some() {
+        return not_found().await.into_response();
+    }
+    next.run(req).await
+}
+
 /// Last step for every response: errors through the error model, then the security headers.
 /// An error is `no-store` unless its route said otherwise: the same URL can succeed a moment later.
 /// `Onion-Location` on HTML answers when `ONION_LOCATION` is set: the same path and query on the
@@ -752,4 +830,23 @@ fn finished(res: Response, csp: &'static str) -> Response {
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     res
+}
+
+#[cfg(test)]
+mod base_tests {
+    use super::beneath;
+
+    #[test]
+    fn a_path_is_beneath_the_base_path_on_a_segment_boundary() {
+        assert_eq!(beneath("", "/tx/a"), Some("/tx/a"));
+        assert_eq!(beneath("/x", "/x"), Some("/"));
+        assert_eq!(beneath("/x", "/x/"), Some("/"));
+        assert_eq!(beneath("/x", "/x/tx/a"), Some("/tx/a"));
+        assert_eq!(beneath("/x", "/x//a"), Some("//a"));
+        assert_eq!(beneath("/a/b", "/a/b/c"), Some("/c"));
+        for outside in ["/", "/xy", "/xy/tx", "/tx/x", "/a", "/a/bc"] {
+            assert_eq!(beneath("/x", outside), None, "{outside}");
+        }
+        assert_eq!(beneath("/a/b", "/a"), None);
+    }
 }

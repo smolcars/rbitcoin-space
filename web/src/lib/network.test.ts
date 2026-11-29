@@ -37,6 +37,27 @@ describe("network paths", () => {
     expect(stripNetwork("")).toBe("/");
   });
 
+  it("puts every path under the base path and reads the network beneath it", () => {
+    const base = "/explorer";
+    for (const path of ["/", "/tx/ab", "/block/12/", "/mining"]) {
+      for (const net of NETWORKS) {
+        const placed = onNetwork(net, path, base);
+        expect(placed.startsWith(`${base}/`)).toBe(true);
+        expect(networkFromPath(placed, base)).toBe(net);
+        expect(stripNetwork(placed, base)).toBe(path);
+      }
+    }
+    expect(onNetwork("signet", "/tx/ab", base)).toBe("/explorer/signet/tx/ab");
+    expect(onNetwork("mainnet", "", base)).toBe("/explorer");
+    expect(onNetwork("regtest", "/decode", base)).toBe("/explorer/decode");
+    // The home page with and without its slash.
+    expect(stripNetwork("/explorer", base)).toBe("/");
+    expect(networkFromPath("/explorer/signet", base)).toBe("signet");
+    // A base path that is itself a network's name is no network.
+    expect(networkFromPath("/signet/tx/ab", "/signet")).toBe("mainnet");
+    expect(networkFromPath("/signet/signet/tx/ab", "/signet")).toBe("signet");
+  });
+
   it("points each network at its own API", () => {
     expect(apiBase("mainnet")).toBe("/api");
     expect(apiBase("testnet4")).toBe("/testnet4/api");

@@ -11,10 +11,12 @@ run=$(mktemp -d "${TMPDIR:-/tmp}/rbitcoin-space-e2e.XXXXXX")
 # Never a node the caller set up: scenario resets the chain it is pointed at.
 export REGTEST_PROJECT="e2e-$$"
 server=""
+based=""
 
 cleanup() {
   local status=$?
   if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; fi
+  if [ -n "$based" ]; then kill "$based" 2>/dev/null || true; fi
   # A scenario still starting would bring the node back up after `down`, so let it finish first.
   wait || true
   python3 "$regtest" down >/dev/null 2>&1 || true
@@ -67,23 +69,37 @@ eval "$(python3 "$regtest" env | sed 's/^/export /')"
 # node. Every limit is at its default: each test names itself as a separate client in
 # X-Forwarded-For (e2e/fixtures.ts), which the server reads only from the proxy named here. The block
 # table lives in the run's directory, so the mining pages have data and nothing outlives the run.
-env -i PATH="$PATH" LISTEN_ADDR=127.0.0.1:0 WEB_DIR="$run/dist" DATA_DIR="$run/data" LOG_FORMAT=json \
-  TRUSTED_PROXY_HEADER=X-Forwarded-For TRUSTED_PROXIES=127.0.0.1 LOG_CLIENT_ADDR=true \
-  REGTEST_RPC_HOST="$REGTEST_RPC_HOST" REGTEST_RPC_PORT="$REGTEST_RPC_PORT" \
-  REGTEST_RPC_USER="$REGTEST_RPC_USER" REGTEST_RPC_PASSWORD="$REGTEST_RPC_PASSWORD" \
-  REGTEST_ESPLORA_URL="$REGTEST_ESPLORA_URL" REGTEST_ELECTRUM_ADDR="$REGTEST_ELECTRUM_ADDR" \
-  "$bin" >"$run/server.log" 2>&1 &
+serve() {
+  env -i PATH="$PATH" LISTEN_ADDR=127.0.0.1:0 WEB_DIR="$run/dist" LOG_FORMAT=json \
+    TRUSTED_PROXY_HEADER=X-Forwarded-For TRUSTED_PROXIES=127.0.0.1 LOG_CLIENT_ADDR=true \
+    REGTEST_RPC_HOST="$REGTEST_RPC_HOST" REGTEST_RPC_PORT="$REGTEST_RPC_PORT" \
+    REGTEST_RPC_USER="$REGTEST_RPC_USER" REGTEST_RPC_PASSWORD="$REGTEST_RPC_PASSWORD" \
+    REGTEST_ESPLORA_URL="$REGTEST_ESPLORA_URL" REGTEST_ELECTRUM_ADDR="$REGTEST_ELECTRUM_ADDR" \
+    "$@" "$bin"
+}
+serve DATA_DIR="$run/data" >"$run/server.log" 2>&1 &
 server=$!
+# A second server on the same node, under a base path and with a site name of its own, for
+# base-path.e2e.ts: a store of its own, as one store has one writer.
+serve DATA_DIR="$run/data-based" BASE_PATH=/explorer SITE_NAME="Example explorer" \
+  >"$run/server-based.log" 2>&1 &
+based=$!
 
 # Port 0 picks a free port; the server logs which in its `listening` event.
-addr=""
-for _ in $(seq 100); do
-  addr=$(grep '"event":"listening"' "$run/server.log" | grep -oE '127\.0\.0\.1:[0-9]+' || true)
-  [ -n "$addr" ] && break
-  kill -0 "$server" 2>/dev/null || { echo "e2e: the server exited" >&2; exit 1; }
-  sleep 0.1
-done
-[ -n "$addr" ] || { echo "e2e: the server did not start" >&2; exit 1; }
+listening() {
+  local log=$1 pid=$2 found=""
+  for _ in $(seq 100); do
+    found=$(grep '"event":"listening"' "$log" | grep -oE '127\.0\.0\.1:[0-9]+' || true)
+    [ -n "$found" ] && break
+    kill -0 "$pid" 2>/dev/null || { echo "e2e: a server exited" >&2; return 1; }
+    sleep 0.1
+  done
+  [ -n "$found" ] || { echo "e2e: a server did not start" >&2; return 1; }
+  echo "$found"
+}
+addr=$(listening "$run/server.log" "$server")
+based_addr=$(listening "$run/server-based.log" "$based")
+export E2E_BASE_PATH_URL="http://$based_addr/explorer"
 
 echo "e2e: ready in ${SECONDS}s, server at http://$addr" >&2
 status=0
@@ -103,13 +119,15 @@ if [ -n "${E2E_SHARD:-}" ]; then
 else
   E2E_OUTPUT_DIR="$run/results" run_tests "$@"
 fi
-# Stopping the server flushes its log, which it writes from a queue.
-kill "$server" 2>/dev/null || true
+# Stopping the servers flushes their logs, which they write from a queue.
+kill "$server" "$based" 2>/dev/null || true
 wait "$server" 2>/dev/null || true
+wait "$based" 2>/dev/null || true
 server=""
+based=""
 # No page load may trip a limit at the defaults, even one a test tolerates: name them.
 # A request's limit is a string; `tracking_summary` counts its own refusals as a number, every minute.
-refused=$(grep -E '"refused":"|"event":"connections_refused"' "$run/server.log" || true)
+refused=$(grep -hE '"refused":"|"event":"connections_refused"' "$run/server.log" "$run/server-based.log" || true)
 if [ -n "$refused" ]; then
   echo "e2e: the server's limits refused $(echo "$refused" | wc -l | tr -d ' ') requests (docs/CONFIG.md \"Limits\"); the first:" >&2
   echo "$refused" | head -n 10 >&2

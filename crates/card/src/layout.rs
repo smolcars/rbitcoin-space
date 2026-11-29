@@ -52,15 +52,15 @@ const TILE_GAP: f32 = 16.0;
 const INSET: f32 = 6.0;
 
 /// Draws `card` and returns it as a PNG.
-pub fn draw(card: &Card) -> Vec<u8> {
+pub fn draw(card: &Card, site: &str) -> Vec<u8> {
     let mut c = Canvas::new(WIDTH as usize, HEIGHT as usize, BG);
     let marker = match &card.subject {
         Subject::Tx(t) => {
-            head(&mut c, card.network, "Transaction", &t.id.hex());
+            head(&mut c, site, card.network, "Transaction", &t.id.hex());
             tx(&mut c, t)
         }
         Subject::Block(b) => {
-            head(&mut c, card.network, "Block", &b.id.hex());
+            head(&mut c, site, card.network, "Block", &b.id.hex());
             block(&mut c, b);
             None
         }
@@ -73,13 +73,38 @@ fn draw_text(c: &mut Canvas, s: &str, x: f32, y: f32, size: f32, w: Weight, colo
     text::draw(c, s, x, y, size, w, color)
 }
 
+/// The site's name at its largest, and the gap it keeps from the network's name.
+const SITE_SIZE: f32 = 32.0;
+const SITE_GAP: f32 = 48.0;
+/// Where the site's name starts, right of the logo.
+const SITE_X: f32 = 122.0;
+
+/// The size the site's name is drawn at: [`SITE_SIZE`], or smaller so it fits in `room`. Bold is
+/// measured as regular plus a margin, as `text::width` measures the regular face.
+pub(crate) fn site_size(site: &str, room: f32) -> f32 {
+    let w = text::width(site, SITE_SIZE) * 1.08;
+    if w <= room || w <= 0.0 {
+        SITE_SIZE
+    } else {
+        SITE_SIZE * room / w
+    }
+}
+
 /// The logo, the site's name, the network, then what the card is about and its id.
-fn head(c: &mut Canvas, network: Network, kind: &str, hex: &str) {
+fn head(c: &mut Canvas, site: &str, network: Network, kind: &str, hex: &str) {
     logo(c, 52.0, 26.0, 56.0);
-    draw_text(c, "rbitcoin.space", 122.0, 68.0, 32.0, Weight::Bold, TEXT);
     let name = network.name();
     let size = 28.0;
     let w = text::width(name, size);
+    draw_text(
+        c,
+        site,
+        SITE_X,
+        68.0,
+        site_size(site, RIGHT - w - size - SITE_GAP - SITE_X),
+        Weight::Bold,
+        TEXT,
+    );
     c.fill(
         &Path::circle(RIGHT - w - size * 0.5, 66.0 - size * 0.35, size * 0.22),
         TEXT,

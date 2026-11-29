@@ -13,6 +13,12 @@ export default defineConfig({
   // The contrast test reads the tokens as text (src/styles/contrast.test.ts), and the palette's
   // test its stylesheet (src/palette/style.test.ts).
   test: { environment: "happy-dom", css: { include: [/tokens\.css/, /palette\/Palette\.css/] } },
+  // Under BASE_PATH the site moves at run time, after the build. A page's files from the root are
+  // moved by the server (crates/server/src/pages.rs); scripts and stylesheets name the files
+  // beside them relatively, so they load from wherever they were loaded from.
+  experimental: {
+    renderBuiltUrl: (file, { hostType }) => (hostType === "html" ? `/${file}` : { relative: true }),
+  },
   // No data: URIs, so the strict CSP (default-src 'self') holds for every asset.
   build: {
     assetsInlineLimit: 0,

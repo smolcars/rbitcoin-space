@@ -1,4 +1,6 @@
 // Networks and the paths that carry them. Mainnet has no prefix; the others live under /<name>.
+// All of it is under the site's base path (`lib/site.ts`), which these helpers add and take off.
+import { BASE_PATH, stripBase, underBase } from "./site";
 
 export const NETWORKS = ["mainnet", "signet", "testnet4", "testnet5", "regtest"] as const;
 export type Network = (typeof NETWORKS)[number];
@@ -19,28 +21,34 @@ export function isNetwork(value: unknown): value is Network {
 }
 
 /** The network a page path belongs to. */
-export function networkFromPath(pathname: string): Network {
-  const first = pathname.split("/")[1];
+export function networkFromPath(pathname: string, base = BASE_PATH): Network {
+  const first = stripBase(pathname, base).split("/")[1];
   return first !== "mainnet" && isNetwork(first) ? first : "mainnet";
 }
 
-/** A page path without its network prefix: `/signet/tx/ab` → `/tx/ab`, `/signet` → `/`. */
-export function stripNetwork(pathname: string): string {
-  const network = networkFromPath(pathname);
-  if (network === "mainnet") return pathname || "/";
-  return pathname.slice(network.length + 1) || "/";
+/**
+ * A page path without its base path and network prefix: `/signet/tx/ab` → `/tx/ab`,
+ * `/signet` → `/`.
+ */
+export function stripNetwork(pathname: string, base = BASE_PATH): string {
+  const path = stripBase(pathname, base);
+  const network = networkFromPath(path, "");
+  if (network === "mainnet") return path || "/";
+  return path.slice(network.length + 1) || "/";
 }
 
 /** Paths that belong to no network: the same page whichever network one comes from. */
 const GLOBAL = /^\/decode(?:[?#]|$)/;
 
 /**
- * A network-free path (starting with `/`) placed on a network: (`signet`, `/tx/ab`) → `/signet/tx/ab`.
- * A page that belongs to no network (`/decode`) keeps its path.
+ * A network-free path (starting with `/`) placed on a network, under the base path:
+ * (`signet`, `/tx/ab`) → `/signet/tx/ab`. A page that belongs to no network (`/decode`) keeps
+ * its path. Every page link, navigation and API call is built here, so the base path is added
+ * once for all of them.
  */
-export function onNetwork(network: Network, path: string): string {
-  if (network === "mainnet" || GLOBAL.test(path)) return path;
-  return path === "/" ? `/${network}` : `/${network}${path}`;
+export function onNetwork(network: Network, path: string, base = BASE_PATH): string {
+  if (network === "mainnet" || GLOBAL.test(path)) return underBase(path, base);
+  return underBase(path === "/" ? `/${network}` : `/${network}${path}`, base);
 }
 
 /** Base URL of a network's public Esplora API. */

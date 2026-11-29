@@ -1,5 +1,6 @@
 // What this server serves, from GET /app/config (crates/server/src/app_config.rs).
 import { isNetwork, type Network } from "./network";
+import { underBase } from "./site";
 
 export interface AppConfig {
   /** Enabled networks, in the server's order. */
@@ -44,7 +45,7 @@ export function parseConfig(body: unknown): AppConfig | null {
  */
 export async function fetchConfig(): Promise<AppConfig | null> {
   try {
-    const res = await fetch("/app/config", {
+    const res = await fetch(underBase("/app/config"), {
       headers: { accept: "application/json" },
       cache: "no-store",
     });

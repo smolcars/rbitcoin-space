@@ -312,16 +312,22 @@ async fn get_with(addr: &str, target: &str, headers: &str) -> Reply {
     }
 }
 
-/// A shell as the server serves it: as built, with the release it was built from before the end
-/// of its head, where it has one.
+/// A shell as the server serves it: as built, with the site's name and base path opening its
+/// head and the release it was built from before the end of it, where it has one.
 fn served(shell: &str) -> String {
     let tag = format!(
         "  <meta name=\"revision\" content=\"{}\" />\n  ",
         rbitcoin_space::REVISION
     );
-    match shell.find("</head>") {
+    let shell = match shell.find("</head>") {
         Some(at) => format!("{}{tag}{}", &shell[..at], &shell[at..]),
         None => shell.to_owned(),
+    };
+    let site = "\n    <meta name=\"site-name\" content=\"rbitcoin.space\" />\n    \
+                <meta name=\"base-path\" content=\"\" />";
+    match shell.find("<head>") {
+        Some(at) => format!("{}{site}{}", &shell[..at + 6], &shell[at + 6..]),
+        None => shell,
     }
 }
 
@@ -1317,4 +1323,171 @@ async fn the_docs_answer_in_html_or_in_markdown_for_a_client_that_asks() {
     // Where MCP is off, the docs' script hides its actions.
     let r = get(&addr, "/app/config").await;
     assert!(r.body.contains("\"mcp\":false"), "{}", r.body);
+}
+
+/// Under `BASE_PATH` every page, file, API and card moves under it, with the shell's own files
+/// and every address the head writes; the rest of the host is a 404 but for the probes. The name
+/// from `SITE_NAME` ends every title, escaped as any text.
+#[tokio::test]
+async fn under_a_base_path_every_route_moves_and_the_site_has_its_name() {
+    let dir = temp("base");
+    let (addr, _) = start_with(
+        &dir.0,
+        Some("https://example.org"),
+        &[("BASE_PATH", "/explorer"), ("SITE_NAME", "Example <space>")],
+    )
+    .await;
+    let name = "Example &lt;space&gt;";
+
+    let r = get(&addr, &format!("/explorer/tx/{TXID}")).await;
+    assert_eq!(r.status, 200);
+    assert!(r.title().ends_with(&format!(" | {name}")), "{}", r.title());
+    assert_eq!(r.meta("property", "og:site_name"), name);
+    assert_eq!(r.meta("name", "site-name"), name);
+    assert_eq!(r.meta("name", "base-path"), "/explorer");
+    assert_eq!(
+        r.meta("property", "og:url"),
+        format!("https://example.org/explorer/tx/{TXID}")
+    );
+    assert_eq!(
+        r.meta("property", "og:image"),
+        format!("https://example.org/explorer/app/card/tx/{TXID}.png")
+    );
+    // The shell's files from the root are under the base; relative ones are left as they are.
+    assert!(r.body.contains(" src=\"/explorer/boot.js\""), "{}", r.body);
+    assert!(
+        r.body.contains(" src=\"/explorer/src/index.tsx\""),
+        "{}",
+        r.body
+    );
+    assert!(!r.body.contains(" src=\"/boot.js\""), "{}", r.body);
+    assert!(
+        r.body.contains(" href=\"../design/logo.svg\""),
+        "{}",
+        r.body
+    );
+
+    // The home page, with and without its slash; a page we cannot describe has the name too.
+    for home in ["/explorer", "/explorer/"] {
+        let r = get(&addr, home).await;
+        assert_eq!(r.status, 200, "{home}");
+        assert_eq!(
+            r.meta("property", "og:url"),
+            "https://example.org/explorer/",
+            "{home}"
+        );
+    }
+    let r = get(&addr, "/explorer/signet").await;
+    assert_eq!(
+        r.meta("property", "og:url"),
+        "https://example.org/explorer/signet"
+    );
+    let r = get(&addr, "/explorer/no/such/page").await;
+    assert_eq!((r.status, r.title()), (200, name));
+
+    // The site's own files and APIs are there, and not at the root.
+    for (inside, status) in [
+        ("/assets/preview-55449820.png", 200),
+        ("/app/config", 200),
+        (&*format!("/regtest/app/card/tx/{CARD_TX}.png"), 200),
+    ] {
+        let r = get(&addr, &format!("/explorer{inside}")).await;
+        assert_eq!(r.status, status, "/explorer{inside}");
+        assert_eq!(get(&addr, inside).await.status, 404, "{inside}");
+    }
+    let png = get(
+        &addr,
+        &format!("/explorer/regtest/app/card/tx/{CARD_TX}.png"),
+    )
+    .await;
+    assert_eq!(png.header("content-type"), Some("image/png"));
+
+    // Nothing else of the host is ours, a path that only starts like the base included.
+    for outside in ["/", "/tx/x", "/explorerx", "/explorerx/tx/x", "/docs"] {
+        let r = get(&addr, outside).await;
+        assert_eq!(r.status, 404, "{outside}");
+        assert!(!r.body.contains("<title>"), "{outside}");
+    }
+    // The probes answer at the root, for the image's health check, and under the base.
+    for probe in ["/healthz", "/explorer/healthz"] {
+        assert_eq!(get(&addr, probe).await.status, 200, "{probe}");
+    }
+    for probe in ["/readyz", "/explorer/readyz"] {
+        assert_ne!(get(&addr, probe).await.status, 404, "{probe}");
+    }
+}
+
+/// Under `BASE_PATH` the docs are under it too, every root link in a page and its Markdown copy
+/// moved with them, the `Link` header's address included; a relative link and an absolute URL
+/// are left as written.
+#[tokio::test]
+async fn under_a_base_path_the_docs_link_inside_it() {
+    let dir = temp("base-docs");
+    let web = dir.0.join("web");
+    std::fs::create_dir_all(web.join("docs/api")).unwrap();
+    let page = "<!doctype html><link href=\"/assets/docs.css\" rel=\"stylesheet\" />\
+                <script src=\"/assets/docs.js\"></script><a href=\"/docs/limits\">limits</a> \
+                <a href=\"limits\">relative</a> <a href=\"https://example.com/x\">away</a>";
+    for (file, text) in [
+        ("docs/index.html", page),
+        (
+            "docs.md",
+            "# Overview\n[Limits](/docs/limits) and [away](https://example.com/)\n",
+        ),
+        ("docs/limits.html", page),
+        ("docs/limits.md", "# Limits\n"),
+        ("docs/api/blocks.md", "[Up](/docs)\n"),
+        (
+            "docs/api/blocks.html",
+            "<html><head><title>Blocks</title></head></html>",
+        ),
+    ] {
+        std::fs::write(web.join(file), text).unwrap();
+    }
+    let (addr, _) = start_with(&dir.0, None, &[("BASE_PATH", "/x/y")]).await;
+    const MD: &str = "accept: text/markdown\r\n";
+
+    let moved = "<!doctype html><link href=\"/x/y/assets/docs.css\" rel=\"stylesheet\" />\
+                 <script src=\"/x/y/assets/docs.js\"></script><a href=\"/x/y/docs/limits\">limits</a> \
+                 <a href=\"limits\">relative</a> <a href=\"https://example.com/x\">away</a>";
+    for path in ["/x/y/docs", "/x/y/docs/", "/x/y/docs/limits"] {
+        let r = get(&addr, path).await;
+        assert_eq!((r.status, r.body.as_str()), (200, moved), "{path}");
+        assert_eq!(r.header("content-type"), Some("text/html"), "{path}");
+    }
+    let r = get(&addr, "/x/y/docs/limits").await;
+    assert_eq!(
+        r.header("link"),
+        Some("</x/y/docs/limits.md>; rel=\"alternate\"; type=\"text/markdown\"")
+    );
+    // A page with a head says the base path, for its script.
+    let r = get(&addr, "/x/y/docs/api/blocks").await;
+    assert_eq!(
+        r.body,
+        "<html><head><meta name=\"base-path\" content=\"/x/y\" /><title>Blocks</title></head></html>"
+    );
+    for (path, headers, body) in [
+        (
+            "/x/y/docs.md",
+            "",
+            "# Overview\n[Limits](/x/y/docs/limits) and [away](https://example.com/)\n",
+        ),
+        (
+            "/x/y/docs",
+            MD,
+            "# Overview\n[Limits](/x/y/docs/limits) and [away](https://example.com/)\n",
+        ),
+        ("/x/y/docs/api/blocks.md", "", "[Up](/x/y/docs)\n"),
+    ] {
+        let r = get_with(&addr, path, headers).await;
+        assert_eq!((r.status, r.body.as_str()), (200, body), "{path}");
+        assert_eq!(
+            r.header("content-type"),
+            Some("text/markdown; charset=utf-8"),
+            "{path}"
+        );
+    }
+    for missing in ["/x/y/docs/nope", "/x/y/docs/index", "/docs", "/docs/limits"] {
+        assert_eq!(get(&addr, missing).await.status, 404, "{missing}");
+    }
 }

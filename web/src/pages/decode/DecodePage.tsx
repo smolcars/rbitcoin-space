@@ -76,7 +76,8 @@ export default function DecodePage() {
     const s = text().trim();
     if (s === "") return;
     if (s === pasted()) refetch();
-    else navigate(paths.decode(s));
+    // On no network: `onNetwork` leaves the decoder's path as it is, under the base path.
+    else navigate(onNetwork("mainnet", paths.decode(s)));
   };
 
   return (

@@ -956,3 +956,77 @@ async fn hostile_framing_from_the_acceptance_check() {
     }
     assert_eq!(get_path(&addr, "/healthz").await.status, 200);
 }
+
+/// Under `BASE_PATH` the limits class a path by what it is beneath it, at the router and on the
+/// socket alike: an API call spends the API allowance and a page does not, as at the root. A path
+/// outside it is a 404 with every security header; `Onion-Location` names the page under it.
+#[tokio::test]
+async fn under_a_base_path_the_limits_and_headers_read_the_path_beneath_it() {
+    let tight = Limits {
+        client_rate_per_sec: 1,
+        client_burst: 2,
+        ..Limits::default()
+    };
+    let mut c = config(tight);
+    // Two segments: one before `api` reads as a network prefix, which hides nothing.
+    c.base_path = "/a/b".into();
+    let app = App::with_routes(&c, probes());
+    let a = "192.0.2.1:1000";
+    assert_eq!(from(&app, a, "/a/b/api/net").await, 200);
+    assert_eq!(from(&app, a, "/a/b/signet/api/net").await, 200);
+    assert_eq!(from(&app, a, "/a/b/api/net").await, 429);
+    // Pages and static files beneath it do not spend the API allowance.
+    assert_eq!(from(&app, a, "/a/b").await, 200);
+    assert_eq!(from(&app, a, "/a/b/assets/app.js").await, 200);
+    assert_eq!(from(&app, "192.0.2.2:1000", "/a/b/healthz").await, 200);
+    assert_eq!(from(&app, "192.0.2.3:1000", "/healthz").await, 200);
+
+    // On the socket, where the first check runs before the router.
+    c.limits = Limits {
+        client_rate_per_sec: 1,
+        client_burst: 1,
+        ..Limits::default()
+    };
+    let addr = start_with(c.clone()).await;
+    assert_eq!(get_path(&addr, "/a/b/api/net").await.status, 200);
+    assert_json_error(
+        &get_path(&addr, "/a/b/api/net").await,
+        429,
+        "too many requests",
+    );
+    assert_eq!(get_path(&addr, "/a/b/assets/app.js").await.status, 200);
+    assert_eq!(get_path(&addr, "/a/b/").await.status, 200);
+
+    let onion = format!("http://{}.onion", "a2".repeat(28));
+    c.limits = limits();
+    c.onion_location = Some(onion.clone());
+    let addr = start_with(c).await;
+    for path in ["/a/b", "/a/b/tx/ab?x=1", "/a/b/signet/block/1"] {
+        let r = get_path(&addr, path).await;
+        assert_eq!(r.status, 200, "{path}");
+        let want = format!("{onion}{path}");
+        let want = if path == "/a/b" {
+            format!("{onion}/a/b/")
+        } else {
+            want
+        };
+        assert_eq!(r.header("onion-location"), Some(want.as_str()), "{path}");
+    }
+    for path in [
+        "/",
+        "/api/net",
+        "/assets/app.js",
+        "/a",
+        "/a/bc",
+        "/a/bc/api/net",
+    ] {
+        let r = get_path(&addr, path).await;
+        assert_json_error(&r, 404, "not found");
+        assert_eq!(
+            r.header("content-security-policy"),
+            Some(SECURITY_HEADERS[0].1),
+            "{path}"
+        );
+        assert_eq!(r.header("onion-location"), None, "{path}");
+    }
+}

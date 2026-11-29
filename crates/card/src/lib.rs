@@ -1,15 +1,15 @@
 //! Link preview cards: a transaction's or a block's figures drawn as a 1200 by 630 PNG, for the
 //! picture a chat app shows under a pasted link (docs/FRONTEND.md, "Link previews").
 //!
-//! [`draw`] takes a [`Card`], a typed value of numbers, ids and names from the server's own
+//! [`draw`] takes a [`Card`] and the site's name, a typed value of numbers, ids and names from the server's own
 //! lists, and returns the PNG. No I/O, no clock, no node: the same card always gives the same
 //! bytes. The design is direction C of the mock-ups: the main figure as large as the card
 //! allows, a row of smaller figures under it, and the home page's block strip at the bottom
 //! with the subject's block ringed.
 //!
 //! Nothing here can show text from a transaction or a coinbase: every string drawn is written
-//! from a number, an id's hex digits, a fixed word, or a pool name that is `&'static`, which only
-//! the shipped pool list provides.
+//! from a number, an id's hex digits, a fixed word, a pool name that is `&'static`, which only
+//! the shipped pool list provides, or the site's name, which only the operator sets.
 
 mod format;
 mod layout;

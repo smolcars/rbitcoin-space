@@ -28,6 +28,8 @@ use crate::refusals::Refusals;
 /// What a request needs before it is routed: the per-client limits, checked here so a refusal
 /// costs no routing, middleware or log line ([`refused_early`](crate::refused_early)).
 pub(crate) struct Early {
+    /// `BASE_PATH`: the limits class a path by what it is beneath it.
+    pub base: Arc<str>,
     pub limiter: Limiter,
     pub refusals: Arc<Refusals>,
 }
@@ -45,6 +47,7 @@ impl Early {
         peer: SocketAddr,
     ) -> Result<Option<Hold>, Response> {
         let path = req.uri().path();
+        let path = crate::beneath(&self.base, path).unwrap_or(path);
         match self
             .limiter
             .check(req.method(), req.headers(), path, peer.ip())

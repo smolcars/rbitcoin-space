@@ -3,6 +3,7 @@ import { type Accessor, onSettled } from "solid-js";
 import { Link } from "../components/Link";
 import { SearchField } from "../components/SearchField";
 import { type Network, networkFromPath, stripNetwork } from "../lib/network";
+import { SITE_NAME } from "../lib/site";
 import { Logo } from "./Logo";
 import { NetworkSwitch } from "./NetworkSwitch";
 import { ThemeToggle } from "./ThemeToggle";
@@ -110,7 +111,7 @@ export function Header(props: {
       <div class="site-header__inner">
         <Link class="brand tap" href="/">
           <Logo />
-          <span class="brand__word">rbitcoin.space</span>
+          <span class="brand__word">{SITE_NAME}</span>
         </Link>
         <NetworkSwitch networks={props.networks} />
         <div class="site-header__search">

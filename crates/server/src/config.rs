@@ -411,7 +411,15 @@ pub struct Config {
     /// `SITE_URL`: the site's public origin, without a trailing slash, for link previews' absolute
     /// addresses. Never taken from a request's `Host`, which the client chooses.
     pub site_url: Option<String>,
+    /// `SITE_NAME`: what the header, footer, page titles and link previews call the site.
+    pub site_name: String,
+    /// `BASE_PATH`: the path every route is served under, `""` for the root, else `/` and
+    /// segments with no trailing `/` (`/explorer`).
+    pub base_path: String,
 }
+
+/// The site's name when `SITE_NAME` is unset.
+pub const DEFAULT_SITE_NAME: &str = "rbitcoin.space";
 
 impl Config {
     pub fn from_env() -> Result<Self, String> {
@@ -656,6 +664,26 @@ impl Config {
                 })
             })
             .transpose()?;
+        let site_name = match var("SITE_NAME") {
+            None => DEFAULT_SITE_NAME.to_owned(),
+            Some(v) if site_name(&v) => v,
+            Some(_) => {
+                return Err(format!(
+                    "SITE_NAME must be 1 to {MAX_SITE_NAME} printable ASCII characters, \
+                     with no space at either end"
+                ));
+            }
+        };
+        let base_path = match var("BASE_PATH") {
+            None => String::new(),
+            Some(v) if base_path(&v) => v,
+            Some(_) => {
+                return Err(format!(
+                    "BASE_PATH must be / and up to {MAX_BASE_PATH} characters of segments of \
+                     letters, digits, '-', '_', '.' and '~', with no trailing /: /explorer"
+                ));
+            }
+        };
 
         Ok(Self {
             listen,
@@ -673,8 +701,41 @@ impl Config {
             cloudflare_web_analytics,
             onion_location,
             site_url,
+            site_name,
+            base_path,
         })
     }
+}
+
+/// The longest `SITE_NAME`: it shares a line of the link preview card with the network's name.
+pub const MAX_SITE_NAME: usize = 40;
+/// The longest `BASE_PATH`.
+pub const MAX_BASE_PATH: usize = 128;
+
+/// Printable ASCII, which the card's font draws, so the name reads the same on every surface;
+/// pages escape it like any other text.
+fn site_name(v: &str) -> bool {
+    (1..=MAX_SITE_NAME).contains(&v.len())
+        && v.bytes().all(|b| (b' '..=b'~').contains(&b))
+        && !v.starts_with(' ')
+        && !v.ends_with(' ')
+}
+
+/// `/` and segments of URL-safe characters, none empty, `.` or `..`: nothing a browser or a
+/// proxy would rewrite, and nothing that needs escaping in a URL or an HTML attribute.
+fn base_path(v: &str) -> bool {
+    let Some(rest) = v.strip_prefix('/') else {
+        return false;
+    };
+    v.len() <= MAX_BASE_PATH
+        && rest.split('/').all(|seg| {
+            !seg.is_empty()
+                && seg != "."
+                && seg != ".."
+                && seg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+        })
 }
 
 /// `SITE_URL` as an origin: `http` or `https`, a host (a DNS name, IPv4 or bracketed IPv6) and an
@@ -993,6 +1054,65 @@ mod tests {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         Config::from_vars(|k| map.get(k).cloned())
+    }
+
+    #[test]
+    fn site_name_defaults_and_refuses_what_a_card_cannot_draw() {
+        assert_eq!(parse(&[]).unwrap().site_name, "rbitcoin.space");
+        for good in [
+            "satd space",
+            "x",
+            &"n".repeat(MAX_SITE_NAME),
+            "a <b> & \"c\"",
+        ] {
+            assert_eq!(parse(&[("SITE_NAME", good)]).unwrap().site_name, good);
+        }
+        // Empty is unset, as for every variable.
+        assert_eq!(
+            parse(&[("SITE_NAME", "")]).unwrap().site_name,
+            "rbitcoin.space"
+        );
+        for bad in [
+            " lead",
+            "trail ",
+            "tab\there",
+            "new\nline",
+            "caf\u{e9}",
+            &"n".repeat(MAX_SITE_NAME + 1),
+        ] {
+            let e = parse(&[("SITE_NAME", bad)]).unwrap_err();
+            assert!(e.starts_with("SITE_NAME must be"), "{bad:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn base_path_is_the_root_unless_set_to_clean_segments() {
+        assert_eq!(parse(&[]).unwrap().base_path, "");
+        for good in ["/explorer", "/a/b", "/space-1.2_x~y"] {
+            assert_eq!(parse(&[("BASE_PATH", good)]).unwrap().base_path, good);
+        }
+        let long = format!("/{}", "a".repeat(MAX_BASE_PATH - 1));
+        assert_eq!(parse(&[("BASE_PATH", &long)]).unwrap().base_path, long);
+        assert_eq!(parse(&[("BASE_PATH", "")]).unwrap().base_path, "");
+        for bad in [
+            "/",
+            "explorer",
+            "/explorer/",
+            "//explorer",
+            "/a//b",
+            "/./a",
+            "/a/..",
+            "/a b",
+            "/a?b",
+            "/a#b",
+            "/a%20b",
+            "/\"a",
+            "https://example.com/a",
+            &format!("/{}", "a".repeat(MAX_BASE_PATH)),
+        ] {
+            let e = parse(&[("BASE_PATH", bad)]).unwrap_err();
+            assert!(e.starts_with("BASE_PATH must be"), "{bad:?}: {e}");
+        }
     }
 
     fn signet() -> Vec<(&'static str, &'static str)> {

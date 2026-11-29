@@ -8,7 +8,13 @@
   } catch {
     // Storage blocked: the OS setting applies.
   }
-  const first = location.pathname.split("/")[1];
+  // The network is the first segment under the base path the server names (lib/site.ts).
+  const base = document.querySelector('meta[name="base-path"]')?.getAttribute("content") ?? "";
+  const path =
+    base !== "" && (location.pathname === base || location.pathname.startsWith(`${base}/`))
+      ? location.pathname.slice(base.length)
+      : location.pathname;
+  const first = path.split("/")[1];
   root.dataset["network"] =
     first !== undefined && ["signet", "testnet4", "testnet5", "regtest"].includes(first)
       ? first
