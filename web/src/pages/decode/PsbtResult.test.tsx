@@ -162,13 +162,26 @@ describe("PSBT decoding on /decode", () => {
     }
   });
 
-  it("never sends damaged or wrapped PSBTs to /app/decode or /app/tx/check (S-2, F-1, F-6)", async () => {
+  it("never sends damaged or wrapped PSBTs to /app/decode or /app/tx/check (S-2, F-1, F-6, F-15)", async () => {
     const validB64 = toBase64(makeSamplePsbt({ withUtxo: true }));
+    const validHex = toHex(makeSamplePsbt({ withUtxo: true }));
     const cases = [
       `"${validB64}"`,
       `${validB64},`,
       `{"psbt": "${validB64}"}`,
+      `{"result": "${validB64}", "error": null, "id": 1}`,
+      `PSBT ${validB64}`,
       `psbt:${validB64}`,
+      `psbt=${validB64}`,
+      `bitcoin:?psbt=${validB64}`,
+      `<${validB64}>`,
+      `\u200B${validB64}`,
+      `cHN\u200BidP8BAAoCAAAAAAAAAAAAAA==`,
+      `0x${validHex}`,
+      `base64:${validB64}`,
+      `{"hex":"${validHex}"}`,
+      encodeURIComponent(validB64),
+      encodeURIComponent(`{"psbt":"${validB64}"}`),
       "70736274ff0",
       "70736274ffZZ",
       "cHNidP8%2BAAA=",
@@ -179,10 +192,11 @@ describe("PSBT decoding on /decode", () => {
       const el = mount(() => <DecodePage />, "/decode");
       submitBox(el, sample);
       await vi.waitFor(() =>
-        expect(el.querySelector(".psbt") !== null || text(el).includes("PSBT")).toBe(true),
+        expect(
+          el.querySelector(".psbt") !== null || el.querySelector(".state--empty") !== null,
+        ).toBe(true),
       );
       expect(sent).toStrictEqual([]);
-      expect(window.location.hash).toBe("");
     }
   });
 
@@ -259,15 +273,16 @@ describe("PSBT decoding on /decode", () => {
     await vi.waitFor(() => expect(text(el)).toContain("No matching network is enabled"));
   });
 
-  it("advances past 100 missing inputs even when the first 100 return null and offers a separate retry (S-10)", async () => {
-    const raw = makeSamplePsbt({ withUtxo: false, inputs: 105 });
-    let call = 0;
+  it("advances past 100 missing inputs and rotates retry batches past persistent misses (S-10)", async () => {
+    const raw = makeSamplePsbt({ withUtxo: false, inputs: 205 });
+    const batches: { txid: string; vout: number }[][] = [];
     services["/app/config"] = () =>
       Response.json({ networks: ["mainnet"], version: "0.5.0", broadcast: false });
-    services["/api/v1/prevouts"] = () => {
-      call++;
-      if (call === 1) return Response.json(Array.from({ length: 100 }, () => null));
-      return Response.json(Array.from({ length: 5 }, () => null));
+    services["/api/v1/prevouts"] = (init) => {
+      const rawBody = typeof init?.body === "string" ? init.body : "[]";
+      const req = JSON.parse(rawBody) as { txid: string; vout: number }[];
+      batches.push(req);
+      return Response.json(Array.from({ length: req.length }, () => null));
     };
 
     const el = mount(() => <DecodePage />, "/decode");
@@ -278,13 +293,70 @@ describe("PSBT decoding on /decode", () => {
       [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
         b.textContent?.includes("Look up"),
       );
+    const retryBtn = () =>
+      [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
+        b.textContent?.includes("Retry"),
+      );
+
+    // Initial lookup advances through 100 / 100 / 5
+    lookupBtn()?.click();
+    await vi.waitFor(() => expect(text(el)).toContain("Look up next 100 inputs"));
     lookupBtn()?.click();
     await vi.waitFor(() => expect(text(el)).toContain("Look up next 5 inputs"));
-    expect(text(el)).toContain("Retry 100 not found");
-
     lookupBtn()?.click();
     await vi.waitFor(() => expect(text(el)).toContain("Found 0 inputs of 5 on Mainnet"));
-    expect(call).toBe(2);
+    expect(batches.map((b) => b.length)).toStrictEqual([100, 100, 5]);
+
+    // Retry clicks rotate through 0..99, then 100..199, then 200..204
+    const clickRetry = async (expectedCount: number, expectedNote: string) => {
+      const btn = retryBtn();
+      if (!btn) throw new Error("missing retry button");
+      btn.click();
+      flush();
+      await vi.waitFor(() => {
+        expect(batches).toHaveLength(expectedCount);
+        expect(text(el)).toContain(expectedNote);
+        expect(retryBtn()?.disabled).toBe(false);
+      });
+    };
+
+    await clickRetry(4, "Found 0 inputs of 100 on Mainnet");
+    expect(batches[3]?.[0]?.vout).toBe(0);
+    await clickRetry(5, "Found 0 inputs of 100 on Mainnet");
+    expect(batches[4]?.[0]?.vout).toBe(100);
+    await clickRetry(6, "Found 0 inputs of 5 on Mainnet");
+    expect(batches[5]?.[0]?.vout).toBe(200);
+  });
+
+  it("hides the Finalized panel and marks Invalid final data when a fetched prevout contradicts a finalized witness (F-19)", async () => {
+    // Finalized with a 64-byte Taproot key-path sig, missing UTXO at parse time
+    const raw = makeSamplePsbt({ withUtxo: false, finalized: true });
+    services["/app/config"] = () =>
+      Response.json({ networks: ["mainnet"], version: "0.5.0", broadcast: true });
+    // Node returns P2WPKH prevout -> 1-item witness is INVALID for P2WPKH!
+    services["/api/v1/prevouts"] = () =>
+      Response.json([
+        {
+          prevout: {
+            scriptpubkey: toHex(P2WPKH_1),
+            scriptpubkey_asm: "",
+            scriptpubkey_type: "v0_p2wpkh",
+            value: 100_000,
+          },
+          unconfirmed: false,
+        },
+      ]);
+
+    const el = mount(() => <DecodePage />, "/decode");
+    submitBox(el, toBase64(raw));
+    await vi.waitFor(() => expect(text(el)).toContain("Finalized transaction"));
+
+    const lookupBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
+      b.textContent?.includes("Look up missing inputs"),
+    );
+    lookupBtn?.click();
+    await vi.waitFor(() => expect(text(el)).toContain("Invalid final data"));
+    expect(text(el)).not.toContain("Open in Broadcast");
   });
 
   it("extracts a finalized PSBT locally and checks broadcast config only on click", async () => {

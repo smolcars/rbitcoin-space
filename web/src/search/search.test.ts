@@ -276,12 +276,27 @@ describe("createSearch and Lightning", () => {
   it("asks nothing for an id or a query the index refuses", async () => {
     const { asked, app, config } = lightning(true);
     const search = createSearch(notFound, app, config);
-    for (const q of [TXID, KEY, "811984x2037x0", "840000", "ab", "x".repeat(67)]) {
+    const encodedJsonPsbt = encodeURIComponent('{"psbt":"cHNidP8BAAoCAAAAAAAAAAAAAA=="}');
+    for (const q of [
+      TXID,
+      KEY,
+      "811984x2037x0",
+      "840000",
+      "ab",
+      "x".repeat(67),
+      "cHNidP8=foo",
+      encodedJsonPsbt,
+    ]) {
       await expect(search.suggest(q, "signet")).resolves.toStrictEqual({
         lightning: undefined,
         nodes: [],
       });
     }
+    await expect(search.run(encodedJsonPsbt, "signet")).resolves.toStrictEqual({
+      kind: "go",
+      path: "/decode",
+      state: { psbt: encodedJsonPsbt },
+    });
     expect(asked).toStrictEqual([]);
   });
 

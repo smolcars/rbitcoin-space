@@ -937,4 +937,257 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
     expect(parsePsbtText(`psbt:${validB64}`).ok).toBe(true);
     expect(parsePsbtText(`"${validB64}",`).ok).toBe(true);
   });
+
+  it("covers Round 2 edge cases: wrapped/percent-encoded/ZWSP detection, finalized nested SegWit, BIP 66 DER, commitment fee gate, secp256k1 MuSig2, malformed v0, Taproot 128-branch cap, grouped warnings", () => {
+    const validB64 = "cHNidP8BAAoCAAAAAAAAAAAAAA==";
+    const validHex = "70736274ff01000a0200000000000000000000";
+    // S-2 / F-15: every wrapped, JSON-RPC, URI, percent-encoded, and zero-width shape stays local
+    const mustCatch = [
+      `{"result":"${validB64}","error":null,"id":1}`,
+      `PSBT ${validB64}`,
+      `psbt=${validB64}`,
+      `bitcoin:?psbt=${validB64}`,
+      `<${validB64}>`,
+      `\u200B${validB64}`,
+      `cHN\u200BidP8BAAoCAAAAAAAAAAAAAA==`,
+      `0x${validHex}`,
+      `base64:${validB64}`,
+      `{"hex":"${validHex}"}`,
+      encodeURIComponent(validB64),
+      encodeURIComponent(`{"psbt":"${validB64}"}`),
+    ];
+    for (const s of mustCatch) expect(mentionsPsbt(s)).toBe(true);
+    // Unwrapped shapes actually decode cleanly locally
+    for (const s of [
+      `{"result":"${validB64}","error":null,"id":1}`,
+      `PSBT ${validB64}`,
+      `psbt=${validB64}`,
+      `bitcoin:?psbt=${validB64}`,
+      `<${validB64}>`,
+      `\u200B${validB64}`,
+      `cHN\u200BidP8BAAoCAAAAAAAAAAAAAA==`,
+      `0x${validHex}`,
+      `base64:${validB64}`,
+      `{"hex":"${validHex}"}`,
+    ]) {
+      expect(parsePsbtText(s).ok).toBe(true);
+    }
+
+    // S-14 / F-16: Finalized nested P2SH-P2WPKH with WITNESS_UTXO only (redeemScript cleared by finalizer)
+    const p2shNested = cat(hex("a914"), hash160(P2WPKH_SCRIPT), hex("87"));
+    const goodDerAll = cat(
+      hex(`30440220${"11".repeat(32)}0220${"22".repeat(32)}`),
+      new Uint8Array([0x01]),
+    );
+    const finNestedScriptSig = cat(new Uint8Array([P2WPKH_SCRIPT.length]), P2WPKH_SCRIPT);
+    const finNestedWit = cat(
+      cs(2),
+      cs(goodDerAll.length),
+      goodDerAll,
+      cs(PUBKEY_1.length),
+      PUBKEY_1,
+    );
+    const nestedUnsigned = buildLegacyTx(
+      2,
+      [{ txid: PREV_TXID, vout: 0 }],
+      [{ value: 99_000, script: P2WPKH_SCRIPT }],
+    );
+    const finNested = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), nestedUnsigned)],
+          [
+            [
+              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(p2shNested.length), p2shNested)),
+              kv(0x07, new Uint8Array(0), finNestedScriptSig),
+              kv(0x08, new Uint8Array(0), finNestedWit),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const finNestedAnalysis = analyzePsbt(finNested, "mainnet");
+    expect(finNestedAnalysis.status).toBe("finalized");
+    expect(finNestedAnalysis.fee).toBe(1_000);
+    expect(finNestedAnalysis.warnings.some((w) => w.code === "legacy_witness_utxo_only")).toBe(
+      false,
+    );
+
+    // S-3: Commitment mismatch MUST suppress fee & rate too
+    const badCommit = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), nestedUnsigned)],
+          [
+            [
+              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(p2shNested.length), p2shNested)),
+              kv(0x04, new Uint8Array(0), hex("51")),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const badCommitAnalysis = analyzePsbt(badCommit, "mainnet");
+    expect(badCommitAnalysis.fee).toBeNull();
+    expect(badCommitAnalysis.feeRate).toBeNull();
+
+    // S-5 / F-18: Malformed DER partial sig does NOT reach ready_to_finalize; empty finalized P2WPKH sig does NOT extract
+    const badPartial = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), nestedUnsigned)],
+          [
+            [
+              kv(
+                0x01,
+                new Uint8Array(0),
+                cat(u64(100_000), cs(P2WPKH_SCRIPT.length), P2WPKH_SCRIPT),
+              ),
+              kv(0x02, PUBKEY_1, hex("0101")),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const badPartialAnalysis = analyzePsbt(badPartial, "mainnet");
+    expect(badPartialAnalysis.status).toBe("partially_signed");
+    expect(badPartialAnalysis.inputs[0]?.signed).toBe(false);
+
+    const emptySigFinWit = cat(cs(2), cs(0), cs(PUBKEY_1.length), PUBKEY_1);
+    const emptySigFin = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), nestedUnsigned)],
+          [
+            [
+              kv(
+                0x01,
+                new Uint8Array(0),
+                cat(u64(100_000), cs(P2WPKH_SCRIPT.length), P2WPKH_SCRIPT),
+              ),
+              kv(0x08, new Uint8Array(0), emptySigFinWit),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    expect(emptySigFin.finalizedTx).toBeNull();
+    expect(analyzePsbt(emptySigFin, "mainnet").status).toBe("invalid_final");
+
+    // S-6: Finalized sighash disagrees with declared PSBT_IN_SIGHASH_TYPE + BIP 66 negative DER integer
+    const finSighashMismatch = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), nestedUnsigned)],
+          [
+            [
+              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(p2shNested.length), p2shNested)),
+              kv(0x03, new Uint8Array(0), u32(0x02)), // declared NONE, finalized sig is ALL (0x01)
+              kv(0x07, new Uint8Array(0), finNestedScriptSig),
+              kv(0x08, new Uint8Array(0), finNestedWit),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    expect(
+      analyzePsbt(finSighashMismatch, "mainnet").warnings.some(
+        (w) => w.code === "sighash_mismatch",
+      ),
+    ).toBe(true);
+
+    // Negative R integer (leading 0x80 without 0x00 pad) violates BIP 66
+    const negDer = cat(
+      hex(`30440220${"80".repeat(32)}0220${"22".repeat(32)}`),
+      new Uint8Array([0x01]),
+    );
+    const negDerPsbt = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), nestedUnsigned)],
+          [
+            [
+              kv(
+                0x01,
+                new Uint8Array(0),
+                cat(u64(100_000), cs(P2WPKH_SCRIPT.length), P2WPKH_SCRIPT),
+              ),
+              kv(0x02, PUBKEY_1, negDer),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    expect(
+      analyzePsbt(negDerPsbt, "mainnet").warnings.some(
+        (w) => w.code === "invalid_signature_encoding",
+      ),
+    ).toBe(true);
+
+    // S-7: Negative fee suppresses privacy
+    const negFeeUnsigned = buildLegacyTx(
+      2,
+      [{ txid: PREV_TXID, vout: 0 }],
+      [{ value: 200_000, script: P2WPKH_SCRIPT }],
+    );
+    const negFeePsbt = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), negFeeUnsigned)],
+          [[kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT))]],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const negFeeAnalysis = analyzePsbt(negFeePsbt, "mainnet");
+    expect(negFeeAnalysis.fee).toBeNull();
+    expect(negFeeAnalysis.canRunPrivacy).toBe(false);
+
+    // S-8: Out-of-field secp256k1 x-coordinate in MuSig2 nonce rejected
+    const outOfFieldKey = cat(new Uint8Array([0x02]), new Uint8Array(32).fill(0xff));
+    const badPointPsbt = buildPsbt(
+      [kv(0x00, new Uint8Array(0), nestedUnsigned)],
+      [[kv(0x1b, cat(PUBKEY_1, PUBKEY_2), cat(outOfFieldKey, PUBKEY_2))]],
+      [[]],
+    );
+    expect(parsePsbtBytes(badPointPsbt, "hex")).toMatchObject({ ok: false, code: "malformed" });
+
+    // S-15: Malformed v0 witness program (OP_0 <2 bytes>) is NOT treated as future v1+
+    const malformedV0 = hex("00021234");
+    const badV0Psbt = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), nestedUnsigned)],
+          [[kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(malformedV0.length), malformedV0))]],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const badV0Analysis = analyzePsbt(badV0Psbt, "mainnet");
+    expect(badV0Analysis.warnings.some((w) => w.code === "legacy_witness_utxo_only")).toBe(true);
+    expect(badV0Analysis.fee).toBeNull();
+
+    // S-16: Taproot control block with 129 Merkle branches rejected
+    const oversizedCb = cat(new Uint8Array([0xc0]), XONLY_1, new Uint8Array(32 * 129));
+    const badCbPsbt = buildPsbt(
+      [kv(0x00, new Uint8Array(0), nestedUnsigned)],
+      [[kv(0x15, oversizedCb, hex("51c0"))]],
+      [[]],
+    );
+    expect(parsePsbtBytes(badCbPsbt, "hex")).toMatchObject({ ok: false, code: "malformed" });
+  });
 });

@@ -385,9 +385,13 @@ test.describe("PSBT decoding", () => {
     expect(new URL(page.url()).hash).toBe("");
     expect(apiHits).toStrictEqual([]);
 
-    // Damaged and wrapped PSBT pastes stay local and never hit /app/decode or /app/tx/check.
+    // Damaged, wrapped, percent-encoded, and zero-width-split PSBT pastes stay local and never hit
+    // /app/decode, /app/tx/check, or the URL fragment.
     for (const sample of [
       `{"psbt": "${psbtWithUtxo.toString("base64")}"}`,
+      `{"result": "${psbtWithUtxo.toString("base64")}", "error": null, "id": 1}`,
+      `cHN\u200BidP8BAAoCAAAAAAAAAAAAAA==`,
+      encodeURIComponent(`{"psbt":"${psbtWithUtxo.toString("base64")}"}`),
       "70736274ff0",
       "cHNidP8%2BAAA=",
     ]) {
@@ -398,6 +402,27 @@ test.describe("PSBT decoding", () => {
       await expect(page.locator(".psbt, .state--empty")).toBeVisible();
       expect(new URL(page.url()).hash).toBe("");
     }
+    expect(apiHits).toStrictEqual([]);
+
+    // Back navigation to a fresh empty /decode history entry clears any stale PSBT (S-12).
+    await page.goto("/regtest/blocks");
+    await page.goto("/decode");
+    const psbtA = buildSamplePsbt("22".repeat(32), true).toString("base64");
+    const psbtB = buildSamplePsbt("33".repeat(32), true).toString("base64");
+    const headerSearch = page.getByRole("combobox", { name: "Search" });
+    await headerSearch.fill(psbtA);
+    await headerSearch.press("Enter");
+    await expect(result).toContainText("22222222");
+    await headerSearch.fill(psbtB);
+    await headerSearch.press("Enter");
+    await expect(result).toContainText("33333333");
+    await page.goBack();
+    await expect(result).toContainText("22222222");
+    await page.goBack();
+    await expect(result).toHaveCount(0);
+    await expect(
+      page.getByRole("textbox", { name: "Transaction, PSBT, invoice, offer, LNURL or address" }),
+    ).toHaveValue("");
     expect(apiHits).toStrictEqual([]);
 
     // Uploading a .psbt file missing UTXOs still makes zero requests until the user opts in.

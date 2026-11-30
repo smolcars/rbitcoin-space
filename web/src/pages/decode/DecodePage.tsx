@@ -68,12 +68,15 @@ export default function DecodePage() {
   const location = useLocation<{ psbt?: unknown }>();
   const navigate = useNavigate();
   const pasted = () => readFragment(location.hash).trim();
-  const [text, setText] = createSignal(pasted());
+  const statePsbt = () =>
+    typeof location.state?.psbt === "string" ? location.state.psbt.trim() : "";
+  const [text, setText] = createSignal(statePsbt() || pasted());
   const [localPsbt, setLocalPsbt] = createSignal<LoadedPsbt | null>(null);
   const [psbtLoading, setPsbtLoading] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   let formEl: HTMLFormElement | undefined;
   let psbtReqGen = 0;
+  let keepFileOnEmptyRoute = false;
 
   onCleanup(() => {
     psbtReqGen++;
@@ -105,29 +108,37 @@ export default function DecodePage() {
     }
   };
 
-  // Arriving from global search hands PSBTs via history state (never the URL fragment).
+  // Synchronise textarea and local PSBT view with every route entry (history state, fragment, or
+  // Back navigation to an empty `/decode` entry).
   createEffect(
-    () => location.state?.psbt,
-    (handed) => {
-      if (typeof handed !== "string" || handed.trim() === "") return;
-      const trimmed = handed.trim();
-      setText(trimmed);
-      void decodePsbtTextLocally(trimmed);
-    },
-  );
-
-  // Arriving via URL fragment (for invoices/offers/addresses, or a bookmarked `#psbt` link).
-  createEffect(pasted, (p) => {
-    if (p === "") return;
-    setText(p);
-    if (mentionsPsbt(p)) {
-      void decodePsbtTextLocally(p);
-    } else {
+    () => ({ h: pasted(), s: statePsbt() }),
+    ({ h, s }) => {
+      if (s !== "") {
+        setText(s);
+        void decodePsbtTextLocally(s);
+        return;
+      }
+      if (h !== "") {
+        setText(h);
+        if (mentionsPsbt(h)) {
+          void decodePsbtTextLocally(h);
+        } else {
+          psbtReqGen++;
+          setPsbtLoading(false);
+          setLocalPsbt(null);
+        }
+        return;
+      }
+      if (keepFileOnEmptyRoute) {
+        keepFileOnEmptyRoute = false;
+        return;
+      }
       psbtReqGen++;
+      setText("");
       setPsbtLoading(false);
       setLocalPsbt(null);
-    }
-  });
+    },
+  );
 
   const [answer, { refetch }] = createRequest(
     () => {
@@ -158,7 +169,10 @@ export default function DecodePage() {
   const openFile = async (file: File) => {
     const mine = ++psbtReqGen;
     setText("");
-    if (location.hash !== "") navigate(onNetwork("mainnet", paths.decode()), { replace: true });
+    if (location.hash !== "" || statePsbt() !== "") {
+      keepFileOnEmptyRoute = true;
+      navigate(onNetwork("mainnet", paths.decode()), { replace: true });
+    }
     // Allow raw binary `.psbt` files (up to 1 MB) and Base64/Hex text `.psbt` files (up to 2 MB).
     if (file.size > MAX_PSBT_FILE_BYTES) {
       setPsbtLoading(false);
@@ -252,8 +266,11 @@ export default function DecodePage() {
     if (s === "") return;
     if (mentionsPsbt(s)) {
       // Never write PSBTs into the URL fragment (browser history sync) or send to the server.
-      if (location.hash !== "") navigate(onNetwork("mainnet", paths.decode()), { replace: true });
-      void decodePsbtTextLocally(s);
+      if (s === statePsbt() && location.hash === "") {
+        void decodePsbtTextLocally(s);
+      } else {
+        navigate(onNetwork("mainnet", paths.decode()), { state: { psbt: s } });
+      }
       return;
     }
     psbtReqGen++;

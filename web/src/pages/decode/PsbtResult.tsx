@@ -43,6 +43,7 @@ const ADDRESS_NETWORKS: readonly { id: AddressNetwork; label: string }[] = [
 
 const STATUS_LABEL: Record<PsbtRoleStatus, string> = {
   finalized: "Finalized",
+  invalid_final: "Invalid final data",
   ready_to_finalize: "Ready to finalize",
   partially_signed: "Partially signed",
   unsigned: "Unsigned",
@@ -137,6 +138,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
   // Opt-in prevout lookup state (strictly user-initiated; never runs on mount).
   const [fetchedPrevouts, setFetchedPrevouts] = createSignal<Map<number, TxOutputData>>(new Map());
   const [attemptedPrevouts, setAttemptedPrevouts] = createSignal<Set<number>>(new Set());
+  const [retryCursor, setRetryCursor] = createSignal(0);
   const [lookupChain, setLookupChain] = createSignal<Network | undefined>();
   const [lookupChoices, setLookupChoices] = createSignal<readonly Network[]>([]);
   const [lookupBusy, setLookupBusy] = createSignal(false);
@@ -163,6 +165,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
     broadcastGen++;
     setFetchedPrevouts(new Map<number, TxOutputData>());
     setAttemptedPrevouts(new Set<number>());
+    setRetryCursor(0);
     setLookupChain(undefined);
     setLookupChoices([]);
     setLookupBusy(false);
@@ -208,8 +211,10 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
     target: Network,
     batchSource: readonly { index: number; txid: string; vout: number }[],
     ctrl: AbortController,
+    isRetry: boolean,
   ) => {
-    const batch = batchSource.slice(0, MAX_PREVOUT_LOOKUP);
+    const start = isRetry && batchSource.length > 0 ? retryCursor() % batchSource.length : 0;
+    const batch = batchSource.slice(start, start + MAX_PREVOUT_LOOKUP);
     if (batch.length === 0) return;
 
     const res = await fetch(`${apiBase(target)}/v1/prevouts`, {
@@ -246,7 +251,13 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
     setLookupChain(target);
     setFetchedPrevouts(nextFetched);
     setAttemptedPrevouts(nextAttempted);
-    const remainingUnchecked = Math.max(0, batchSource.length - batch.length);
+    if (isRetry) {
+      // Advance retry cursor past persistent misses so subsequent clicks cycle through later outpoints.
+      const remainingMisses = batchSource.length - found;
+      const nextPos = start + (batch.length - found);
+      setRetryCursor(remainingMisses > 0 && nextPos < remainingMisses ? nextPos : 0);
+    }
+    const remainingUnchecked = isRetry ? 0 : Math.max(0, batchSource.length - batch.length);
     const moreNote =
       remainingUnchecked > 0 ? ` (${groupDigits(remainingUnchecked)} unchecked remaining)` : "";
     setLookupNote(
@@ -283,7 +294,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
       setLookupChoices([]);
       if (!target) return;
       const source = retryMisses ? missedInputs() : unattemptedMissing();
-      await runPrevoutBatch(target, source, ctrl);
+      await runPrevoutBatch(target, source, ctrl, retryMisses);
     } catch (e) {
       if (ctrl.signal.aborted) return;
       setLookupError(e instanceof Error ? e.message : "Could not reach the server.");
@@ -338,6 +349,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
   const signingLine = () => {
     const a = analysis();
     if (a.status === "finalized") return "Finalized";
+    if (a.status === "invalid_final") return "Invalid final data";
     return `${groupDigits(a.signedInputs)} of ${groupDigits(props.psbt.inputs.length)} signed`;
   };
 
@@ -596,8 +608,8 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
         )}
       </Show>
 
-      {/* Finalized transaction extraction & broadcast handoff */}
-      <Show when={props.psbt.finalizedTx}>
+      {/* Finalized transaction extraction & broadcast handoff (gated on latest analysis) */}
+      <Show when={analysis().status === "finalized" ? props.psbt.finalizedTx : null}>
         {(fin) => (
           <div class="panel psbt__final">
             <div class="psbt__final-top">
@@ -649,10 +661,16 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
         )}
       </Show>
 
-      {/* Pre-sign privacy analysis (runs 100% locally whenever prevouts are verified & consistent) */}
+      {/* Pre-sign privacy analysis (runs 100% locally whenever prevouts & fees are valid) */}
       <Show when={privacy()}>
         {(report) => (
           <div class="psbt__privacy">
+            <Show when={analysis().hasClaimedWitnessUtxo}>
+              <p class="psbt__note">
+                Based on unverified WITNESS_UTXO claims embedded in the PSBT — confirm amounts on
+                your signing device.
+              </p>
+            </Show>
             <UnsentPrivacy report={report()} state="unsent" />
           </div>
         )}

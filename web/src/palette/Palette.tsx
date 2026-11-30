@@ -210,9 +210,9 @@ export default function Palette(props: PaletteProps): JSX.Element {
   });
 
   // Navigating closes the palette by itself: the opener hears of every navigation.
-  const go = (path: string) => {
+  const go = (path: string, state?: unknown) => {
     left = true;
-    navigate(onNetwork(network(), path));
+    navigate(onNetwork(network(), path), state === undefined ? undefined : { state });
     props.onDismiss();
   };
   const act = (action: Action) => {
@@ -235,7 +235,7 @@ export default function Palette(props: PaletteProps): JSX.Element {
     try {
       const outcome = await runner.run(raw, net);
       if (outcome === undefined || !run.live()) return;
-      if (outcome.kind === "go") go(outcome.path);
+      if (outcome.kind === "go") go(outcome.path, outcome.state);
       else if (outcome.kind === "missing") {
         setNote({ id, text: `Nothing on ${NETWORK_NAMES[net]} has this ID` });
       } else {
