@@ -457,13 +457,15 @@ async fn an_unconfirmed_status_is_known_only_when_the_node_has_the_transaction()
             .into_iter()
             .filter(|h| !h.contains("/out/"))
             .collect();
-        assert_eq!(
-            asked,
-            vec![
-                format!("/tx/{txid}/status"),
-                format!("/tx/{txid}/outspend/0")
-            ]
-        );
+        let mut expected = vec![
+            format!("/tx/{txid}/status"),
+            format!("/tx/{txid}/outspend/0"),
+        ];
+        // One it has is asked again, in case a block confirmed it between the two.
+        if locktime == MEMPOOL {
+            expected.push(format!("/tx/{txid}/status"));
+        }
+        assert_eq!(asked, expected);
         node.hits.lock().unwrap().clear();
     }
 }

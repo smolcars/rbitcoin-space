@@ -447,7 +447,7 @@ async fn decodes_blocks_addresses_and_mempool() {
 }
 
 #[tokio::test]
-async fn a_status_asked_across_a_new_block_is_read_again_at_the_newer_view() {
+async fn a_status_asked_across_a_new_block_is_read_again_after_the_probe() {
     // Not in the mempool at TIP_A, confirmed in TIP_B by the time its output is asked.
     let asked = Arc::new(AtomicUsize::new(0));
     let a = asked.clone();

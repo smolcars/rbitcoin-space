@@ -206,11 +206,9 @@ impl Esplora {
         if held.status != StatusCode::OK {
             return Ok(held);
         }
-        // A block between the two reads may have confirmed it: ask again at the newer view.
-        if held.tip != answer.tip {
-            return self.send(route).await;
-        }
-        Ok(answer)
+        // It exists, but a block between the two reads may have confirmed it, and neither the
+        // node's unknown nor its mempool answer carries a tip to tell: ask again.
+        self.send(route).await
     }
 
     async fn send(&self, route: &Route) -> Result<RawResponse, Error> {
