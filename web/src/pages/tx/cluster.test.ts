@@ -118,57 +118,100 @@ describe("layoutClusterDag and routeEdgePath", () => {
     ]);
   });
 
-  it("routes a skip-layer edge strictly outside every intervening card", () => {
-    // Desktop card width (180 px): a single cubic once dipped inside the middle card's right edge.
-    const top = { left: 100, right: 280, top: 0, bottom: 76 };
-    const mid = { left: 100, right: 280, top: 116, bottom: 192 };
-    const bot = { left: 100, right: 280, top: 232, bottom: 308 };
-    const direct = routeEdgePath(top, mid, [bot]);
-    const skip = routeEdgePath(top, bot, [mid]);
-    expect(direct.maxX).toBe(194);
-    expect(skip.maxX).toBe(mid.right + 24);
-
-    // Sample the routed `M x0,y0 Q cx,cy x1,y1 L x2,y2 Q cx2,cy2 x3,y3` path and verify
-    // zero sampled points intersect the intervening card's bounding box.
-    const nums = [...skip.d.matchAll(/-?\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
-    const [
-      x0 = 0,
-      y0 = 0,
-      q1x = 0,
-      q1y = 0,
-      x1 = 0,
-      y1 = 0,
-      x2 = 0,
-      y2 = 0,
-      q2x = 0,
-      q2y = 0,
-      x3 = 0,
-      y3 = 0,
-    ] = nums;
-    const sampleQuad = (ax: number, ay: number, cx: number, cy: number, bx: number, by: number) => {
+  it("routes skip-layer edges around multi-column rows and arrives vertically", () => {
+    const sampleSvgPath = (
+      d: string,
+    ): { pts: [number, number][]; lastLine: [number, number, number, number] | undefined } => {
+      const tokens = [...d.matchAll(/[MLQ]|-?\d+(?:\.\d+)?/g)].map((m) => m[0]);
       const pts: [number, number][] = [];
-      for (let i = 0; i <= 40; i++) {
-        const t = i / 40;
-        const u = 1 - t;
-        pts.push([
-          u * u * ax + 2 * u * t * cx + t * t * bx,
-          u * u * ay + 2 * u * t * cy + t * t * by,
-        ]);
+      let cx = 0;
+      let cy = 0;
+      let lastLine: [number, number, number, number] | undefined;
+      let i = 0;
+      while (i < tokens.length) {
+        const cmd = tokens[i++];
+        if (cmd === "M") {
+          cx = Number(tokens[i++]);
+          cy = Number(tokens[i++]);
+          pts.push([cx, cy]);
+        } else if (cmd === "L") {
+          const x = Number(tokens[i++]);
+          const y = Number(tokens[i++]);
+          for (let s = 1; s <= 20; s++) {
+            pts.push([cx + ((x - cx) * s) / 20, cy + ((y - cy) * s) / 20]);
+          }
+          lastLine = [cx, cy, x, y];
+          cx = x;
+          cy = y;
+        } else if (cmd === "Q") {
+          const qx = Number(tokens[i++]);
+          const qy = Number(tokens[i++]);
+          const x = Number(tokens[i++]);
+          const y = Number(tokens[i++]);
+          for (let s = 1; s <= 20; s++) {
+            const t = s / 20;
+            const u = 1 - t;
+            pts.push([
+              u * u * cx + 2 * u * t * qx + t * t * x,
+              u * u * cy + 2 * u * t * qy + t * t * y,
+            ]);
+          }
+          cx = x;
+          cy = y;
+        }
       }
-      return pts;
+      return { pts, lastLine };
     };
-    const pts: [number, number][] = [
-      ...sampleQuad(x0, y0, q1x, q1y, x1, y1),
-      ...Array.from({ length: 21 }, (_, i): [number, number] => [
-        x1 + ((x2 - x1) * i) / 20,
-        y1 + ((y2 - y1) * i) / 20,
-      ]),
-      ...sampleQuad(x2, y2, q2x, q2y, x3, y3),
-    ];
-    for (const [px, py] of pts) {
-      const insideMid = px >= mid.left && px <= mid.right && py >= mid.top && py <= mid.bottom;
-      expect(insideMid).toBe(false);
+
+    const assertClearsAll = (
+      from: { left: number; right: number; top: number; bottom: number },
+      to: { left: number; right: number; top: number; bottom: number },
+      others: { left: number; right: number; top: number; bottom: number }[],
+    ) => {
+      const skip = routeEdgePath(from, to, others);
+      const { pts, lastLine } = sampleSvgPath(skip.d);
+      expect(pts.length).toBeGreaterThan(20);
+      for (const [px, py] of pts) {
+        for (const card of others) {
+          const inside = px >= card.left && px <= card.right && py >= card.top && py <= card.bottom;
+          expect(inside).toBe(false);
+        }
+      }
+      // Final segment enters the child vertically (90°) so the SVG arrowhead is never sideways.
+      const toCenterX = Number(((to.left + to.right) / 2).toFixed(1));
+      expect(lastLine).toBeDefined();
+      expect(lastLine?.[0]).toBe(toCenterX);
+      expect(lastLine?.[2]).toBe(toCenterX);
+      expect(lastLine?.[3]).toBe(Number(to.top.toFixed(1)));
+      expect(lastLine?.[1] ?? Infinity).toBeLessThan(to.top);
+      return skip;
+    };
+
+    // 1. Single column (180 px cards).
+    const top = { left: 100, right: 280, top: 0, bottom: 76 };
+    const mid = { left: 100, right: 280, top: 108, bottom: 184 };
+    const bot = { left: 100, right: 280, top: 216, bottom: 292 };
+    expect(routeEdgePath(top, mid, [bot]).maxX).toBe(194);
+    expect(assertClearsAll(top, bot, [mid]).maxX).toBe(mid.right + 24);
+
+    // 2. 1-3-1 fanout at both desktop (16 px) and phone (8 px) card gaps: rail must clear D too.
+    for (const gap of [16, 8]) {
+      const b = { left: 0, right: 180, top: 108, bottom: 184 };
+      const c = { left: 180 + gap, right: 360 + gap, top: 108, bottom: 184 };
+      const d = { left: 360 + gap * 2, right: 540 + gap * 2, top: 108, bottom: 184 };
+      const a = { left: c.left, right: c.right, top: 0, bottom: 76 };
+      const e = { left: c.left, right: c.right, top: 216, bottom: 292 };
+      const skip = assertClearsAll(a, e, [b, c, d]);
+      expect(skip.maxX).toBe(d.right + 24);
     }
+
+    // 3. Asymmetric 1-2-2 layout (A -> B, C; D spends A, B; E spends C): A -> D rail clears C.
+    const a2 = { left: 98, right: 278, top: 0, bottom: 76 };
+    const b2 = { left: 0, right: 180, top: 108, bottom: 184 };
+    const c2 = { left: 196, right: 376, top: 108, bottom: 184 };
+    const d2 = { left: 0, right: 180, top: 216, bottom: 292 };
+    const e2 = { left: 196, right: 376, top: 216, bottom: 292 };
+    expect(assertClearsAll(a2, d2, [b2, c2, e2]).maxX).toBe(c2.right + 24);
   });
 
   it("caps visual DAG rendering above rbitcoin's default cluster limit", () => {
@@ -295,6 +338,40 @@ describe("computeBump", () => {
       trucSiblingEviction: true,
       evictedSiblingFee: 3000,
     });
+
+    // Unequal child size (200 vB vs 100 vB sibling paying 3000 sats = 30 sat/vB):
+    // target 20 sat/vB alone would be 5900 sats, but rbitcoin requires strictly higher feerate
+    // than the evicted sibling: floor(3000 * 200 / 100) + 1 = 6001 sats.
+    const larger = computeBump(analyzeCluster(truc, A), 20, "cpfp", 200, 3);
+    expect(larger).toMatchObject({
+      status: "ok",
+      mode: "cpfp",
+      childFee: 6001,
+      trucSiblingEviction: true,
+      evictedSiblingFee: 3000,
+    });
+
+    // BIP 431 caps TRUC child size at 1,000 vB.
+    expect(computeBump(analyzeCluster(truc, A), 20, "cpfp", 1000, 3)).toMatchObject({
+      status: "ok",
+      mode: "cpfp",
+    });
+    expect(computeBump(analyzeCluster(truc, A), 20, "cpfp", 1001, 3)).toStrictEqual({
+      status: "unavailable",
+      reason: "truc_child_size",
+    });
+
+    // Viewing the v3 child B (which already has unconfirmed parent A): CPFP is disallowed under
+    // BIP 431 (no unconfirmed grandchild), while RBF remains available.
+    const trucChild: Relatives = { ...truc, parents: [A], children: [] };
+    expect(computeBump(analyzeCluster(trucChild, B), 20, "cpfp", 141, 3)).toStrictEqual({
+      status: "unavailable",
+      reason: "truc_has_parent",
+    });
+    expect(computeBump(analyzeCluster(trucChild, B), 20, "rbf", 141, 3)).toMatchObject({
+      status: "ok",
+      mode: "rbf",
+    });
   });
 
   it("uses high-fee chunk-mates when including self's chunk lowers the CPFP child fee", () => {
@@ -396,6 +473,22 @@ describe("computeBump", () => {
       ],
     };
     expect(computeBump(analyzeCluster(pending, A), 5, "cpfp", 100)).toStrictEqual({
+      status: "incomplete",
+      reason: "missing",
+    });
+
+    // Chunk counts a brand-new zero-fee member not yet in `txs` (vsize exceeds sum even when fees match).
+    const pendingZeroFee: Relatives = {
+      chunk: 0,
+      parents: [],
+      children: [B],
+      chunks: [{ fee: 100, vsize: 200, rate: 0.5, txs: [A] }],
+      txs: [
+        { txid: A, chunk: 0, fee: 100, vsize: 100, block: 2, parents: [] },
+        { txid: B, chunk: 0, fee: 100, vsize: 100, block: 2, parents: [A] },
+      ],
+    };
+    expect(computeBump(analyzeCluster(pendingZeroFee, A), 5, "cpfp", 100)).toStrictEqual({
       status: "incomplete",
       reason: "missing",
     });

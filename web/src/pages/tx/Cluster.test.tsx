@@ -131,6 +131,104 @@ describe("Cluster panel", () => {
     expect(document.activeElement).toBe(cardLink);
   });
 
+  it("restores focus when a DAG card moves layers and updates its chunk highlight on refresh", () => {
+    // Chain A -> B -> C -> D viewed on C's page, in 3 chunks: [A], [B, C], [D] -> actually
+    // put B in chunk 2 (index 2) first so we can also verify chunk highlight reassignment.
+    const chain4: Relatives = {
+      chunk: 1,
+      parents: [B],
+      children: [D],
+      chunks: [
+        { fee: 1000, vsize: 100, rate: 10, txs: [A] },
+        { fee: 600, vsize: 200, rate: 3, txs: [C, D] },
+        { fee: 100, vsize: 100, rate: 1, txs: [B] },
+      ],
+      txs: [
+        { txid: A, chunk: 0, fee: 1000, vsize: 100, block: 0, parents: [] },
+        { txid: C, chunk: 1, fee: 100, vsize: 100, block: 1, parents: [B] },
+        { txid: D, chunk: 1, fee: 500, vsize: 100, block: 1, parents: [C] },
+        { txid: B, chunk: 2, fee: 100, vsize: 100, block: 2, parents: [A] },
+      ],
+    };
+    const [rel, setRel] = createSignal<Relatives>(chain4);
+    const host = mount(() => <Cluster relatives={rel()} txid={C} blocks={8} />, `/tx/${C}`);
+
+    const linkB = host.querySelector<HTMLAnchorElement>(`a[data-cluster-txid="${B}"]`);
+    if (!linkB) throw new Error("missing B link");
+    linkB.focus();
+    flush();
+    expect(document.activeElement).toBe(linkB);
+    expect(linkB.classList.contains("is-lit")).toBe(true);
+
+    // First: B stays in Layer 2, but moves from Chunk 3 (idx 2) into Chunk 2 (idx 1) with C & D.
+    setRel({
+      ...chain4,
+      chunks: [
+        { fee: 1000, vsize: 100, rate: 10, txs: [A] },
+        { fee: 700, vsize: 300, rate: 2.33, txs: [B, C, D] },
+      ],
+      txs: [
+        { txid: A, chunk: 0, fee: 1000, vsize: 100, block: 0, parents: [] },
+        { txid: B, chunk: 1, fee: 100, vsize: 100, block: 1, parents: [A] },
+        { txid: C, chunk: 1, fee: 100, vsize: 100, block: 1, parents: [B] },
+        { txid: D, chunk: 1, fee: 500, vsize: 100, block: 1, parents: [C] },
+      ],
+    });
+    flush();
+    expect(document.activeElement).toBe(linkB);
+    expect(linkB.classList.contains("is-lit")).toBe(true);
+    expect(host.querySelector(`[data-cluster-txid="${C}"]`)?.classList.contains("is-lit")).toBe(
+      true,
+    );
+
+    // Second: A confirms and leaves the cluster, moving B from Layer 2 to Layer 1.
+    // Focus must move onto B's surviving link in Layer 1 rather than dropping to document.body.
+    setRel({
+      chunk: 0,
+      parents: [B],
+      children: [D],
+      chunks: [{ fee: 700, vsize: 300, rate: 2.33, txs: [B, C, D] }],
+      txs: [
+        { txid: B, chunk: 0, fee: 100, vsize: 100, block: 1, parents: [] },
+        { txid: C, chunk: 0, fee: 100, vsize: 100, block: 1, parents: [B] },
+        { txid: D, chunk: 0, fee: 500, vsize: 100, block: 1, parents: [C] },
+      ],
+    });
+    flush();
+    const movedB = host.querySelector<HTMLAnchorElement>(`a[data-cluster-txid="${B}"]`);
+    expect(movedB).not.toBeNull();
+    expect(document.activeElement).toBe(movedB);
+    expect(movedB?.classList.contains("is-lit")).toBe(true);
+  });
+
+  it("disallows CPFP on a version 3 (TRUC) child and allows RBF instead", () => {
+    const trucPair: Relatives = {
+      chunk: 0,
+      parents: [A],
+      children: [],
+      chunks: [{ fee: 400, vsize: 200, rate: 2, txs: [A, B] }],
+      txs: [
+        { txid: A, chunk: 0, fee: 100, vsize: 100, block: 1, parents: [] },
+        { txid: B, chunk: 0, fee: 300, vsize: 100, block: 1, parents: [A] },
+      ],
+    };
+    const host = mount(
+      () => <Cluster relatives={trucPair} txid={B} blocks={8} version={3} />,
+      `/tx/${B}`,
+    );
+    const result = () => text(host.querySelector(".tx-cluster__result") as Element);
+    expect(result()).toContain("cannot have an unconfirmed child");
+    expect(result()).toContain("switch to RBF");
+
+    const rbfBtn = [...host.querySelectorAll<HTMLButtonElement>(".tx-cluster__choices .btn")].find(
+      (b) => b.textContent === "RBF",
+    );
+    if (!rbfBtn) throw new Error("missing RBF button");
+    rbfBtn.click();
+    flush();
+    expect(result()).toContain("Replace this 100 vB transaction with a fee of");
+  });
+
   it("uses live fee presets, keeps button focus across fee updates, and handles four-digit rates", () => {
     const host = open(CLUSTER, C);
     const ws = FakeSocket.last();

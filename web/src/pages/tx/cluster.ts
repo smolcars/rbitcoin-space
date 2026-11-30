@@ -10,6 +10,8 @@ export const MIN_RELAY_RATE = 0.1;
 /** Bounds for a custom CPFP child transaction size, vB. */
 export const MIN_CHILD_VSIZE = 50;
 export const MAX_CHILD_VSIZE = 100_000;
+/** BIP 431 (TRUC / version 3) maximum child virtual size, sigop-adjusted vB. */
+export const TRUC_MAX_CHILD_VSIZE = 1_000;
 /** Highest target rate accepted by the bump calculator, sat/vB (keeps integer math safe). */
 export const MAX_TARGET_RATE = 100_000;
 
@@ -189,7 +191,9 @@ export function analyzeCluster(r: Relatives, selfTxid: string): ClusterAnalysis 
       const b = m?.block ?? null;
       if (b !== null && (block === null || b < block)) block = b;
     }
-    const hasPendingMember = allKnown && c.vsize > baseVsizeSum && c.fee > baseFeeSum;
+    // A chunk's sigop-adjusted vsize can never exceed the sum of its known members' vsizes due
+    // to rounding (ceil(sum/4) <= sum(ceil/4)), so excess chunk vsize means an unseen member.
+    const hasPendingMember = allKnown && c.vsize > baseVsizeSum;
     return {
       index,
       fee: c.fee,
@@ -338,8 +342,9 @@ export function layoutClusterDag(analysis: ClusterAnalysis): DagLayout {
 /**
  * Builds an SVG path connecting a parent card's bottom edge to a child card's top edge.
  * When any intermediate card lies across the vertical corridor (a skip-layer edge), routes a
- * smooth bypass rail strictly outside the rightmost blocker across its full vertical span so
- * zero points of the stroke can pass behind an intervening card.
+ * rounded bypass rail through the empty horizontal gaps above and below the intervening layers
+ * and outside every card overlapping the edge's vertical span, ending with a vertical approach
+ * into the child card so the arrowhead stays upright and zero points cross any card.
  */
 export function routeEdgePath(
   from: { left: number; right: number; bottom: number },
@@ -354,28 +359,67 @@ export function routeEdgePath(
 
   const minX = Math.min(x1, x2) - 8;
   const maxCorridorX = Math.max(x1, x2) + 8;
-  let blockerRight = -Infinity;
-  let blockerTop = Infinity;
-  let blockerBottom = -Infinity;
+  const intervening: { left: number; right: number; top: number; bottom: number }[] = [];
+  let hasBlocker = false;
   for (const card of others) {
     if (card.bottom <= y1 + 1 || card.top >= y2 - 1) continue;
+    intervening.push(card);
     if (card.right > minX && card.left < maxCorridorX) {
-      if (card.right > blockerRight) blockerRight = card.right;
-      if (card.top < blockerTop) blockerTop = card.top;
-      if (card.bottom > blockerBottom) blockerBottom = card.bottom;
+      hasBlocker = true;
     }
   }
 
-  if (blockerRight > -Infinity) {
-    const railX = blockerRight + 20;
-    const startX = Math.min(from.right - 14, x1 + 24);
-    const endX = Math.min(to.right - 14, x2 + 24);
-    const yTop = Math.min(blockerTop, y1 + 18);
-    const yBot = Math.max(blockerBottom, y2 - 18);
-    return {
-      d: `M${f(startX)},${f(y1)} Q${f(railX)},${f(y1)} ${f(railX)},${f(yTop)} L${f(railX)},${f(yBot)} Q${f(railX)},${f(y2)} ${f(endX)},${f(y2)}`,
-      maxX: railX + 4,
-    };
+  if (hasBlocker) {
+    let maxRight = Math.max(x1, x2);
+    let interveningTop = Infinity;
+    let interveningBottom = -Infinity;
+    for (const card of intervening) {
+      if (card.right > maxRight) maxRight = card.right;
+      if (card.top < interveningTop) interveningTop = card.top;
+      if (card.bottom > interveningBottom) interveningBottom = card.bottom;
+    }
+    // Keep horizontal segments strictly inside the empty gaps between layers, even if another
+    // card in `from`'s or `to`'s own row is taller than `from` or `to`.
+    let channelTopFloor = y1;
+    let channelBottomCeil = y2;
+    for (const card of others) {
+      if (card.bottom <= interveningTop && card.bottom > channelTopFloor) {
+        channelTopFloor = card.bottom;
+      }
+      if (card.top >= interveningBottom && card.top < channelBottomCeil) {
+        channelBottomCeil = card.top;
+      }
+    }
+
+    const railX = maxRight + 20;
+    const leaveY = Math.max(y1, Math.min(interveningTop, (channelTopFloor + interveningTop) / 2));
+    const arriveY = Math.min(
+      y2,
+      Math.max(interveningBottom, (interveningBottom + channelBottomCeil) / 2),
+    );
+    const spanY = Math.max(0, arriveY - leaveY);
+    const rTop = Math.max(
+      0,
+      Math.min(8, leaveY - channelTopFloor, interveningTop - leaveY, (railX - x1) / 2, spanY / 4),
+    );
+    // Reserve at least 4 px below the final turn so `L x2,y2` enters the child vertically (90°).
+    const rBot = Math.max(
+      0,
+      Math.min(8, arriveY - interveningBottom, y2 - arriveY - 4, (railX - x2) / 2, spanY / 4),
+    );
+    const d = [
+      `M${f(x1)},${f(y1)}`,
+      `L${f(x1)},${f(leaveY - rTop)}`,
+      `Q${f(x1)},${f(leaveY)} ${f(x1 + rTop)},${f(leaveY)}`,
+      `L${f(railX - rTop)},${f(leaveY)}`,
+      `Q${f(railX)},${f(leaveY)} ${f(railX)},${f(leaveY + rTop)}`,
+      `L${f(railX)},${f(arriveY - rBot)}`,
+      `Q${f(railX)},${f(arriveY)} ${f(railX - rBot)},${f(arriveY)}`,
+      `L${f(x2 + rBot)},${f(arriveY)}`,
+      `Q${f(x2)},${f(arriveY)} ${f(x2)},${f(arriveY + rBot)}`,
+      `L${f(x2)},${f(y2)}`,
+    ].join(" ");
+    return { d, maxX: railX + 4 };
   }
 
   const dy = Math.max(16, Math.abs(y2 - y1) * 0.5);
@@ -475,6 +519,7 @@ export type BumpMode = "cpfp" | "rbf";
 export type BumpResult =
   | { status: "invalid" }
   | { status: "incomplete"; reason: "missing" | "delta" }
+  | { status: "unavailable"; reason: "truc_has_parent" | "truc_child_size" }
   | {
       status: "already_met";
       currentRate: number;
@@ -549,6 +594,9 @@ export function computeBump(
   childVsize = 141,
   selfVersion?: number,
 ): BumpResult {
+  if (mode === "cpfp" && selfVersion === 3 && analysis.ancestors.size > 0) {
+    return { status: "unavailable", reason: "truc_has_parent" };
+  }
   if (!Number.isFinite(targetRate) || targetRate <= 0 || targetRate > MAX_TARGET_RATE) {
     return { status: "invalid" };
   }
@@ -557,6 +605,18 @@ export function computeBump(
   const self = analysis.byId.get(analysis.selfTxid);
   const selfChunk = analysis.chunks[analysis.selfChunk];
   if (!self || !selfChunk) return { status: "incomplete", reason: "missing" };
+
+  if (mode === "cpfp") {
+    if (!Number.isSafeInteger(childVsize) || childVsize < MIN_CHILD_VSIZE) {
+      return { status: "invalid" };
+    }
+    if (selfVersion === 3 && childVsize > TRUC_MAX_CHILD_VSIZE) {
+      return { status: "unavailable", reason: "truc_child_size" };
+    }
+    if (childVsize > MAX_CHILD_VSIZE) {
+      return { status: "invalid" };
+    }
+  }
 
   if (toKvb(selfChunk.rate) >= targetKvb) {
     return { status: "already_met", currentRate: selfChunk.rate, targetRate };
@@ -571,13 +631,6 @@ export function computeBump(
   };
 
   if (mode === "cpfp") {
-    if (
-      !Number.isSafeInteger(childVsize) ||
-      childVsize < MIN_CHILD_VSIZE ||
-      childVsize > MAX_CHILD_VSIZE
-    ) {
-      return { status: "invalid" };
-    }
     const ancestorsClosure = (seeds: readonly string[]): Set<string> => {
       const closed = new Set(seeds);
       const stack = [...seeds];
@@ -654,17 +707,26 @@ export function computeBump(
     let best = selfOnly;
     let evictedSiblingFee = 0;
     if (trucSiblingEviction) {
+      let evictedSiblingVsize = 0;
       for (const id of analysis.descendants) {
         const d = analysis.byId.get(id);
-        if (!d || d.fee === null) return { status: "incomplete", reason: "missing" };
+        if (!d || d.fee === null || d.vsize === null || d.vsize <= 0) {
+          return { status: "incomplete", reason: "missing" };
+        }
         const bad = chunkIncomplete(d);
         if (bad) return { status: "incomplete", reason: bad };
         evictedSiblingFee += d.fee;
+        evictedSiblingVsize += d.vsize;
       }
       const minInc = Math.max(1, ceilFee(toKvb(MIN_RELAY_RATE), childVsize));
+      // rbitcoin's replacement policy requires both higher absolute fee + incremental relay fee
+      // and a strictly higher feerate than the evicted sibling: floor(fee * childVsize / vsize) + 1.
+      const strictRateFloor = Number(
+        (BigInt(evictedSiblingFee) * BigInt(childVsize)) / BigInt(evictedSiblingVsize) + 1n,
+      );
       best = {
         ...selfOnly,
-        childFee: Math.max(selfOnly.childFee, evictedSiblingFee + minInc),
+        childFee: Math.max(selfOnly.childFee, evictedSiblingFee + minInc, strictRateFloor),
       };
     } else if (selfChunk.txs.length > 1) {
       const withChunk = evaluateSet(selfChunk.txs, true);

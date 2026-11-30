@@ -40,6 +40,7 @@ import {
   routeEdgePath,
   suggestedRate,
   targetPresets,
+  TRUC_MAX_CHILD_VSIZE,
 } from "./cluster";
 import type { Relatives } from "./state";
 import "./Cluster.css";
@@ -123,17 +124,29 @@ export function Cluster(props: {
   });
 
   // Clear pinned/hovered chunk indices if the cluster shrinks past them, so a stale pin can
-  // neither dim the panel nor re-activate later if the cluster grows again.
+  // neither dim the panel nor re-activate later if the cluster grows again. Track card hover and
+  // focus by txid so chunk reassignment on refresh updates the highlight and layer moves restore
+  // keyboard focus to the surviving card link.
   const [pinnedChunk, setPinnedChunk] = createSignal<number | null>(null);
   const [hoveredChunk, setHoveredChunk] = createSignal<number | null>(null);
+  const [hoveredTxid, setHoveredTxid] = createSignal<string | null>(null);
+  const [focusedTxid, setFocusedTxid] = createSignal<string | null>(null);
+  let focusedCardTxid: string | null = null;
+  const setFocusedCard = (id: string | null) => {
+    focusedCardTxid = id;
+    setFocusedTxid(id);
+  };
   createEffect(chunkCount, (len) => {
     setPinnedChunk((cur) => (cur !== null && cur >= len ? null : cur));
     setHoveredChunk((cur) => (cur !== null && cur >= len ? null : cur));
   });
   const validIndex = (idx: number | null) =>
     idx !== null && idx >= 0 && idx < chunkCount() ? idx : null;
+  const txChunk = (id: string | null) =>
+    id === null ? null : validIndex(analysis().byId.get(id)?.chunk ?? null);
   const validPinned = () => validIndex(pinnedChunk());
-  const activeChunk = () => validIndex(hoveredChunk()) ?? validPinned();
+  const activeChunk = () =>
+    validIndex(hoveredChunk()) ?? txChunk(hoveredTxid()) ?? txChunk(focusedTxid()) ?? validPinned();
   const toggleChunk = (idx: number) => setPinnedChunk((cur) => (cur === idx ? null : idx));
 
   // What-if bump estimator state.
@@ -233,23 +246,45 @@ export function Cluster(props: {
     setEdges(out);
   };
 
-  createEffect(dag, () => {
-    const stage = stageEl;
-    if (!stage) return undefined;
-    let raf = requestAnimationFrame(measureEdges);
-    const watch =
-      typeof ResizeObserver === "undefined"
-        ? undefined
-        : new ResizeObserver(() => {
-            cancelAnimationFrame(raf);
-            raf = requestAnimationFrame(measureEdges);
-          });
-    watch?.observe(stage);
-    return () => {
-      cancelAnimationFrame(raf);
-      watch?.disconnect();
-    };
-  });
+  createEffect(
+    () => ({ layout: dag(), known: analysis().byId }),
+    ({ layout, known }) => {
+      if (layout.capped) {
+        setHoveredTxid(null);
+        setFocusedCard(null);
+      } else {
+        setHoveredTxid((cur) => (cur !== null && !known.has(cur) ? null : cur));
+        const want = focusedCardTxid;
+        if (want !== null) {
+          const live = stageEl
+            ? [...stageEl.querySelectorAll<HTMLAnchorElement>("a[data-cluster-txid]")].find(
+                (el) => el.dataset["clusterTxid"] === want,
+              )
+            : undefined;
+          if (!live) {
+            setFocusedCard(null);
+          } else if (document.activeElement !== live) {
+            live.focus({ preventScroll: true });
+          }
+        }
+      }
+      const stage = stageEl;
+      if (!stage) return undefined;
+      let raf = requestAnimationFrame(measureEdges);
+      const watch =
+        typeof ResizeObserver === "undefined"
+          ? undefined
+          : new ResizeObserver(() => {
+              cancelAnimationFrame(raf);
+              raf = requestAnimationFrame(measureEdges);
+            });
+      watch?.observe(stage);
+      return () => {
+        cancelAnimationFrame(raf);
+        watch?.disconnect();
+      };
+    },
+  );
 
   // Feerate diagram SVG geometry (fixed viewBox with generous margins so axis labels never clip).
   const W = 360;
@@ -472,10 +507,15 @@ export function Cluster(props: {
                                               { "is-muted": muted(), "is-lit": lit() },
                                             ]}
                                             style={style()}
-                                            onMouseEnter={() => setHoveredChunk(n().chunk)}
-                                            onMouseLeave={() => setHoveredChunk(null)}
-                                            onFocus={() => setHoveredChunk(n().chunk)}
-                                            onBlur={() => setHoveredChunk(null)}
+                                            onMouseEnter={() => setHoveredTxid(txid)}
+                                            onMouseLeave={() =>
+                                              setHoveredTxid((cur) => (cur === txid ? null : cur))
+                                            }
+                                            onFocus={() => setFocusedCard(txid)}
+                                            onBlur={(e) => {
+                                              if (!e.currentTarget.isConnected) return;
+                                              if (focusedCardTxid === txid) setFocusedCard(null);
+                                            }}
                                           >
                                             {nodeCardContent(n)}
                                           </Link>
@@ -806,7 +846,7 @@ export function Cluster(props: {
                     mode() === "cpfp" &&
                     (!Number.isSafeInteger(childVsize()) ||
                       childVsize() < MIN_CHILD_VSIZE ||
-                      childVsize() > MAX_CHILD_VSIZE)
+                      childVsize() > (props.version === 3 ? TRUC_MAX_CHILD_VSIZE : MAX_CHILD_VSIZE))
                   }
                   fallback={
                     <>
@@ -816,9 +856,33 @@ export function Cluster(props: {
                   }
                 >
                   Enter a child virtual size between {groupDigits(MIN_CHILD_VSIZE)} and{" "}
-                  {groupDigits(MAX_CHILD_VSIZE)} vB.
+                  {groupDigits(props.version === 3 ? TRUC_MAX_CHILD_VSIZE : MAX_CHILD_VSIZE)} vB.
                 </Show>
               </p>
+            </Match>
+            <Match
+              when={
+                bump().status === "unavailable" &&
+                (bump() as Extract<ReturnType<typeof bump>, { status: "unavailable" }>)
+              }
+            >
+              {(res) => (
+                <p class="tx-cluster__detail">
+                  <Show
+                    when={res().reason === "truc_has_parent"}
+                    fallback={
+                      <>
+                        Version 3 (TRUC) child transactions are limited to{" "}
+                        {groupDigits(TRUC_MAX_CHILD_VSIZE)} vB — enter a size of at most{" "}
+                        {groupDigits(TRUC_MAX_CHILD_VSIZE)} vB or switch to RBF.
+                      </>
+                    }
+                  >
+                    Version 3 (TRUC) transactions with an unconfirmed parent cannot have an
+                    unconfirmed child — switch to RBF to replace this transaction instead.
+                  </Show>
+                </p>
+              )}
             </Match>
             <Match
               when={
@@ -830,7 +894,7 @@ export function Cluster(props: {
                 <p class="tx-cluster__detail">
                   <Show
                     when={res().reason === "delta"}
-                    fallback="A transaction in this cluster left the mempool a moment ago; the estimate updates with the next snapshot."
+                    fallback="This cluster changed a moment ago; the estimate updates with the next snapshot."
                   >
                     This cluster carries a node fee adjustment, so exact bump fees cannot be
                     estimated from base fees alone.
@@ -903,8 +967,9 @@ export function Cluster(props: {
                       </svg>
                       <span>
                         Version 3 (TRUC) transactions allow at most one unconfirmed child: a new
-                        child evicts the existing child (whose fee is{" "}
-                        <Sats sats={res().evictedSiblingFee} />) rather than combining with it.
+                        child must beat both the fee (
+                        <Sats sats={res().evictedSiblingFee} />) and fee rate of the existing child,
+                        evicting it rather than combining with it.
                       </span>
                     </p>
                   </Show>
