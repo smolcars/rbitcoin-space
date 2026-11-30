@@ -149,10 +149,16 @@
     }
   }
   .tx-cluster__node.is-lit {
+    background: var(--color-accent-soft);
+    border-color: var(--color-accent);
+    border-left-color: var(--chunk-color, var(--fee-1));
     box-shadow: 0 0 0 1.5px var(--color-accent);
   }
-  .tx-cluster__node.is-dim {
-    opacity: 0.38;
+  /* Keep non-selected cards at full text contrast (WCAG AA 4.5:1) while softening their frame. */
+  .tx-cluster__node.is-muted {
+    background: var(--color-surface-sunken);
+    border-color: var(--color-line);
+    border-left-color: var(--color-line-strong);
   }
   .tx-cluster__node-top {
     display: flex;
@@ -287,9 +293,6 @@
   }
   .tx-cluster__chunk-row.is-lit {
     background: var(--color-accent-soft);
-  }
-  .tx-cluster__chunk-row.is-dim {
-    opacity: 0.45;
   }
   .tx-cluster__chunk-name {
     display: inline-flex;

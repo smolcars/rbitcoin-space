@@ -95,11 +95,11 @@ test.describe("multi-chunk cluster on a phone", () => {
     await expect(cluster).toBeVisible({ timeout: PROJECTION_LAG_MS });
     await expect(cluster).toContainText("4 transactions, 2 chunks, 400 vB");
 
-    // Pinning Chunk 1 dims the two transactions in Chunk 2.
+    // Pinning Chunk 1 softens the two transactions in Chunk 2 while keeping text legible.
     const chunk1 = cluster.getByRole("button", { name: "Chunk 1" });
     await chunk1.click();
     await expect(chunk1).toHaveAttribute("aria-pressed", "true");
-    await expect(cluster.locator(".tx-cluster__node.is-dim")).toHaveCount(2);
+    await expect(cluster.locator(".tx-cluster__node.is-muted")).toHaveCount(2);
     await chunk1.click();
 
     // At 5 sat/vB, parent is already lifted by chunk 0 (13 sat/vB) so only self (100 vB) is lifted.

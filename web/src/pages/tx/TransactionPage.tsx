@@ -83,6 +83,8 @@ const CHILD_LINKS_KEPT = 32;
 const REFUSED_RETRY_MS = 60_000;
 /** How long a live socket may say nothing about the transaction before the page checks over HTTP. */
 const QUIET_MS = 5000;
+/** How often `/app/tx/:txid/relatives` refreshes while visible, catching new lower-rate children. */
+const RELATIVES_POLL_MS = 15_000;
 /** Confirmations after which most services treat a payment as final, and a coinbase's maturity. */
 const SETTLED = 6;
 const MATURE = 100;
@@ -328,6 +330,8 @@ function TransactionView(props: { txid: string }) {
     // On each new block, a status the topic cannot vouch for is asked again (docs/WS.md).
     const last = model().last;
     if (last?.type !== "tx" || last.state === "unknown" || last.stale) void check();
+    // A new block can mine part of a cluster without changing this transaction's own rate.
+    if (relativesKey() !== false) refetchRelatives();
   };
 
   // Not live: check over HTTP at a modest pace while the tab is visible, as before the socket.
@@ -444,27 +448,47 @@ function TransactionView(props: { txid: string }) {
     return s.kind === "replaced" && leftWithParent(s.chain[0], later());
   };
 
-  // Who it is mined with: asked again when its group's rate or projected block changes.
+  // Who it is mined with: asked when placed and again whenever its effective rate changes.
+  // Also refreshed on new blocks and periodically while visible so lower-rate descendants
+  // entering another chunk still show up (relatives is served from server memory, never the node).
   const relativesKey = () => {
     const s = shownNow();
-    return s.kind === "mempool" && s.position
-      ? `${s.position.effectiveRate}:${s.position.block}`
-      : false;
+    return s.kind === "mempool" && s.position ? `${s.position.effectiveRate}` : false;
   };
-  const [relatives] = createRequest(relativesKey, async () => {
+  let lastRelatives: { txid: string; value: Relatives } | undefined;
+  const [relatives, { refetch: refetchRelatives }] = createRequest(relativesKey, async () => {
+    const id = props.txid;
     try {
-      return (
-        parseRelatives(
-          await fetchApp<unknown>(network(), `/tx/${props.txid}/relatives`, {
-            signal: controller.signal,
-            cached: true,
-          }),
-        ) ?? null
+      const parsed = parseRelatives(
+        await fetchApp<unknown>(network(), `/tx/${id}/relatives`, {
+          signal: controller.signal,
+        }),
       );
-    } catch {
-      return null;
+      if (parsed) lastRelatives = { txid: id, value: parsed };
+      return parsed ?? null;
+    } catch (e) {
+      if (isNotFound(e)) {
+        lastRelatives = undefined;
+        return null;
+      }
+      return lastRelatives?.txid === id ? lastRelatives.value : null;
     }
   });
+  createEffect(
+    () => relativesKey() !== false,
+    (active) => {
+      if (!active) return undefined;
+      const tick = () => {
+        if (document.visibilityState === "visible") refetchRelatives();
+      };
+      const timer = setInterval(tick, RELATIVES_POLL_MS);
+      document.addEventListener("visibilitychange", tick);
+      return () => {
+        clearInterval(timer);
+        document.removeEventListener("visibilitychange", tick);
+      };
+    },
+  );
 
   // Each change of state is said once, in words; a position that only moves is not.
   const [announcement, setAnnouncement] = createSignal("");

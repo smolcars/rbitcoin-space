@@ -28,9 +28,16 @@ import {
   type FeeTargets,
   layoutClusterDag,
   MAX_CHILD_VSIZE,
+  MAX_DAG_NODES,
   MAX_TARGET_RATE,
   MIN_CHILD_VSIZE,
+  MIN_RELAY_RATE,
   type NodeRelation,
+  parseDecimalRate,
+  PRESET_IDS,
+  type PresetId,
+  roundFeeRateUp,
+  routeEdgePath,
   suggestedRate,
   targetPresets,
 } from "./cluster";
@@ -94,17 +101,26 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
   };
   const diagram = createMemo(() => buildFeerateDiagram(analysis()));
 
-  // Live fee targets for the bump estimator.
+  // Live fee targets for the bump estimator; keep the last snapshot across a brief reconnect.
   const [fees, setFees] = createSignal<FeeTargets | null | undefined>();
   useTopic(clusterFeesTopic, {
     message: (m) => setFees(m),
-    resync: () => setFees(undefined),
+    resync: () => {
+      // Each fees message is the whole state: the snapshot after a reconnect replaces it.
+    },
   });
 
-  // Chunk highlighting: clicking pins a chunk; hovering previews one.
+  // Chunk highlighting: reconcile indices against the live chunk list so shrinking clusters
+  // never leave a stale highlight, and clear hover when the cluster structure updates.
   const [pinnedChunk, setPinnedChunk] = createSignal<number | null>(null);
   const [hoveredChunk, setHoveredChunk] = createSignal<number | null>(null);
-  const activeChunk = () => hoveredChunk() ?? pinnedChunk();
+  createEffect(analysis, () => {
+    setHoveredChunk(null);
+  });
+  const validIndex = (idx: number | null) =>
+    idx !== null && idx >= 0 && idx < analysis().chunks.length ? idx : null;
+  const validPinned = () => validIndex(pinnedChunk());
+  const activeChunk = () => validIndex(hoveredChunk()) ?? validPinned();
   const toggleChunk = (idx: number) => setPinnedChunk((cur) => (cur === idx ? null : idx));
 
   // What-if bump estimator state.
@@ -116,6 +132,8 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
 
   const selfChunkRate = () => analysis().chunks[analysis().selfChunk]?.rate ?? 0;
   const presets = createMemo(() => targetPresets(fees()));
+  const presetMap = createMemo(() => new Map(presets().map((p) => [p.id, p])));
+  const presetById = (id: PresetId) => presetMap().get(id);
 
   // Default to the fastest preset that actually raises the transaction's rate, else Custom.
   const activeTargetId = createMemo(() => {
@@ -131,12 +149,9 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
 
   const targetRate = createMemo(() => {
     const id = activeTargetId();
-    if (id === "custom") {
-      const n = Number(displayedCustomRate().trim());
-      return Number.isFinite(n) ? n : Number.NaN;
-    }
+    if (id === "custom") return parseDecimalRate(displayedCustomRate());
     const preset = presets().find((p) => p.id === id);
-    return preset ? Number(formatFeeRateUp(preset.rate)) : Number.NaN;
+    return preset ? roundFeeRateUp(preset.rate) : Number.NaN;
   });
 
   const childVsize = createMemo(() => {
@@ -150,7 +165,8 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
   const bump = createMemo(() => computeBump(analysis(), targetRate(), mode(), childVsize()));
   const overlay = createMemo(() => bumpOverlay(diagram(), bump()));
 
-  // Measure DOM node card positions so SVG edges always stay exact at every font size and zoom.
+  // Measure DOM node card positions so SVG edges stay exact at every font size and zoom, and
+  // route skip-layer edges around intervening cards so no direct spend disappears behind a card.
   let stageEl: HTMLDivElement | undefined;
   const [edges, setEdges] = createSignal<MeasuredEdge[]>([]);
   const [stageBox, setStageBox] = createSignal({ w: 0, h: 0 });
@@ -164,56 +180,61 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
     }
     const root = stage.getBoundingClientRect();
     if (root.width === 0 || root.height === 0) return;
-    const cards = new Map<string, DOMRect>();
+    const cards = new Map<string, { left: number; right: number; top: number; bottom: number }>();
     for (const el of stage.querySelectorAll<HTMLElement>("[data-cluster-txid]")) {
       const id = el.dataset["clusterTxid"];
-      if (id) cards.set(id, el.getBoundingClientRect());
+      if (!id) continue;
+      const r = el.getBoundingClientRect();
+      cards.set(id, {
+        left: r.left - root.left,
+        right: r.right - root.left,
+        top: r.top - root.top,
+        bottom: r.bottom - root.top,
+      });
     }
     const a = analysis();
     const out: MeasuredEdge[] = [];
+    let maxRight = root.width;
     for (const e of layout.edges) {
       const fromRect = cards.get(e.from);
       const toRect = cards.get(e.to);
       if (!fromRect || !toRect) continue;
-      const x1 = fromRect.left + fromRect.width / 2 - root.left;
-      const y1 = fromRect.bottom - root.top;
-      const x2 = toRect.left + toRect.width / 2 - root.left;
-      const y2 = toRect.top - root.top;
-      const dy = Math.max(16, Math.abs(y2 - y1) * 0.5);
-      const f = (n: number) => n.toFixed(1);
+      const others: { left: number; right: number; top: number; bottom: number }[] = [];
+      for (const [id, rect] of cards) {
+        if (id !== e.from && id !== e.to) others.push(rect);
+      }
+      const routed = routeEdgePath(fromRect, toRect, others);
+      if (routed.maxX > maxRight) maxRight = routed.maxX;
       out.push({
         from: e.from,
         to: e.to,
-        d: `M${f(x1)},${f(y1)} C${f(x1)},${f(y1 + dy)} ${f(x2)},${f(y2 - dy)} ${f(x2)},${f(y2)}`,
+        d: routed.d,
         onSelfPath: e.onSelfPath,
         fromChunk: a.byId.get(e.from)?.chunk ?? -1,
         toChunk: a.byId.get(e.to)?.chunk ?? -1,
       });
     }
-    setStageBox({ w: Math.ceil(root.width), h: Math.ceil(root.height) });
+    setStageBox({ w: Math.ceil(maxRight), h: Math.ceil(root.height) });
     setEdges(out);
   };
 
-  createEffect(
-    () => [dag(), activeChunk()],
-    () => {
-      const stage = stageEl;
-      if (!stage) return undefined;
-      let raf = requestAnimationFrame(measureEdges);
-      const watch =
-        typeof ResizeObserver === "undefined"
-          ? undefined
-          : new ResizeObserver(() => {
-              cancelAnimationFrame(raf);
-              raf = requestAnimationFrame(measureEdges);
-            });
-      watch?.observe(stage);
-      return () => {
-        cancelAnimationFrame(raf);
-        watch?.disconnect();
-      };
-    },
-  );
+  createEffect(dag, () => {
+    const stage = stageEl;
+    if (!stage) return undefined;
+    let raf = requestAnimationFrame(measureEdges);
+    const watch =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(() => {
+            cancelAnimationFrame(raf);
+            raf = requestAnimationFrame(measureEdges);
+          });
+    watch?.observe(stage);
+    return () => {
+      cancelAnimationFrame(raf);
+      watch?.disconnect();
+    };
+  });
 
   // Feerate diagram SVG geometry (fixed viewBox with generous margins so axis labels never clip).
   const W = 360;
@@ -290,13 +311,13 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
         <div class="tx-cluster__pane">
           <div class="tx-cluster__subhead">
             <h3>Dependency graph</h3>
-            <div class="tx-cluster__chunks" role="group" aria-label="Filter by chunk">
+            <div class="tx-cluster__chunks" role="group" aria-label="Highlight chunk">
               <For each={analysis().chunks}>
                 {(c) => (
                   <button
                     type="button"
                     class="btn tx-cluster__chunk-btn"
-                    aria-pressed={pinnedChunk() === c.index ? "true" : "false"}
+                    aria-pressed={validPinned() === c.index ? "true" : "false"}
                     onClick={() => toggleChunk(c.index)}
                     onMouseEnter={() => setHoveredChunk(c.index)}
                     onMouseLeave={() => setHoveredChunk(null)}
@@ -318,7 +339,8 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
             fallback={
               <p class="tx-cluster__capped">
                 This cluster holds {plural(analysis().nodes.length, "transaction")}, past the graph
-                display limit of {groupDigits(64)}. See the chunks and feerate diagram beside it.
+                display limit of {groupDigits(MAX_DAG_NODES)}. See the chunks and feerate diagram
+                beside it.
               </p>
             }
           >
@@ -400,7 +422,7 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
                           <ul class="tx-cluster__layer" aria-label={`Layer ${layerIdx() + 1}`}>
                             <For each={layer}>
                               {(n) => {
-                                const dim = () =>
+                                const muted = () =>
                                   activeChunk() !== null && n.chunk !== activeChunk();
                                 const lit = () => activeChunk() === n.chunk;
                                 const style = { "--chunk-color": feeColor(n.chunkRate) };
@@ -413,7 +435,7 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
                                           data-cluster-txid={n.txid}
                                           class={[
                                             "tx-cluster__node tx-cluster__node--self",
-                                            { "is-dim": dim(), "is-lit": lit() },
+                                            { "is-muted": muted(), "is-lit": lit() },
                                           ]}
                                           style={style}
                                         >
@@ -426,7 +448,7 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
                                         data-cluster-txid={n.txid}
                                         class={[
                                           "tx-cluster__node tx-cluster__node--link",
-                                          { "is-dim": dim(), "is-lit": lit() },
+                                          { "is-muted": muted(), "is-lit": lit() },
                                         ]}
                                         style={style}
                                         onMouseEnter={() => setHoveredChunk(n.chunk)}
@@ -594,7 +616,6 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
                     {
                       "is-self": c.hasSelf,
                       "is-lit": activeChunk() === c.index,
-                      "is-dim": activeChunk() !== null && activeChunk() !== c.index,
                     },
                   ]}
                 >
@@ -656,16 +677,19 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
               Target rate
             </span>
             <div class="tx-cluster__choices" role="group" aria-labelledby="tx-bump-target-label">
-              <For each={presets()}>
-                {(p) => (
-                  <button
-                    type="button"
-                    class="btn"
-                    aria-pressed={activeTargetId() === p.id ? "true" : "false"}
-                    onClick={() => setChosenTarget(p.id)}
-                  >
-                    {p.label} ({formatFeeRateUp(p.rate)})
-                  </button>
+              {/* Keyed by stable level id so live fee updates update text in place without dropping focus. */}
+              <For each={PRESET_IDS}>
+                {(id) => (
+                  <Show when={presetById(id) !== undefined}>
+                    <button
+                      type="button"
+                      class="btn"
+                      aria-pressed={activeTargetId() === id ? "true" : "false"}
+                      onClick={() => setChosenTarget(id)}
+                    >
+                      {presetById(id)?.label} ({formatFeeRateUp(presetById(id)?.rate ?? 0)})
+                    </button>
+                  </Show>
                 )}
               </For>
               <button
@@ -742,7 +766,8 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
           </Show>
         </div>
 
-        <div class="tx-cluster__result" aria-live="polite">
+        {/* No aria-live: live fee ticks must not interrupt screen readers (docs/DESIGN.md). */}
+        <div class="tx-cluster__result">
           <Switch>
             <Match when={bump().status === "invalid"}>
               <p class="tx-cluster__detail">
@@ -765,11 +790,23 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
                 </Show>
               </p>
             </Match>
-            <Match when={bump().status === "incomplete"}>
-              <p class="tx-cluster__detail">
-                A transaction in this cluster left the mempool a moment ago; the estimate updates
-                with the next snapshot.
-              </p>
+            <Match
+              when={
+                bump().status === "incomplete" &&
+                (bump() as Extract<ReturnType<typeof bump>, { status: "incomplete" }>)
+              }
+            >
+              {(res) => (
+                <p class="tx-cluster__detail">
+                  <Show
+                    when={res().reason === "delta"}
+                    fallback="A transaction in this cluster left the mempool a moment ago; the estimate updates with the next snapshot."
+                  >
+                    This cluster carries a node fee adjustment, so exact bump fees cannot be
+                    estimated from base fees alone.
+                  </Show>
+                </p>
+              )}
             </Match>
             <Match
               when={
@@ -805,8 +842,10 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
                   </p>
                   <p class="tx-cluster__detail">
                     Lifts {plural(res().liftedCount, "transaction")} (
-                    <span class="num">{formatSize(res().liftedVsize)}</span>) from{" "}
-                    <FeeRate rate={res().currentRate} /> to <FeeRate rate={res().resultingRate} />.
+                    <span class="num">{formatSize(res().liftedVsize)}</span>) to{" "}
+                    <FeeRate rate={res().resultingRate} /> (current chunk pays{" "}
+                    <FeeRate rate={res().currentRate} />
+                    ).
                     <Show when={res().alreadyLiftedCount > 0}>
                       {" "}
                       {plural(res().alreadyLiftedCount, "ancestor")}{" "}
@@ -872,8 +911,9 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
                         Replacing this transaction drops{" "}
                         {plural(res().evictedDescendants, "unconfirmed descendant")}
                         <Show when={res().evictedBound}>
-                          , so the replacement must outbid their combined{" "}
-                          <Sats sats={res().evictedFee} /> plus relay increment
+                          ; this absolute-fee estimate beats their combined{" "}
+                          <Sats sats={res().evictedFee} /> plus a <FeeRate rate={MIN_RELAY_RATE} />{" "}
+                          relay increment (some nodes accept lower direct-conflict rates)
                         </Show>
                         .
                       </span>

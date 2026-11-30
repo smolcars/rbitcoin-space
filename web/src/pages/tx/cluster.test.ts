@@ -7,6 +7,9 @@ import {
   computeBump,
   layoutClusterDag,
   MAX_DAG_NODES,
+  parseDecimalRate,
+  roundFeeRateUp,
+  routeEdgePath,
   suggestedRate,
   targetPresets,
 } from "./cluster";
@@ -59,10 +62,10 @@ describe("analyzeCluster", () => {
     expect(a.byId.get(D)?.relation).toBe("child");
     expect(a.byId.get(B)?.relation).toBe("related");
     expect(a.byId.get(E)?.relation).toBe("related");
-    expect(a.chunks.map((c) => [c.index, c.block, c.hasSelf])).toStrictEqual([
-      [0, 0, false],
-      [1, 1, true],
-      [2, 3, false],
+    expect(a.chunks.map((c) => [c.index, c.block, c.hasSelf, c.hasFeeDelta])).toStrictEqual([
+      [0, 0, false, false],
+      [1, 1, true, false],
+      [2, 3, false, false],
     ]);
   });
 
@@ -95,37 +98,36 @@ describe("analyzeCluster", () => {
   });
 });
 
-describe("layoutClusterDag", () => {
-  it("places every parent strictly above its children with no overlapping cards", () => {
+describe("layoutClusterDag and routeEdgePath", () => {
+  it("places every parent in a strictly earlier layer than its children", () => {
     const a = analyzeCluster(DIAMOND, C);
     const l = layoutClusterDag(a);
     expect(l.capped).toBe(false);
     if (l.capped) return;
-    const byId = new Map(l.nodes.map((n) => [n.node.txid, n]));
+    const layerOf = new Map<string, number>();
+    l.layers.forEach((row, idx) => {
+      for (const n of row) layerOf.set(n.txid, idx);
+    });
     for (const [p, c] of a.edges) {
-      const parent = byId.get(p);
-      const child = byId.get(c);
-      expect(parent && child && parent.y + parent.height < child.y).toBe(true);
-    }
-    // No two cards overlap.
-    for (let i = 0; i < l.nodes.length; i++) {
-      for (let j = i + 1; j < l.nodes.length; j++) {
-        const u = l.nodes[i];
-        const v = l.nodes[j];
-        if (!u || !v) continue;
-        const apart =
-          u.x + u.width <= v.x ||
-          v.x + v.width <= u.x ||
-          u.y + u.height <= v.y ||
-          v.y + v.height <= u.y;
-        expect(apart).toBe(true);
-      }
+      expect(layerOf.get(p) ?? -1).toBeLessThan(layerOf.get(c) ?? -1);
     }
     // Only A -> C and C -> D are on C's ancestor/descendant path.
     expect(l.edges.filter((e) => e.onSelfPath).map((e) => [e.from, e.to])).toStrictEqual([
       [A, C],
       [C, D],
     ]);
+  });
+
+  it("routes a skip-layer edge around an intervening card instead of behind it", () => {
+    const top = { left: 100, right: 260, top: 0, bottom: 70 };
+    const mid = { left: 100, right: 260, top: 110, bottom: 180 };
+    const bot = { left: 100, right: 260, top: 220, bottom: 290 };
+    const direct = routeEdgePath(top, mid, [bot]);
+    const skip = routeEdgePath(top, bot, [mid]);
+    // Adjacent edge goes straight down the center (x = 180); skip edge bows past mid.right (260).
+    expect(direct.maxX).toBe(180);
+    expect(skip.maxX).toBeGreaterThan(mid.right);
+    expect(skip.d).toContain("282.0");
   });
 
   it("caps visual DAG rendering above rbitcoin's default cluster limit", () => {
@@ -207,7 +209,7 @@ describe("buildFeerateDiagram", () => {
 describe("computeBump", () => {
   it("skips ancestors already lifted by an earlier chunk above the target rate (CPFP)", () => {
     // C (100 sats, 100 vB) is in chunk 1 (1.5 sat/vB). Its parent A is ALREADY in chunk 0 (13 sat/vB).
-    // Bumping C to 5 sat/vB with a 100 vB child only needs to lift C (not A!):
+    // Bumping C to 5 sat/vB with a 100 vB child only needs to lift C (not A, and not lower-paying D):
     // target = 5 * (100 + 100) = 1000 sats total; C paid 100 => child needs 900 sats (9.00 sat/vB).
     const res = computeBump(analyzeCluster(DIAMOND, C), 5, "cpfp", 100);
     expect(res).toStrictEqual({
@@ -222,7 +224,35 @@ describe("computeBump", () => {
       liftedCount: 1,
       liftedVsize: 100,
       liftedFee: 100,
+      includesChunkMates: false,
       alreadyLiftedCount: 1,
+    });
+  });
+
+  it("uses high-fee chunk-mates when including self's chunk lowers the CPFP child fee", () => {
+    // P (200 sat, 200 vB) + high-fee child D (3000 sat, 150 vB) => chunk at 9.142 sat/vB.
+    // Viewing P, targeting 12 sat/vB with a 141 vB child:
+    //   {P, new child}: 12 * 341 - 200 = 3892 sats
+    //   {P, D, new child}: 12 * 491 - 3200 = 2692 sats (cheaper because D pays 20 > 12 sat/vB!)
+    const pair: Relatives = {
+      chunk: 0,
+      parents: [],
+      children: [D],
+      chunks: [{ fee: 3200, vsize: 350, rate: 9.142, txs: [A, D] }],
+      txs: [
+        { txid: A, chunk: 0, fee: 200, vsize: 200, block: 1, parents: [] },
+        { txid: D, chunk: 0, fee: 3000, vsize: 150, block: 1, parents: [A] },
+      ],
+    };
+    const res = computeBump(analyzeCluster(pair, A), 12, "cpfp", 141);
+    expect(res).toMatchObject({
+      status: "ok",
+      mode: "cpfp",
+      childFee: 2692,
+      liftedCount: 2,
+      liftedVsize: 350,
+      liftedFee: 3200,
+      includesChunkMates: true,
     });
   });
 
@@ -243,8 +273,7 @@ describe("computeBump", () => {
     });
   });
 
-  it("avoids floating-point over-rounding on decimal targets like 1.1 sat/vB", () => {
-    // In JS, 1.1 * 100 === 110.00000000000001; integer sat/kvB math must give exact 110, not 111.
+  it("avoids floating-point over-rounding on 1.1 and never rounds sub-kvB targets like 1.0004 down", () => {
     const low: Relatives = {
       chunk: 0,
       parents: [],
@@ -255,9 +284,37 @@ describe("computeBump", () => {
         { txid: B, chunk: 0, fee: 50, vsize: 100, block: 2, parents: [A] },
       ],
     };
-    const res = computeBump(analyzeCluster(low, A), 1.1, "cpfp", 100);
-    // 1.1 * (100 + 100) = 220 sats total; A paid 50 => exact 170 sats.
-    expect(res).toMatchObject({ status: "ok", mode: "cpfp", childFee: 170 });
+    const a = analyzeCluster(low, A);
+    // 1.1 * (100 + 100) = 220 sats total; A paid 50 => exact 170 sats (not 171 from float drift).
+    expect(computeBump(a, 1.1, "cpfp", 100)).toMatchObject({
+      status: "ok",
+      mode: "cpfp",
+      childFee: 170,
+    });
+    // 1.0004 * 200 = 200.08 => ceil 201 sats total; A paid 50 => 151 sats (never rounded down to 150).
+    expect(computeBump(a, 1.0004, "cpfp", 100)).toMatchObject({
+      status: "ok",
+      mode: "cpfp",
+      childFee: 151,
+    });
+  });
+
+  it("withholds exact bump figures when the node applied a fee delta to a chunk", () => {
+    // Parent paid 1000 sats base, but node applied a -900 sat priority delta so chunk fee is 100.
+    const prioritised: Relatives = {
+      chunk: 0,
+      parents: [],
+      children: [B],
+      chunks: [{ fee: 100, vsize: 100, rate: 1, txs: [A] }],
+      txs: [
+        { txid: A, chunk: 0, fee: 1000, vsize: 100, block: 2, parents: [] },
+        { txid: B, chunk: 0, fee: 100, vsize: 100, block: 2, parents: [A] },
+      ],
+    };
+    expect(computeBump(analyzeCluster(prioritised, A), 5, "cpfp", 100)).toStrictEqual({
+      status: "incomplete",
+      reason: "delta",
+    });
   });
 
   it("reports already_met when the current chunk already reaches the target", () => {
@@ -292,6 +349,7 @@ describe("computeBump", () => {
     };
     expect(computeBump(analyzeCluster(missing, C), 5, "cpfp", 141)).toStrictEqual({
       status: "incomplete",
+      reason: "missing",
     });
   });
 
@@ -305,7 +363,7 @@ describe("computeBump", () => {
 });
 
 describe("fee target helpers", () => {
-  it("parses the fees topic and deduplicates identical rounded presets", () => {
+  it("parses the fees topic, rounds four-digit rates numerically, and parses strict decimals", () => {
     const parsed = clusterFeesTopic.parse({
       type: "fees",
       source: "projected",
@@ -323,7 +381,18 @@ describe("fee target helpers", () => {
     ]);
     expect(clusterFeesTopic.parse({ type: "unavailable" })).toBeNull();
     expect(clusterFeesTopic.parse({ type: "fees", levels: [] })).toBeUndefined();
-    expect(suggestedRate(1.5, parsed)).toBe(4.2);
+
+    // Four-digit rates stay numeric (never NaN from digit-group spaces).
+    expect(roundFeeRateUp(1234.5)).toBe(1235);
+    expect(roundFeeRateUp(12.34)).toBe(12.4);
+    expect(roundFeeRateUp(1.231)).toBe(1.24);
+    expect(suggestedRate(2, { high: 1500, medium: 1200, low: 1000 })).toBe(1500);
     expect(suggestedRate(10, parsed)).toBe(15);
+
+    // Decimal parser accepts comma decimals and rejects hex / scientific notation.
+    expect(parseDecimalRate("1,5")).toBe(1.5);
+    expect(parseDecimalRate("12.34")).toBe(12.34);
+    expect(Number.isNaN(parseDecimalRate("0x10"))).toBe(true);
+    expect(Number.isNaN(parseDecimalRate("1e3"))).toBe(true);
   });
 });
