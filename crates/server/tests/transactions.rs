@@ -98,6 +98,13 @@ fn answer(path: &str) -> Response {
         let tx: Value = serde_json::from_str(ESPLORA).unwrap();
         return json(tx["status"].clone());
     }
+    if path == format!("/tx/{}", variant(MEMPOOL).compute_txid()) {
+        return json(json!({"status": {"confirmed": false}}));
+    }
+    // rbitcoin 0.10.0 answers any other txid's status as unconfirmed, as electrs does.
+    if path.starts_with("/tx/") && path.ends_with("/status") {
+        return json(json!({"confirmed": false}));
+    }
     if path.starts_with("/tx/4") {
         return (StatusCode::SERVICE_UNAVAILABLE, "unavailable").into_response();
     }
@@ -423,6 +430,39 @@ async fn a_check_reads_what_the_transaction_spends_and_whether_the_node_has_it()
         hits(&node),
         vec![format!("/tx/{SPENT}/out/23"), format!("/tx/{OWN}/status")]
     );
+}
+
+/// Locktimes that give [`RAW`] a txid the mock holds in its mempool, and one it never saw.
+const MEMPOOL: u32 = 1;
+const NEVER: u32 = 2;
+
+fn variant(locktime: u32) -> bitcoin::Transaction {
+    let mut tx: bitcoin::Transaction = bitcoin::consensus::deserialize(RAW).unwrap();
+    tx.lock_time = bitcoin::absolute::LockTime::from_consensus(locktime);
+    tx
+}
+
+#[tokio::test]
+async fn an_unconfirmed_status_is_known_only_when_the_node_has_the_transaction() {
+    let (addr, node) = start(Duration::ZERO).await;
+    for (locktime, known) in [(MEMPOOL, json!({"confirmed": false})), (NEVER, Value::Null)] {
+        let tx = variant(locktime);
+        let body = hex(&bitcoin::consensus::serialize(&tx));
+        let r = send(&addr, "POST /app/tx/check", body.as_bytes()).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let ours: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(ours["known"], known, "{locktime}");
+        let txid = tx.compute_txid();
+        let asked: Vec<String> = hits(&node)
+            .into_iter()
+            .filter(|h| !h.contains("/out/"))
+            .collect();
+        assert_eq!(
+            asked,
+            vec![format!("/tx/{txid}/status"), format!("/tx/{txid}")]
+        );
+        node.hits.lock().unwrap().clear();
+    }
 }
 
 #[tokio::test]
