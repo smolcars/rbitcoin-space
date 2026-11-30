@@ -485,9 +485,9 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
             <span class="tx-summary__sub">
               <Show
                 when={analysis().vsize !== null}
-                fallback={`Size estimate unavailable · ${formatSize(props.psbt.rawBytes)} PSBT`}
+                fallback={`Size estimate unavailable · ${formatSize(props.psbt.rawBytes, "B")} PSBT`}
               >
-                {formatSize(props.psbt.rawBytes)} PSBT
+                {formatSize(props.psbt.rawBytes, "B")} PSBT
               </Show>
             </span>
           </dd>
