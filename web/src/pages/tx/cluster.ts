@@ -1,6 +1,5 @@
 // Pure cluster-mempool model for the transaction page: DAG analysis, topological layering,
 // feerate diagram geometry, and cluster-aware CPFP / RBF bump math. Zero DOM and zero I/O.
-import { formatFeeRateUp } from "../../lib/format";
 import type { Topic } from "../../lib/live";
 import type { Relatives } from "./state";
 
@@ -83,6 +82,8 @@ export interface ClusterChunk {
   hasSelf: boolean;
   /** True when the chunk's node fee disagrees with its known members' base fees (e.g. fee delta). */
   hasFeeDelta: boolean;
+  /** True when both fee and vsize exceed known members (an unseen member not yet in the tracker). */
+  hasPendingMember: boolean;
 }
 
 export interface ClusterAnalysis {
@@ -175,17 +176,20 @@ export function analyzeCluster(r: Relatives, selfTxid: string): ClusterAnalysis 
   const chunks: ClusterChunk[] = r.chunks.map((c, index) => {
     let block: number | null = null;
     let baseFeeSum = 0;
+    let baseVsizeSum = 0;
     let allKnown = true;
     for (const id of c.txs) {
       const m = byId.get(id);
-      if (!m || m.fee === null) {
+      if (!m || m.fee === null || m.vsize === null) {
         allKnown = false;
       } else {
         baseFeeSum += m.fee;
+        baseVsizeSum += m.vsize;
       }
       const b = m?.block ?? null;
       if (b !== null && (block === null || b < block)) block = b;
     }
+    const hasPendingMember = allKnown && c.vsize > baseVsizeSum && c.fee > baseFeeSum;
     return {
       index,
       fee: c.fee,
@@ -194,7 +198,8 @@ export function analyzeCluster(r: Relatives, selfTxid: string): ClusterAnalysis 
       txs: c.txs,
       block,
       hasSelf: index === r.chunk,
-      hasFeeDelta: allKnown && baseFeeSum !== c.fee,
+      hasPendingMember,
+      hasFeeDelta: allKnown && !hasPendingMember && baseFeeSum !== c.fee,
     };
   });
 
@@ -331,9 +336,10 @@ export function layoutClusterDag(analysis: ClusterAnalysis): DagLayout {
 }
 
 /**
- * Builds an SVG cubic path connecting a parent card's bottom edge to a child card's top edge.
- * When any intermediate card lies across the vertical corridor (a skip-layer edge), routes the
- * curve cleanly around the right side of the widest blocker so the edge stays visible.
+ * Builds an SVG path connecting a parent card's bottom edge to a child card's top edge.
+ * When any intermediate card lies across the vertical corridor (a skip-layer edge), routes a
+ * smooth bypass rail strictly outside the rightmost blocker across its full vertical span so
+ * zero points of the stroke can pass behind an intervening card.
  */
 export function routeEdgePath(
   from: { left: number; right: number; bottom: number },
@@ -349,27 +355,33 @@ export function routeEdgePath(
   const minX = Math.min(x1, x2) - 8;
   const maxCorridorX = Math.max(x1, x2) + 8;
   let blockerRight = -Infinity;
+  let blockerTop = Infinity;
+  let blockerBottom = -Infinity;
   for (const card of others) {
     if (card.bottom <= y1 + 1 || card.top >= y2 - 1) continue;
-    if (card.right > minX && card.left < maxCorridorX && card.right > blockerRight) {
-      blockerRight = card.right;
+    if (card.right > minX && card.left < maxCorridorX) {
+      if (card.right > blockerRight) blockerRight = card.right;
+      if (card.top < blockerTop) blockerTop = card.top;
+      if (card.bottom > blockerBottom) blockerBottom = card.bottom;
     }
   }
 
   if (blockerRight > -Infinity) {
-    const bendX = blockerRight + 22;
+    const railX = blockerRight + 20;
     const startX = Math.min(from.right - 14, x1 + 24);
     const endX = Math.min(to.right - 14, x2 + 24);
+    const yTop = Math.min(blockerTop, y1 + 18);
+    const yBot = Math.max(blockerBottom, y2 - 18);
     return {
-      d: `M${f(startX)},${f(y1)} C${f(bendX)},${f(y1 + 16)} ${f(bendX)},${f(y2 - 16)} ${f(endX)},${f(y2)}`,
-      maxX: bendX + 8,
+      d: `M${f(startX)},${f(y1)} Q${f(railX)},${f(y1)} ${f(railX)},${f(yTop)} L${f(railX)},${f(yBot)} Q${f(railX)},${f(y2)} ${f(endX)},${f(y2)}`,
+      maxX: railX + 4,
     };
   }
 
   const dy = Math.max(16, Math.abs(y2 - y1) * 0.5);
   return {
     d: `M${f(x1)},${f(y1)} C${f(x1)},${f(y1 + dy)} ${f(x2)},${f(y2 - dy)} ${f(x2)},${f(y2)}`,
-    maxX: Math.max(x1, x2),
+    maxX: Math.max(x1, x2) + 4,
   };
 }
 
@@ -427,7 +439,7 @@ export function buildFeerateDiagram(analysis: ClusterAnalysis): FeerateDiagram {
       vsize: c.vsize,
       hasSelf: c.hasSelf,
     });
-    if (c.txs.length > 1 && !c.hasFeeDelta) {
+    if (c.txs.length > 1 && !c.hasFeeDelta && !c.hasPendingMember) {
       const members = c.txs.map((id) => analysis.byId.get(id));
       const complete = members.every(
         (m): m is ClusterNode => m !== undefined && m.fee !== null && m.vsize !== null,
@@ -488,6 +500,10 @@ export type BumpResult =
       includesChunkMates: boolean;
       /** Ancestors already in chunks at or above `targetRate` (not subsidized twice). */
       alreadyLiftedCount: number;
+      /** True when `self` is a v3 (TRUC) transaction with an existing child that a new child evicts. */
+      trucSiblingEviction: boolean;
+      /** Fee of evicted TRUC sibling(s) when `trucSiblingEviction` is true, else 0. */
+      evictedSiblingFee: number;
     }
   | {
       status: "ok";
@@ -531,6 +547,7 @@ export function computeBump(
   targetRate: number,
   mode: BumpMode,
   childVsize = 141,
+  selfVersion?: number,
 ): BumpResult {
   if (!Number.isFinite(targetRate) || targetRate <= 0 || targetRate > MAX_TARGET_RATE) {
     return { status: "invalid" };
@@ -546,7 +563,12 @@ export function computeBump(
   }
 
   const chunkKvbOf = (n: ClusterNode) => toKvb(analysis.chunks[n.chunk]?.rate ?? 0);
-  const chunkHasDelta = (n: ClusterNode) => analysis.chunks[n.chunk]?.hasFeeDelta === true;
+  const chunkIncomplete = (n: ClusterNode): "missing" | "delta" | null => {
+    const ch = analysis.chunks[n.chunk];
+    if (ch?.hasPendingMember) return "missing";
+    if (ch?.hasFeeDelta) return "delta";
+    return null;
+  };
 
   if (mode === "cpfp") {
     if (
@@ -602,7 +624,8 @@ export function computeBump(
       let liftedVsize = 0;
       for (const n of lifted) {
         if (n.fee === null || n.vsize === null) return { ok: false, reason: "missing" };
-        if (chunkHasDelta(n)) return { ok: false, reason: "delta" };
+        const bad = chunkIncomplete(n);
+        if (bad) return { ok: false, reason: bad };
         liftedFee += n.fee;
         liftedVsize += n.vsize;
       }
@@ -625,8 +648,25 @@ export function computeBump(
     const selfOnly = evaluateSet([analysis.selfTxid], false);
     if (!selfOnly.ok) return { status: "incomplete", reason: selfOnly.reason };
 
+    // TRUC (BIP 431, version 3) allows at most one unconfirmed child: adding a second child
+    // evicts the existing one rather than stacking fees with it.
+    const trucSiblingEviction = selfVersion === 3 && analysis.descendants.size > 0;
     let best = selfOnly;
-    if (selfChunk.txs.length > 1) {
+    let evictedSiblingFee = 0;
+    if (trucSiblingEviction) {
+      for (const id of analysis.descendants) {
+        const d = analysis.byId.get(id);
+        if (!d || d.fee === null) return { status: "incomplete", reason: "missing" };
+        const bad = chunkIncomplete(d);
+        if (bad) return { status: "incomplete", reason: bad };
+        evictedSiblingFee += d.fee;
+      }
+      const minInc = Math.max(1, ceilFee(toKvb(MIN_RELAY_RATE), childVsize));
+      best = {
+        ...selfOnly,
+        childFee: Math.max(selfOnly.childFee, evictedSiblingFee + minInc),
+      };
+    } else if (selfChunk.txs.length > 1) {
       const withChunk = evaluateSet(selfChunk.txs, true);
       if (withChunk.ok && withChunk.childFee < best.childFee) {
         best = withChunk;
@@ -648,6 +688,8 @@ export function computeBump(
       liftedFee: best.liftedFee,
       includesChunkMates: best.includesChunkMates,
       alreadyLiftedCount: best.alreadyLiftedCount,
+      trucSiblingEviction,
+      evictedSiblingFee,
     };
   }
 
@@ -655,8 +697,9 @@ export function computeBump(
   if (self.fee === null || self.vsize === null || self.vsize === 0) {
     return { status: "incomplete", reason: "missing" };
   }
-  if (chunkHasDelta(self)) {
-    return { status: "incomplete", reason: "delta" };
+  const selfBad = chunkIncomplete(self);
+  if (selfBad) {
+    return { status: "incomplete", reason: selfBad };
   }
   const liftedAncestors: ClusterNode[] = [];
   let alreadyLiftedCount = 0;
@@ -673,7 +716,8 @@ export function computeBump(
   let ancVsize = 0;
   for (const n of liftedAncestors) {
     if (n.fee === null || n.vsize === null) return { status: "incomplete", reason: "missing" };
-    if (chunkHasDelta(n)) return { status: "incomplete", reason: "delta" };
+    const bad = chunkIncomplete(n);
+    if (bad) return { status: "incomplete", reason: bad };
     ancFee += n.fee;
     ancVsize += n.vsize;
   }
@@ -681,7 +725,8 @@ export function computeBump(
   for (const id of analysis.descendants) {
     const d = analysis.byId.get(id);
     if (!d || d.fee === null) return { status: "incomplete", reason: "missing" };
-    if (chunkHasDelta(d)) return { status: "incomplete", reason: "delta" };
+    const bad = chunkIncomplete(d);
+    if (bad) return { status: "incomplete", reason: bad };
     descendantsFee += d.fee;
   }
 
@@ -783,8 +828,8 @@ export interface TargetPreset {
 export const PRESET_IDS: readonly PresetId[] = ["high", "medium", "low"];
 
 /**
- * Target rate presets for the bump calculator, fastest first, deduplicating levels that print the
- * same rounded rate so quiet networks do not show identical buttons.
+ * Target rate presets for the bump calculator, fastest first. All three levels stay present while
+ * fee recommendations are available so rate convergence never removes a focused or selected button.
  */
 export function targetPresets(fees: FeeTargets | null | undefined): TargetPreset[] {
   if (!fees) return [];
@@ -793,16 +838,7 @@ export function targetPresets(fees: FeeTargets | null | undefined): TargetPreset
     { id: "medium", label: "30 min", rate: fees.medium },
     { id: "low", label: "1 hour", rate: fees.low },
   ];
-  const out: TargetPreset[] = [];
-  const seen = new Set<string>();
-  for (const p of raw) {
-    if (!(p.rate > 0)) continue;
-    const printed = formatFeeRateUp(p.rate);
-    if (seen.has(printed)) continue;
-    seen.add(printed);
-    out.push(p);
-  }
-  return out;
+  return raw.filter((p) => p.rate > 0);
 }
 
 /** A sensible default custom rate above the transaction's current chunk rate, sat/vB. */

@@ -287,9 +287,7 @@
     padding: var(--space-2) var(--space-1);
     border-bottom: 1px solid var(--color-line);
     font-size: var(--text-sm);
-    transition:
-      background-color var(--dur-quick) var(--ease-out),
-      opacity var(--dur-quick) var(--ease-out);
+    transition: background-color var(--dur-quick) var(--ease-out);
   }
   .tx-cluster__chunk-row.is-lit {
     background: var(--color-accent-soft);

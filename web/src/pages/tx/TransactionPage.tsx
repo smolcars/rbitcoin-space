@@ -455,40 +455,41 @@ function TransactionView(props: { txid: string }) {
     const s = shownNow();
     return s.kind === "mempool" && s.position ? `${s.position.effectiveRate}` : false;
   };
+  const hasRelatives = createMemo(() => relativesKey() !== false);
   let lastRelatives: { txid: string; value: Relatives } | undefined;
-  const [relatives, { refetch: refetchRelatives }] = createRequest(relativesKey, async () => {
-    const id = props.txid;
-    try {
-      const parsed = parseRelatives(
-        await fetchApp<unknown>(network(), `/tx/${id}/relatives`, {
-          signal: controller.signal,
-        }),
-      );
-      if (parsed) lastRelatives = { txid: id, value: parsed };
-      return parsed ?? null;
-    } catch (e) {
-      if (isNotFound(e)) {
-        lastRelatives = undefined;
-        return null;
+  const [relatives, { refetch: refetchRelatives }] = createRequest(
+    relativesKey,
+    async (_key, signal) => {
+      const id = props.txid;
+      try {
+        const parsed = parseRelatives(
+          await fetchApp<unknown>(network(), `/tx/${id}/relatives`, { signal }),
+        );
+        if (signal.aborted) return lastRelatives?.txid === id ? lastRelatives.value : null;
+        if (parsed) lastRelatives = { txid: id, value: parsed };
+        return parsed ?? null;
+      } catch (e) {
+        if (signal.aborted) return lastRelatives?.txid === id ? lastRelatives.value : null;
+        if (isNotFound(e)) {
+          lastRelatives = undefined;
+          return null;
+        }
+        return lastRelatives?.txid === id ? lastRelatives.value : null;
       }
-      return lastRelatives?.txid === id ? lastRelatives.value : null;
-    }
-  });
-  createEffect(
-    () => relativesKey() !== false,
-    (active) => {
-      if (!active) return undefined;
-      const tick = () => {
-        if (document.visibilityState === "visible") refetchRelatives();
-      };
-      const timer = setInterval(tick, RELATIVES_POLL_MS);
-      document.addEventListener("visibilitychange", tick);
-      return () => {
-        clearInterval(timer);
-        document.removeEventListener("visibilitychange", tick);
-      };
     },
   );
+  createEffect(hasRelatives, (active) => {
+    if (!active) return undefined;
+    const tick = () => {
+      if (document.visibilityState === "visible") refetchRelatives();
+    };
+    const timer = setInterval(tick, RELATIVES_POLL_MS);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  });
 
   // Each change of state is said once, in words; a position that only moves is not.
   const [announcement, setAnnouncement] = createSignal("");
@@ -1513,7 +1514,12 @@ function Body(props: {
         }
       >
         {(r) => (
-          <Cluster relatives={r()} txid={props.tx.txid} blocks={mempool()?.position?.blocks ?? 8} />
+          <Cluster
+            relatives={r()}
+            txid={props.tx.txid}
+            blocks={mempool()?.position?.blocks ?? 8}
+            version={props.tx.version}
+          />
         )}
       </Show>
       <TxLightning txid={props.tx.txid} confirmed={confirmed()} />

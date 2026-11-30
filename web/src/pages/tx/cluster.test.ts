@@ -118,16 +118,57 @@ describe("layoutClusterDag and routeEdgePath", () => {
     ]);
   });
 
-  it("routes a skip-layer edge around an intervening card instead of behind it", () => {
-    const top = { left: 100, right: 260, top: 0, bottom: 70 };
-    const mid = { left: 100, right: 260, top: 110, bottom: 180 };
-    const bot = { left: 100, right: 260, top: 220, bottom: 290 };
+  it("routes a skip-layer edge strictly outside every intervening card", () => {
+    // Desktop card width (180 px): a single cubic once dipped inside the middle card's right edge.
+    const top = { left: 100, right: 280, top: 0, bottom: 76 };
+    const mid = { left: 100, right: 280, top: 116, bottom: 192 };
+    const bot = { left: 100, right: 280, top: 232, bottom: 308 };
     const direct = routeEdgePath(top, mid, [bot]);
     const skip = routeEdgePath(top, bot, [mid]);
-    // Adjacent edge goes straight down the center (x = 180); skip edge bows past mid.right (260).
-    expect(direct.maxX).toBe(180);
-    expect(skip.maxX).toBeGreaterThan(mid.right);
-    expect(skip.d).toContain("282.0");
+    expect(direct.maxX).toBe(194);
+    expect(skip.maxX).toBe(mid.right + 24);
+
+    // Sample the routed `M x0,y0 Q cx,cy x1,y1 L x2,y2 Q cx2,cy2 x3,y3` path and verify
+    // zero sampled points intersect the intervening card's bounding box.
+    const nums = [...skip.d.matchAll(/-?\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
+    const [
+      x0 = 0,
+      y0 = 0,
+      q1x = 0,
+      q1y = 0,
+      x1 = 0,
+      y1 = 0,
+      x2 = 0,
+      y2 = 0,
+      q2x = 0,
+      q2y = 0,
+      x3 = 0,
+      y3 = 0,
+    ] = nums;
+    const sampleQuad = (ax: number, ay: number, cx: number, cy: number, bx: number, by: number) => {
+      const pts: [number, number][] = [];
+      for (let i = 0; i <= 40; i++) {
+        const t = i / 40;
+        const u = 1 - t;
+        pts.push([
+          u * u * ax + 2 * u * t * cx + t * t * bx,
+          u * u * ay + 2 * u * t * cy + t * t * by,
+        ]);
+      }
+      return pts;
+    };
+    const pts: [number, number][] = [
+      ...sampleQuad(x0, y0, q1x, q1y, x1, y1),
+      ...Array.from({ length: 21 }, (_, i): [number, number] => [
+        x1 + ((x2 - x1) * i) / 20,
+        y1 + ((y2 - y1) * i) / 20,
+      ]),
+      ...sampleQuad(x2, y2, q2x, q2y, x3, y3),
+    ];
+    for (const [px, py] of pts) {
+      const insideMid = px >= mid.left && px <= mid.right && py >= mid.top && py <= mid.bottom;
+      expect(insideMid).toBe(false);
+    }
   });
 
   it("caps visual DAG rendering above rbitcoin's default cluster limit", () => {
@@ -226,6 +267,33 @@ describe("computeBump", () => {
       liftedFee: 100,
       includesChunkMates: false,
       alreadyLiftedCount: 1,
+      trucSiblingEviction: false,
+      evictedSiblingFee: 0,
+    });
+  });
+
+  it("accounts for TRUC (v3) sibling eviction instead of relying on an existing child's fee", () => {
+    // Version 3 parent (100 sat, 100 vB) with existing v3 child (3000 sat, 100 vB): chunk rate 15.5 sat/vB.
+    // Adding a second 100 vB child at 20 sat/vB evicts the existing child under TRUC policy:
+    // cannot use the child's 3000 sat fee, so must pay max(20 * 200 - 100 = 3900, 3000 + 10 = 3010) = 3900 sats.
+    const truc: Relatives = {
+      chunk: 0,
+      parents: [],
+      children: [B],
+      chunks: [{ fee: 3100, vsize: 200, rate: 15.5, txs: [A, B] }],
+      txs: [
+        { txid: A, chunk: 0, fee: 100, vsize: 100, block: 1, parents: [] },
+        { txid: B, chunk: 0, fee: 3000, vsize: 100, block: 1, parents: [A] },
+      ],
+    };
+    const res = computeBump(analyzeCluster(truc, A), 20, "cpfp", 100, 3);
+    expect(res).toMatchObject({
+      status: "ok",
+      mode: "cpfp",
+      childFee: 3900,
+      includesChunkMates: false,
+      trucSiblingEviction: true,
+      evictedSiblingFee: 3000,
     });
   });
 
@@ -299,8 +367,8 @@ describe("computeBump", () => {
     });
   });
 
-  it("withholds exact bump figures when the node applied a fee delta to a chunk", () => {
-    // Parent paid 1000 sats base, but node applied a -900 sat priority delta so chunk fee is 100.
+  it("withholds exact bump figures for fee deltas and pending unseen members separately", () => {
+    // Parent paid 1000 sats base, but node applied a -900 sat priority delta so chunk fee is 100 (same vsize).
     const prioritised: Relatives = {
       chunk: 0,
       parents: [],
@@ -314,6 +382,22 @@ describe("computeBump", () => {
     expect(computeBump(analyzeCluster(prioritised, A), 5, "cpfp", 100)).toStrictEqual({
       status: "incomplete",
       reason: "delta",
+    });
+
+    // Chunk counts a brand-new member not yet in `txs` (both fee and vsize exceed sum of known members).
+    const pending: Relatives = {
+      chunk: 0,
+      parents: [],
+      children: [B],
+      chunks: [{ fee: 500, vsize: 250, rate: 2, txs: [A] }],
+      txs: [
+        { txid: A, chunk: 0, fee: 100, vsize: 100, block: 2, parents: [] },
+        { txid: B, chunk: 0, fee: 100, vsize: 100, block: 2, parents: [A] },
+      ],
+    };
+    expect(computeBump(analyzeCluster(pending, A), 5, "cpfp", 100)).toStrictEqual({
+      status: "incomplete",
+      reason: "missing",
     });
   });
 
@@ -378,6 +462,7 @@ describe("fee target helpers", () => {
     expect(targetPresets(parsed)).toStrictEqual([
       { id: "high", label: "Next block", rate: 4.2 },
       { id: "medium", label: "30 min", rate: 2.1 },
+      { id: "low", label: "1 hour", rate: 2.1 },
     ]);
     expect(clusterFeesTopic.parse({ type: "unavailable" })).toBeNull();
     expect(clusterFeesTopic.parse({ type: "fees", levels: [] })).toBeUndefined();

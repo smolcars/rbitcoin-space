@@ -83,7 +83,7 @@ describe("Cluster panel", () => {
     expect(host.querySelectorAll(".tx-cluster__node.is-muted")).toHaveLength(2);
 
     // Chunk 0 confirms and disappears; remaining single chunk is now index 0.
-    // The stale pin at index 1 must drop rather than muting every remaining node.
+    // The stale pin at index 1 must clear permanently, even if a second chunk arrives later.
     setRel({
       chunk: 0,
       parents: [],
@@ -96,6 +96,39 @@ describe("Cluster panel", () => {
     });
     flush();
     expect(host.querySelectorAll(".tx-cluster__node.is-muted")).toHaveLength(0);
+
+    // Growing back to 2 chunks must not zombie-activate the cleared pin.
+    setRel(structuredClone(CLUSTER));
+    flush();
+    expect(host.querySelectorAll(".tx-cluster__node.is-muted")).toHaveLength(0);
+    expect(
+      [...host.querySelectorAll<HTMLButtonElement>(".tx-cluster__chunk-btn")].every(
+        (b) => b.getAttribute("aria-pressed") === "false",
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps DOM identity and keyboard focus on chunk buttons and DAG links across refreshes", () => {
+    const [rel, setRel] = createSignal<Relatives>(CLUSTER);
+    const host = mount(() => <Cluster relatives={rel()} txid={C} blocks={8} />, `/tx/${C}`);
+
+    const chunkBtn = host.querySelector<HTMLButtonElement>(".tx-cluster__chunk-btn");
+    if (!chunkBtn) throw new Error("missing chunk button");
+    chunkBtn.focus();
+    expect(document.activeElement).toBe(chunkBtn);
+
+    setRel(structuredClone(CLUSTER));
+    flush();
+    expect(document.activeElement).toBe(chunkBtn);
+
+    const cardLink = host.querySelector<HTMLAnchorElement>(".tx-cluster__node--link");
+    if (!cardLink) throw new Error("missing DAG link");
+    cardLink.focus();
+    expect(document.activeElement).toBe(cardLink);
+
+    setRel(structuredClone(CLUSTER));
+    flush();
+    expect(document.activeElement).toBe(cardLink);
   });
 
   it("uses live fee presets, keeps button focus across fee updates, and handles four-digit rates", () => {
@@ -145,6 +178,26 @@ describe("Cluster panel", () => {
     expect(nextBtn.textContent).toContain("1\u202F235");
     expect(result()).toContain("Add a 141 vB child paying");
     expect(result()).not.toContain("Enter a target fee rate");
+
+    // Converging rates (Next block and 30 min both 5.00 sat/vB) must keep a focused 30 min button.
+    const medBtn = [...host.querySelectorAll<HTMLButtonElement>(".tx-cluster__choices .btn")].find(
+      (b) => b.textContent?.includes("30 min"),
+    );
+    if (!medBtn) throw new Error("missing 30 min button");
+    medBtn.focus();
+    ws.receive({
+      topic: "fees",
+      type: "fees",
+      source: "projected",
+      levels: [
+        { name: "high", blocks: 1, minutes: 10, rate: 5000 },
+        { name: "medium", blocks: 3, minutes: 30, rate: 5000 },
+        { name: "low", blocks: 6, minutes: 60, rate: 1000 },
+        { name: "no_rush", blocks: 144, minutes: 1440, rate: 150 },
+      ],
+    });
+    flush();
+    expect(document.activeElement).toBe(medBtn);
 
     // Selecting 1 hour (1.00 sat/vB) reports already met (chunk 1 pays 1.50 sat/vB).
     const lowBtn = [...host.querySelectorAll<HTMLButtonElement>(".tx-cluster__choices .btn")].find(

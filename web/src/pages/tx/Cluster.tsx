@@ -92,7 +92,12 @@ interface MeasuredEdge {
  * cluster. Subscribes to the live `fees` topic only while mounted so single-transaction and
  * confirmed pages carry zero extra topic traffic.
  */
-export function Cluster(props: { relatives: Relatives; txid: string; blocks: number }) {
+export function Cluster(props: {
+  relatives: Relatives;
+  txid: string;
+  blocks: number;
+  version?: number;
+}) {
   const analysis = createMemo(() => analyzeCluster(props.relatives, props.txid));
   const dag = createMemo(() => layoutClusterDag(analysis()));
   const dagLayout = () => {
@@ -100,6 +105,13 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
     return d.capped ? undefined : d;
   };
   const diagram = createMemo(() => buildFeerateDiagram(analysis()));
+  // Stable primitive keys so periodic /relatives refreshes update cards and buttons in place
+  // without recreating DOM nodes or dropping keyboard focus.
+  const chunkCount = createMemo(() => analysis().chunks.length);
+  const chunkIndices = createMemo(() => Array.from({ length: chunkCount() }, (_, i) => i));
+  const layerCount = createMemo(() => dagLayout()?.layers.length ?? 0);
+  const layerIndices = createMemo(() => Array.from({ length: layerCount() }, (_, i) => i));
+  const layerTxids = (layerIdx: number) => (dagLayout()?.layers[layerIdx] ?? []).map((n) => n.txid);
 
   // Live fee targets for the bump estimator; keep the last snapshot across a brief reconnect.
   const [fees, setFees] = createSignal<FeeTargets | null | undefined>();
@@ -110,15 +122,16 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
     },
   });
 
-  // Chunk highlighting: reconcile indices against the live chunk list so shrinking clusters
-  // never leave a stale highlight, and clear hover when the cluster structure updates.
+  // Clear pinned/hovered chunk indices if the cluster shrinks past them, so a stale pin can
+  // neither dim the panel nor re-activate later if the cluster grows again.
   const [pinnedChunk, setPinnedChunk] = createSignal<number | null>(null);
   const [hoveredChunk, setHoveredChunk] = createSignal<number | null>(null);
-  createEffect(analysis, () => {
-    setHoveredChunk(null);
+  createEffect(chunkCount, (len) => {
+    setPinnedChunk((cur) => (cur !== null && cur >= len ? null : cur));
+    setHoveredChunk((cur) => (cur !== null && cur >= len ? null : cur));
   });
   const validIndex = (idx: number | null) =>
-    idx !== null && idx >= 0 && idx < analysis().chunks.length ? idx : null;
+    idx !== null && idx >= 0 && idx < chunkCount() ? idx : null;
   const validPinned = () => validIndex(pinnedChunk());
   const activeChunk = () => validIndex(hoveredChunk()) ?? validPinned();
   const toggleChunk = (idx: number) => setPinnedChunk((cur) => (cur === idx ? null : idx));
@@ -162,7 +175,9 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
     return Number(trimmed);
   });
 
-  const bump = createMemo(() => computeBump(analysis(), targetRate(), mode(), childVsize()));
+  const bump = createMemo(() =>
+    computeBump(analysis(), targetRate(), mode(), childVsize(), props.version),
+  );
   const overlay = createMemo(() => bumpOverlay(diagram(), bump()));
 
   // Measure DOM node card positions so SVG edges stay exact at every font size and zoom, and
@@ -266,21 +281,21 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
     return `rbitcoin orders these ${txWord} into ${chunkWord}, steepest fee rate first. This transaction sits in chunk ${groupDigits(a.selfChunk + 1)}.`;
   };
 
-  const nodeCardContent = (n: ClusterNode) => (
+  const nodeCardContent = (n: () => ClusterNode) => (
     <>
       <span class="tx-cluster__node-top">
-        <span class="tx-cluster__node-role">{RELATION_LABEL[n.relation]}</span>
-        <span class="tx-cluster__node-chunk num">Chunk {groupDigits(n.chunk + 1)}</span>
+        <span class="tx-cluster__node-role">{RELATION_LABEL[n().relation]}</span>
+        <span class="tx-cluster__node-chunk num">Chunk {groupDigits(n().chunk + 1)}</span>
       </span>
-      <span class="tx-cluster__node-id mono" title={n.txid}>
-        {shortId(n.txid)}
+      <span class="tx-cluster__node-id mono" title={n().txid}>
+        {shortId(n().txid)}
       </span>
       <span class="tx-cluster__node-meta num">
-        <Show when={n.ownRate !== null} fallback="–">
-          <FeeRate rate={n.ownRate ?? 0} />
+        <Show when={n().ownRate !== null} fallback="–">
+          <FeeRate rate={n().ownRate ?? 0} />
         </Show>
-        <Show when={n.vsize !== null}>
-          <span class="tx-cluster__node-size">{formatSize(n.vsize ?? 0)}</span>
+        <Show when={n().vsize !== null}>
+          <span class="tx-cluster__node-size">{formatSize(n().vsize ?? 0)}</span>
         </Show>
       </span>
     </>
@@ -312,30 +327,33 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
           <div class="tx-cluster__subhead">
             <h3>Dependency graph</h3>
             <div class="tx-cluster__chunks" role="group" aria-label="Highlight chunk">
-              <For each={analysis().chunks}>
-                {(c) => (
-                  <button
-                    type="button"
-                    class="btn tx-cluster__chunk-btn"
-                    aria-pressed={validPinned() === c.index ? "true" : "false"}
-                    onClick={() => toggleChunk(c.index)}
-                    onMouseEnter={() => setHoveredChunk(c.index)}
-                    onMouseLeave={() => setHoveredChunk(null)}
-                  >
-                    <span
-                      class="tx-cluster__swatch"
-                      style={{ "--swatch": feeColor(c.rate) }}
-                      aria-hidden="true"
-                    />
-                    <span class="num">Chunk {groupDigits(c.index + 1)}</span>
-                  </button>
-                )}
+              <For each={chunkIndices()}>
+                {(idx) => {
+                  const c = () => analysis().chunks[idx];
+                  return (
+                    <button
+                      type="button"
+                      class="btn tx-cluster__chunk-btn"
+                      aria-pressed={validPinned() === idx ? "true" : "false"}
+                      onClick={() => toggleChunk(idx)}
+                      onMouseEnter={() => setHoveredChunk(idx)}
+                      onMouseLeave={() => setHoveredChunk(null)}
+                    >
+                      <span
+                        class="tx-cluster__swatch"
+                        style={{ "--swatch": feeColor(c()?.rate ?? 0) }}
+                        aria-hidden="true"
+                      />
+                      <span class="num">Chunk {groupDigits(idx + 1)}</span>
+                    </button>
+                  );
+                }}
               </For>
             </div>
           </div>
 
           <Show
-            when={dagLayout()}
+            when={!dag().capped}
             fallback={
               <p class="tx-cluster__capped">
                 This cluster holds {plural(analysis().nodes.length, "transaction")}, past the graph
@@ -344,133 +362,138 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
               </p>
             }
           >
-            {(layout) => (
-              <div class="tx-cluster__dag-well">
-                <div
-                  class="tx-cluster__stage"
-                  ref={(el) => {
-                    stageEl = el;
-                  }}
+            <div class="tx-cluster__dag-well">
+              <div
+                class="tx-cluster__stage"
+                ref={(el) => {
+                  stageEl = el;
+                }}
+              >
+                <svg
+                  class="tx-cluster__edges"
+                  width={stageBox().w}
+                  height={stageBox().h}
+                  viewBox={`0 0 ${Math.max(1, stageBox().w)} ${Math.max(1, stageBox().h)}`}
+                  aria-hidden="true"
                 >
-                  <svg
-                    class="tx-cluster__edges"
-                    width={stageBox().w}
-                    height={stageBox().h}
-                    viewBox={`0 0 ${Math.max(1, stageBox().w)} ${Math.max(1, stageBox().h)}`}
-                    aria-hidden="true"
-                  >
-                    <defs>
-                      <marker
-                        id="tx-cluster-arrow"
-                        viewBox="0 0 8 8"
-                        refX="7"
-                        refY="4"
-                        markerWidth="6"
-                        markerHeight="6"
-                        orient="auto"
-                      >
-                        <path class="tx-cluster__arrow" d="M0,1 L7,4 L0,7 Z" />
-                      </marker>
-                      <marker
-                        id="tx-cluster-arrow-path"
-                        viewBox="0 0 8 8"
-                        refX="7"
-                        refY="4"
-                        markerWidth="6"
-                        markerHeight="6"
-                        orient="auto"
-                      >
+                  <defs>
+                    <marker
+                      id="tx-cluster-arrow"
+                      viewBox="0 0 8 8"
+                      refX="7"
+                      refY="4"
+                      markerWidth="6"
+                      markerHeight="6"
+                      orient="auto"
+                    >
+                      <path class="tx-cluster__arrow" d="M0,1 L7,4 L0,7 Z" />
+                    </marker>
+                    <marker
+                      id="tx-cluster-arrow-path"
+                      viewBox="0 0 8 8"
+                      refX="7"
+                      refY="4"
+                      markerWidth="6"
+                      markerHeight="6"
+                      orient="auto"
+                    >
+                      <path
+                        class="tx-cluster__arrow tx-cluster__arrow--path"
+                        d="M0,1 L7,4 L0,7 Z"
+                      />
+                    </marker>
+                  </defs>
+                  <For each={edges()}>
+                    {(e) => {
+                      const dim = () =>
+                        activeChunk() !== null &&
+                        e.fromChunk !== activeChunk() &&
+                        e.toChunk !== activeChunk();
+                      return (
                         <path
-                          class="tx-cluster__arrow tx-cluster__arrow--path"
-                          d="M0,1 L7,4 L0,7 Z"
+                          d={e.d}
+                          class={[
+                            "tx-cluster__edge",
+                            {
+                              "is-path": e.onSelfPath,
+                              "is-dim": dim(),
+                            },
+                          ]}
+                          marker-end={
+                            e.onSelfPath ? "url(#tx-cluster-arrow-path)" : "url(#tx-cluster-arrow)"
+                          }
                         />
-                      </marker>
-                    </defs>
-                    <For each={edges()}>
-                      {(e) => {
-                        const dim = () =>
-                          activeChunk() !== null &&
-                          e.fromChunk !== activeChunk() &&
-                          e.toChunk !== activeChunk();
-                        return (
-                          <path
-                            d={e.d}
-                            class={[
-                              "tx-cluster__edge",
-                              {
-                                "is-path": e.onSelfPath,
-                                "is-dim": dim(),
-                              },
-                            ]}
-                            marker-end={
-                              e.onSelfPath
-                                ? "url(#tx-cluster-arrow-path)"
-                                : "url(#tx-cluster-arrow)"
-                            }
-                          />
-                        );
-                      }}
-                    </For>
-                  </svg>
-                  <ol
-                    class="tx-cluster__layers"
-                    aria-label="Cluster transactions, parents above children"
-                  >
-                    <For each={layout().layers}>
-                      {(layer, layerIdx) => (
-                        <li class="tx-cluster__layer-wrap">
-                          <ul class="tx-cluster__layer" aria-label={`Layer ${layerIdx() + 1}`}>
-                            <For each={layer}>
-                              {(n) => {
-                                const muted = () =>
-                                  activeChunk() !== null && n.chunk !== activeChunk();
-                                const lit = () => activeChunk() === n.chunk;
-                                const style = { "--chunk-color": feeColor(n.chunkRate) };
-                                return (
-                                  <li class="tx-cluster__node-wrap">
-                                    <Show
-                                      when={n.relation !== "this"}
-                                      fallback={
-                                        <div
-                                          data-cluster-txid={n.txid}
-                                          class={[
-                                            "tx-cluster__node tx-cluster__node--self",
-                                            { "is-muted": muted(), "is-lit": lit() },
-                                          ]}
-                                          style={style}
+                      );
+                    }}
+                  </For>
+                </svg>
+                <ol
+                  class="tx-cluster__layers"
+                  aria-label="Cluster transactions, parents above children"
+                >
+                  <For each={layerIndices()}>
+                    {(layerIdx) => (
+                      <li class="tx-cluster__layer-wrap">
+                        <ul class="tx-cluster__layer" aria-label={`Layer ${layerIdx + 1}`}>
+                          <For each={layerTxids(layerIdx)}>
+                            {(txid) => {
+                              const node = () => analysis().byId.get(txid);
+                              return (
+                                <Show when={node()}>
+                                  {(n) => {
+                                    const muted = () =>
+                                      activeChunk() !== null && n().chunk !== activeChunk();
+                                    const lit = () => activeChunk() === n().chunk;
+                                    const style = () => ({
+                                      "--chunk-color": feeColor(n().chunkRate),
+                                    });
+                                    return (
+                                      <li class="tx-cluster__node-wrap">
+                                        <Show
+                                          when={n().relation !== "this"}
+                                          fallback={
+                                            <div
+                                              data-cluster-txid={txid}
+                                              class={[
+                                                "tx-cluster__node tx-cluster__node--self",
+                                                { "is-muted": muted(), "is-lit": lit() },
+                                              ]}
+                                              style={style()}
+                                            >
+                                              {nodeCardContent(n)}
+                                            </div>
+                                          }
                                         >
-                                          {nodeCardContent(n)}
-                                        </div>
-                                      }
-                                    >
-                                      <Link
-                                        href={paths.tx(n.txid)}
-                                        data-cluster-txid={n.txid}
-                                        class={[
-                                          "tx-cluster__node tx-cluster__node--link",
-                                          { "is-muted": muted(), "is-lit": lit() },
-                                        ]}
-                                        style={style}
-                                        onMouseEnter={() => setHoveredChunk(n.chunk)}
-                                        onMouseLeave={() => setHoveredChunk(null)}
-                                        onFocus={() => setHoveredChunk(n.chunk)}
-                                        onBlur={() => setHoveredChunk(null)}
-                                      >
-                                        {nodeCardContent(n)}
-                                      </Link>
-                                    </Show>
-                                  </li>
-                                );
-                              }}
-                            </For>
-                          </ul>
-                        </li>
-                      )}
-                    </For>
-                  </ol>
-                </div>
+                                          <Link
+                                            href={paths.tx(txid)}
+                                            data-cluster-txid={txid}
+                                            class={[
+                                              "tx-cluster__node tx-cluster__node--link",
+                                              { "is-muted": muted(), "is-lit": lit() },
+                                            ]}
+                                            style={style()}
+                                            onMouseEnter={() => setHoveredChunk(n().chunk)}
+                                            onMouseLeave={() => setHoveredChunk(null)}
+                                            onFocus={() => setHoveredChunk(n().chunk)}
+                                            onBlur={() => setHoveredChunk(null)}
+                                          >
+                                            {nodeCardContent(n)}
+                                          </Link>
+                                        </Show>
+                                      </li>
+                                    );
+                                  }}
+                                </Show>
+                              );
+                            }}
+                          </For>
+                        </ul>
+                      </li>
+                    )}
+                  </For>
+                </ol>
               </div>
-            )}
+            </div>
           </Show>
         </div>
 
@@ -608,37 +631,44 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
 
           {/* Chunk table: exact figures and screen-reader alternative for the diagram. */}
           <ol class="tx-cluster__chunk-list" aria-label="Chunks in mining order">
-            <For each={analysis().chunks}>
-              {(c) => (
-                <li
-                  class={[
-                    "tx-cluster__chunk-row",
-                    {
-                      "is-self": c.hasSelf,
-                      "is-lit": activeChunk() === c.index,
-                    },
-                  ]}
-                >
-                  <span class="tx-cluster__chunk-name">
-                    <span
-                      class="tx-cluster__swatch"
-                      style={{ "--swatch": feeColor(c.rate) }}
-                      aria-hidden="true"
-                    />
-                    <span class="num">Chunk {groupDigits(c.index + 1)}</span>
-                    <Show when={c.hasSelf}>
-                      <span class="tx-cluster__here">here</span>
-                    </Show>
-                  </span>
-                  <span class="tx-cluster__chunk-rate">
-                    <FeeRate rate={c.rate} />
-                  </span>
-                  <span class="tx-cluster__chunk-meta num">
-                    {plural(c.txs.length, "tx")}, {formatSize(c.vsize)},{" "}
-                    {blockLabel(c.block, props.blocks)}
-                  </span>
-                </li>
-              )}
+            <For each={chunkIndices()}>
+              {(idx) => {
+                const c = () => analysis().chunks[idx];
+                return (
+                  <Show when={c()}>
+                    {(chunk) => (
+                      <li
+                        class={[
+                          "tx-cluster__chunk-row",
+                          {
+                            "is-self": chunk().hasSelf,
+                            "is-lit": activeChunk() === idx,
+                          },
+                        ]}
+                      >
+                        <span class="tx-cluster__chunk-name">
+                          <span
+                            class="tx-cluster__swatch"
+                            style={{ "--swatch": feeColor(chunk().rate) }}
+                            aria-hidden="true"
+                          />
+                          <span class="num">Chunk {groupDigits(idx + 1)}</span>
+                          <Show when={chunk().hasSelf}>
+                            <span class="tx-cluster__here">here</span>
+                          </Show>
+                        </span>
+                        <span class="tx-cluster__chunk-rate">
+                          <FeeRate rate={chunk().rate} />
+                        </span>
+                        <span class="tx-cluster__chunk-meta num">
+                          {plural(chunk().txs.length, "tx")}, {formatSize(chunk().vsize)},{" "}
+                          {blockLabel(chunk().block, props.blocks)}
+                        </span>
+                      </li>
+                    )}
+                  </Show>
+                );
+              }}
             </For>
           </ol>
         </div>
@@ -854,6 +884,30 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
                       again.
                     </Show>
                   </p>
+                  <Show when={res().trucSiblingEviction}>
+                    <p class="tx-cluster__warn">
+                      <svg class="tx-cluster__warn-icon" viewBox="0 0 16 16" aria-hidden="true">
+                        <path
+                          d="M8 2.2 14.2 13.5H1.8L8 2.2Z"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.5"
+                          stroke-linejoin="round"
+                        />
+                        <path
+                          d="M8 6.4v3.4M8 11.6v.2"
+                          stroke="currentColor"
+                          stroke-width="1.5"
+                          stroke-linecap="round"
+                        />
+                      </svg>
+                      <span>
+                        Version 3 (TRUC) transactions allow at most one unconfirmed child: a new
+                        child evicts the existing child (whose fee is{" "}
+                        <Sats sats={res().evictedSiblingFee} />) rather than combining with it.
+                      </span>
+                    </p>
+                  </Show>
                 </>
               )}
             </Match>
@@ -911,9 +965,10 @@ export function Cluster(props: { relatives: Relatives; txid: string; blocks: num
                         Replacing this transaction drops{" "}
                         {plural(res().evictedDescendants, "unconfirmed descendant")}
                         <Show when={res().evictedBound}>
-                          ; this absolute-fee estimate beats their combined{" "}
-                          <Sats sats={res().evictedFee} /> plus a <FeeRate rate={MIN_RELAY_RATE} />{" "}
-                          relay increment (some nodes accept lower direct-conflict rates)
+                          ; this absolute-fee estimate beats the combined fee of this transaction
+                          and its descendants (<Sats sats={res().evictedFee} />) plus a{" "}
+                          <FeeRate rate={MIN_RELAY_RATE} /> relay increment (some nodes accept lower
+                          direct-conflict rates)
                         </Show>
                         .
                       </span>
