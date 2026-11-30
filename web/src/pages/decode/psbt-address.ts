@@ -1,7 +1,7 @@
 // Local Bitcoin address & xpub encoding for client-side PSBT inspection.
 // Pure TypeScript, zero dependencies, never sends data over the network.
 import type { ScriptType } from "../../lib/esplora";
-import { hash } from "../timestamp/hashes";
+import { hash, toHex } from "../timestamp/hashes";
 import { parseBareMultisig } from "../tx/script";
 
 /** Address encoding family: signet, testnet4, and testnet5 all share testnet's address prefixes. */
@@ -26,6 +26,150 @@ export function hash160(data: Uint8Array): Uint8Array {
 /** Double SHA-256 (`SHA256(SHA256(data))`). */
 export function doubleSha256(data: Uint8Array): Uint8Array {
   return hash("sha256", hash("sha256", data));
+}
+
+const SECP256K1_P =
+  0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_fffe_ffff_fc2fn;
+const SECP256K1_N =
+  0xffff_ffff_ffff_ffff_ffff_ffff_ffff_fffe_baae_dce6_af48_a03b_bfd2_5e8c_d036_4141n;
+const SECP256K1_GX =
+  0x79be_667e_f9dc_bbac_55a0_6295_ce87_0b07_029b_fcdb_2dce_28d9_59f2_815b_16f8_1798n;
+const SECP256K1_GY =
+  0x483a_da77_26a3_c465_5da4_fbfc_0e11_08a8_fd17_b448_a685_5419_9c47_d08f_fb10_d4b8n;
+
+const modP = (a: bigint): bigint => {
+  const r = a % SECP256K1_P;
+  return r < 0n ? r + SECP256K1_P : r;
+};
+
+function modPow(base: bigint, exp: bigint): bigint {
+  let result = 1n;
+  let b = modP(base);
+  let e = exp;
+  while (e > 0n) {
+    if ((e & 1n) === 1n) result = (result * b) % SECP256K1_P;
+    b = (b * b) % SECP256K1_P;
+    e >>= 1n;
+  }
+  return result;
+}
+
+const bytesToBig = (b: Uint8Array): bigint => {
+  let x = 0n;
+  for (const byte of b) x = (x << 8n) | BigInt(byte);
+  return x;
+};
+
+const bigTo32Bytes = (x: bigint): Uint8Array => {
+  const out = new Uint8Array(32);
+  let v = x;
+  for (let i = 31; i >= 0; i--) {
+    out[i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  return out;
+};
+
+/** BIP 340 lift_x: the curve point with x-coordinate `x` and even y, or null when none exists. */
+function liftX(x: bigint): { x: bigint; y: bigint } | null {
+  if (x <= 0n || x >= SECP256K1_P) return null;
+  const c = modP(x * x * x + 7n);
+  const y = modPow(c, (SECP256K1_P + 1n) >> 2n);
+  if (modP(y * y) !== c) return null;
+  return { x, y: (y & 1n) === 0n ? y : SECP256K1_P - y };
+}
+
+const COMPRESSED_PUBKEY_CACHE = new Map<string, boolean>();
+const MAX_PUBKEY_CACHE_SIZE = 4_096;
+
+/** Validates a 33-byte compressed secp256k1 point (prefix 0x02/0x03, 0 < x < p, x^3 + 7 quadratic residue). */
+export function isCompressedPubkey(b: Uint8Array): boolean {
+  if (b.length !== 33 || (b[0] !== 0x02 && b[0] !== 0x03)) return false;
+  const key = toHex(b);
+  const cached = COMPRESSED_PUBKEY_CACHE.get(key);
+  if (cached !== undefined) return cached;
+  const valid = liftX(bytesToBig(b.subarray(1))) !== null;
+  if (COMPRESSED_PUBKEY_CACHE.size >= MAX_PUBKEY_CACHE_SIZE) COMPRESSED_PUBKEY_CACHE.clear();
+  COMPRESSED_PUBKEY_CACHE.set(key, valid);
+  return valid;
+}
+
+// Jacobian coordinates (X, Y, Z) for affine (X/Z^2, Y/Z^3); Z = 0 is the point at infinity.
+type Jacobian = readonly [bigint, bigint, bigint];
+const INFINITY: Jacobian = [0n, 1n, 0n];
+
+function jDouble([x, y, z]: Jacobian): Jacobian {
+  if (z === 0n || y === 0n) return INFINITY;
+  const yy = modP(y * y);
+  const s = modP(4n * x * yy);
+  const m = modP(3n * x * x);
+  const x3 = modP(m * m - 2n * s);
+  return [x3, modP(m * (s - x3) - 8n * yy * yy), modP(2n * y * z)];
+}
+
+function jAdd(a: Jacobian, b: Jacobian): Jacobian {
+  const [x1, y1, z1] = a;
+  const [x2, y2, z2] = b;
+  if (z1 === 0n) return b;
+  if (z2 === 0n) return a;
+  const z1z1 = modP(z1 * z1);
+  const z2z2 = modP(z2 * z2);
+  const u1 = modP(x1 * z2z2);
+  const u2 = modP(x2 * z1z1);
+  const s1 = modP(y1 * z2 * z2z2);
+  const s2 = modP(y2 * z1 * z1z1);
+  if (u1 === u2) return s1 === s2 ? jDouble(a) : INFINITY;
+  const h = modP(u2 - u1);
+  const r = modP(s2 - s1);
+  const hh = modP(h * h);
+  const hhh = modP(h * hh);
+  const v = modP(u1 * hh);
+  const x3 = modP(r * r - hhh - 2n * v);
+  return [x3, modP(r * (v - x3) - s1 * hhh), modP(z1 * z2 * h)];
+}
+
+function jMul(p: Jacobian, k: bigint): Jacobian {
+  let acc = INFINITY;
+  for (let i = BigInt(k.toString(2).length) - 1n; i >= 0n; i--) {
+    acc = jDouble(acc);
+    if (((k >> i) & 1n) === 1n) acc = jAdd(acc, p);
+  }
+  return acc;
+}
+
+/** BIP 340 tagged hash: `SHA256(SHA256(tag) || SHA256(tag) || data)`. */
+export function taggedHash(tag: string, data: Uint8Array): Uint8Array {
+  const tagHash = sha256(new TextEncoder().encode(tag));
+  const pre = new Uint8Array(64 + data.length);
+  pre.set(tagHash, 0);
+  pre.set(tagHash, 32);
+  pre.set(data, 64);
+  return sha256(pre);
+}
+
+/**
+ * BIP 341 output key `Q = P + int(TapTweak(P || merkleRoot))·G` for x-only internal key `P`.
+ * Returns null for an off-curve internal key, a tweak at or above the group order, or infinity.
+ */
+export function taprootTweakKey(
+  internalKey: Uint8Array,
+  merkleRoot: Uint8Array,
+): { x: Uint8Array; yOdd: boolean } | null {
+  if (internalKey.length !== 32) return null;
+  const p = liftX(bytesToBig(internalKey));
+  if (p === null) return null;
+  const tweakInput = new Uint8Array(32 + merkleRoot.length);
+  tweakInput.set(internalKey, 0);
+  tweakInput.set(merkleRoot, 32);
+  const t = bytesToBig(taggedHash("TapTweak", tweakInput));
+  if (t >= SECP256K1_N) return null;
+  const [x, y, z] = jAdd([p.x, p.y, 1n], jMul([SECP256K1_GX, SECP256K1_GY, 1n], t));
+  if (z === 0n) return null;
+  const zInv = modPow(z, SECP256K1_P - 2n);
+  const zInv2 = modP(zInv * zInv);
+  const ax = modP(x * zInv2);
+  const ay = modP(y * zInv2 * zInv);
+  return { x: bigTo32Bytes(ax), yOdd: (ay & 1n) === 1n };
 }
 
 /** Encodes raw bytes in Base58Check (`payload` + 4-byte double-SHA256 checksum). */
@@ -159,7 +303,8 @@ export function esploraScriptType(b: Uint8Array): ScriptType {
   if (n === 34 && b[0] === 0 && b[1] === 32) return "v0_p2wsh";
   if (n === 34 && b[0] === 0x51 && b[1] === 32) return "v1_p2tr";
   if (n > 0 && b[0] === 0x6a) return "op_return";
-  if ((n === 35 || n === 67) && isPubkeyPush(b, 0) && b[n - 1] === 0xac) return "p2pk";
+  if ((n === 35 || n === 67) && b[0] === n - 2 && isPubkeyPush(b, 0) && b[n - 1] === 0xac)
+    return "p2pk";
   if (parseBareMultisig(b) !== null) return "multisig";
   return "unknown";
 }
@@ -184,7 +329,8 @@ const TESTNET_XPUB_VERSIONS = new Set([
 export function decodeGlobalXpubKey(
   keyBytes: Uint8Array,
 ): { encoded: string; network: AddressNetwork | null } | null {
-  if (keyBytes.length !== 78) return null;
+  // Layout: version(4) depth(1) parent fingerprint(4) child(4) chain code(32) key(33).
+  if (keyBytes.length !== 78 || !isCompressedPubkey(keyBytes.subarray(45, 78))) return null;
   const view = new DataView(keyBytes.buffer, keyBytes.byteOffset, keyBytes.byteLength);
   const version = view.getUint32(0, false);
   const network: AddressNetwork | null = MAINNET_XPUB_VERSIONS.has(version)

@@ -397,6 +397,11 @@ test.describe("PSBT decoding", () => {
       "70736274ff0",
       "cHNidP8%2BAAA=",
     ]) {
+      // A fresh page per sample, so the outcome checked is this sample's, not the last one's.
+      // A new history entry: reloading the same one would bring its PSBT back from the state.
+      await page.goto("about:blank");
+      await page.goto("/decode");
+      await expect(page.locator(".psbt, .state--empty")).toHaveCount(0);
       await page
         .getByRole("textbox", { name: "Transaction, PSBT, invoice, offer, LNURL or address" })
         .fill(sample);
@@ -456,7 +461,7 @@ test.describe("PSBT decoding", () => {
     expect(apiHits).toStrictEqual([]);
 
     // Opt-in lookup on Regtest fetches the real confirmed outpoint from the regtest node.
-    await result.getByRole("button", { name: "Regtest", exact: true }).click();
+    await result.getByRole("combobox", { name: "Network" }).selectOption("regtest");
     await result.getByRole("button", { name: "Look up missing inputs" }).click();
     await expect(result).toContainText("Found 1 input of 1 on Regtest");
     expect(apiHits).toStrictEqual(["POST /regtest/api/v1/prevouts"]);
@@ -464,7 +469,7 @@ test.describe("PSBT decoding", () => {
     // Finalized PSBT hands extracted hex to /regtest/tx/push via history state (non-empty textarea).
     const finalizedPsbt = buildSamplePsbt(chain.txs.script_types, true, true);
     await decode(page, finalizedPsbt.toString("base64"), "PSBT v0");
-    await result.getByRole("button", { name: "Regtest", exact: true }).click();
+    await result.getByRole("combobox", { name: "Network" }).selectOption("regtest");
     await result.getByRole("button", { name: "Open in Broadcast" }).click();
     await expect(page).toHaveURL(/\/regtest\/tx\/push$/);
     await expect(page.getByRole("textbox", { name: "Signed transaction in hex" })).toHaveValue(

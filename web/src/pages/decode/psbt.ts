@@ -11,8 +11,11 @@ import {
   doubleSha256,
   esploraScriptType,
   hash160,
+  isCompressedPubkey,
   scriptToAddress,
   sha256,
+  taggedHash,
+  taprootTweakKey,
 } from "./psbt-address";
 import { mentionsPsbt, unwrapPsbtText } from "./psbt-detect";
 
@@ -243,7 +246,11 @@ export interface ParsedPsbt {
   outputs: readonly PsbtOutput[];
   globalProprietary: readonly ProprietaryField[];
   globalUnknown: readonly UnknownField[];
-  /** Extracted signed transaction when every input is finalized and locktimes are consistent. */
+  /**
+   * Extracted signed transaction candidate when locktimes are consistent and every input is
+   * finalized (or carries final fields awaiting a prevout). Only trust it when `analyzePsbt`
+   * reports `status === "finalized"`.
+   */
   finalizedTx: FinalizedTx | null;
 }
 
@@ -765,49 +772,8 @@ function parseTapTree(value: Uint8Array): TapTreeLeaf[] {
   return leaves;
 }
 
-const SECP256K1_P =
-  0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_fffe_ffff_fc2fn;
-const SECP256K1_EXP = (SECP256K1_P - 1n) >> 1n;
 /** BIP 341 consensus limit: control block holds 33-byte header + at most 128 Merkle hashes. */
 const MAX_TAPROOT_CONTROL_LEN = 33 + 32 * 128;
-
-function modPow(base: bigint, exp: bigint, mod: bigint): bigint {
-  let result = 1n;
-  let b = base % mod;
-  let e = exp;
-  while (e > 0n) {
-    if ((e & 1n) === 1n) result = (result * b) % mod;
-    b = (b * b) % mod;
-    e >>= 1n;
-  }
-  return result;
-}
-
-const COMPRESSED_PUBKEY_CACHE = new Map<string, boolean>();
-const MAX_PUBKEY_CACHE_SIZE = 4_096;
-
-/** Validates a 33-byte compressed secp256k1 point (prefix 0x02/0x03, 0 < x < p, x^3 + 7 quadratic residue). */
-function isCompressedPubkey(b: Uint8Array): boolean {
-  if (b.length !== 33 || (b[0] !== 0x02 && b[0] !== 0x03)) return false;
-  const key = toHex(b);
-  const cached = COMPRESSED_PUBKEY_CACHE.get(key);
-  if (cached !== undefined) return cached;
-  let x = 0n;
-  for (let i = 1; i < 33; i++) x = (x << 8n) | BigInt(b[i] ?? 0);
-  const valid =
-    x > 0n &&
-    x < SECP256K1_P &&
-    modPow(
-      (((((x * x) % SECP256K1_P) * x) % SECP256K1_P) + 7n) % SECP256K1_P,
-      SECP256K1_EXP,
-      SECP256K1_P,
-    ) === 1n;
-  if (COMPRESSED_PUBKEY_CACHE.size >= MAX_PUBKEY_CACHE_SIZE) {
-    COMPRESSED_PUBKEY_CACHE.clear();
-  }
-  COMPRESSED_PUBKEY_CACHE.set(key, valid);
-  return valid;
-}
 
 function parseMusig2Participants(
   keyData: Uint8Array,
@@ -1042,6 +1008,9 @@ function verifyScriptCommitments(
   return { verifiedRedeemScript, verifiedWitnessScript, errors };
 }
 
+/** BIP 147: OP_CHECKMULTISIG's extra stack item must be empty. */
+const NULLDUMMY_REASON = "Final multisig dummy element must be empty (BIP 147 NULLDUMMY).";
+
 interface FinalCheckResult {
   valid: boolean;
   incompleteReason: string | null;
@@ -1174,6 +1143,13 @@ function inspectFinalizedInput(
     // remain uninspected so valid future spends keep transaction extraction.
     const leafVersion = (control[0] ?? 0) & 0xfe;
     const tapscript = stack.at(-2) ?? new Uint8Array(0);
+    if (!taprootScriptPathCommits(control, tapscript, spk.subarray(2, 34))) {
+      return done(
+        false,
+        "Final P2TR control block and script do not commit to the output key.",
+        false,
+      );
+    }
     const simple = leafVersion === 0xc0 ? parseSimpleTapscriptThreshold(tapscript) : null;
     const args = stack.slice(0, -2);
     if (simple !== null) {
@@ -1248,6 +1224,7 @@ function inspectFinalizedInput(
           false,
         );
       }
+      if ((wit[0]?.length ?? 0) !== 0) return done(false, NULLDUMMY_REASON, false);
       checkDerItems(sigItems, "Final P2WSH multisig contains invalid DER signature.");
       return done(true, null, false);
     }
@@ -1341,6 +1318,7 @@ function inspectFinalizedInput(
             false,
           );
         }
+        if ((wit[0]?.length ?? 0) !== 0) return done(false, NULLDUMMY_REASON, false);
         checkDerItems(sigItems, "Final P2SH-P2WSH multisig has invalid DER signature.");
         return done(true, null, false);
       }
@@ -1358,6 +1336,7 @@ function inspectFinalizedInput(
           false,
         );
       }
+      if ((pushes[0]?.length ?? 0) !== 0) return done(false, NULLDUMMY_REASON, false);
       checkDerItems(sigPushes, "Final P2SH multisig has invalid DER signature.");
       return done(true, null, false);
     }
@@ -1376,6 +1355,10 @@ function inspectFinalizedInput(
     else invalidSigReasons.push(schnorr.invalidReason ?? "Invalid Schnorr signature.");
   }
   return done(true, null, true);
+}
+
+function hasFinalFields(inp: PsbtInput): boolean {
+  return inp.finalScriptSigHex !== null || inp.finalScriptWitness !== null;
 }
 
 function inferNetworkFromPath(path: readonly number[]): AddressNetwork | null {
@@ -1529,7 +1512,10 @@ function parsePsbtInner(bytes: Uint8Array, source: "base64" | "hex" | "file"): P
       case 0x01: {
         const decoded = decodeGlobalXpubKey(e.keyData);
         if (!decoded) {
-          throw new BinaryError("malformed", "PSBT_GLOBAL_XPUB key must be 78 bytes.");
+          throw new BinaryError(
+            "malformed",
+            "PSBT_GLOBAL_XPUB key must be a 78-byte extended public key with a valid secp256k1 key.",
+          );
         }
         const origin = parseOriginValue(e.value);
         xpubs.push({
@@ -2263,7 +2249,9 @@ function parsePsbtInner(bytes: Uint8Array, source: "base64" | "hex" | "file"): P
   if (
     inputs.length > 0 &&
     !locktimeConflict &&
-    inputs.every((inp) => inp.finalized && !inp.finalizedInvalid)
+    // An input without an embedded prevout is re-checked by `analyzePsbt` once its prevout is
+    // fetched, so its candidate is built here and the analysis status alone gates the handoff.
+    inputs.every((inp) => inp.finalized || (inp.utxo === null && hasFinalFields(inp)))
   ) {
     const hasWitness = rawFinalWitnesses.some((w) => w !== null && w.length > 0);
     const finVin = inputs.map((inp, idx) => ({
@@ -2456,6 +2444,39 @@ function tapLeafHashHex(leafVersion: number, script: Uint8Array): string {
   }
   pre.set(script, off);
   return toHex(sha256(pre));
+}
+
+/**
+ * BIP 341 script-path commitment: folds the leaf hash up the control block's Merkle path,
+ * tweaks the internal key with the root, and requires the result to be the output key with
+ * the control block's y parity. Holds for every leaf version without interpreting the script.
+ */
+function taprootScriptPathCommits(
+  control: Uint8Array,
+  script: Uint8Array,
+  outputKey: Uint8Array,
+): boolean {
+  const header = control[0] ?? 0;
+  let node = fromHex(tapLeafHashHex(header & 0xfe, script)) ?? new Uint8Array(32);
+  for (let at = 33; at + 32 <= control.length; at += 32) {
+    const sibling = control.subarray(at, at + 32);
+    const pair = new Uint8Array(64);
+    const nodeFirst = compareBytes(node, sibling) <= 0;
+    pair.set(nodeFirst ? node : sibling, 0);
+    pair.set(nodeFirst ? sibling : node, 32);
+    node = taggedHash("TapBranch", pair);
+  }
+  const q = taprootTweakKey(control.subarray(1, 33), node);
+  return q !== null && bytesEqual(q.x, outputKey) && q.yOdd === ((header & 1) === 1);
+}
+
+function compareBytes(a: Uint8Array, b: Uint8Array): number {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return a.length - b.length;
 }
 
 /** Recognizes simple Tapscript single-key or k-of-n OP_CHECKSIG/OP_CHECKSIGADD leaves. */
@@ -2917,8 +2938,8 @@ export function analyzePsbt(
           inp.tapInternalKeyHex !== null ||
           inp.tapMerkleRootHex !== null));
 
-    const redeemBytes = inp.redeemScriptHex ? fromHex(inp.redeemScriptHex) : null;
-    const witnessBytes = inp.witnessScriptHex ? fromHex(inp.witnessScriptHex) : null;
+    const redeemBytes = inp.redeemScriptHex === null ? null : fromHex(inp.redeemScriptHex);
+    const witnessBytes = inp.witnessScriptHex === null ? null : fromHex(inp.witnessScriptHex);
     const commitments = verifyScriptCommitments(utxo?.script ?? null, redeemBytes, witnessBytes);
     verifiedRedeems.push(commitments.verifiedRedeemScript);
     verifiedWitnesses.push(commitments.verifiedWitnessScript);
@@ -3160,8 +3181,8 @@ export function analyzePsbt(
     const sc = classify(out.scriptHex);
     const address = scriptToAddress(out.script, network);
 
-    const outRedeem = out.redeemScriptHex ? fromHex(out.redeemScriptHex) : null;
-    const outWitness = out.witnessScriptHex ? fromHex(out.witnessScriptHex) : null;
+    const outRedeem = out.redeemScriptHex === null ? null : fromHex(out.redeemScriptHex);
+    const outWitness = out.witnessScriptHex === null ? null : fromHex(out.witnessScriptHex);
     const outCommitments = verifyScriptCommitments(out.script, outRedeem, outWitness);
     for (const err of outCommitments.errors) {
       anyCommitmentError = true;
@@ -3201,6 +3222,7 @@ export function analyzePsbt(
   }
 
   let totalsInvalid = false;
+  let outputsExceedInputs = false;
   if (hasDuplicateOutpoint) {
     totalsInvalid = true;
     warnings.push({
@@ -3232,6 +3254,7 @@ export function analyzePsbt(
   let fee: number | null = null;
   if (totalIn !== null && totalOut !== null) {
     if (totalIn < totalOut) {
+      outputsExceedInputs = true;
       warnings.push({
         severity: "danger",
         code: "outputs_exceed_inputs",
@@ -3329,7 +3352,8 @@ export function analyzePsbt(
     finalizedInputs === psbt.inputs.length &&
     psbt.finalizedTx !== null
   ) {
-    status = "finalized";
+    // Every input's final data checks out, but a transaction-level fault keeps it unminable.
+    status = totalsInvalid || outputsExceedInputs ? "invalid_final" : "finalized";
   } else if (psbt.inputs.length > 0 && signedInputs === psbt.inputs.length) {
     status = "ready_to_finalize";
   } else if (anySignaturePresent) {

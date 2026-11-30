@@ -82,7 +82,8 @@ export function unwrapPsbtText(input: string): string {
   s = s.replace(/^[\s"'`[{(<\u201C\u2018]+/, "").replace(/[\s"'`\]})>,;\u201D\u2019]+$/, "");
   s = s.replace(/^(?:psbt|base64|hex)\s*[:=]\s*/i, "");
   s = s.replace(/^psbt\s+/i, "");
-  s = s.replace(/^0x(?=70736274ff)/i, "");
+  // `0x` before the magic, even when the hex is grouped with spaces (`0x70 73 62 74 ff`).
+  if (/^0x/i.test(s) && /^70736274ff/i.test(s.slice(2).replaceAll(/\s+/g, ""))) s = s.slice(2);
   s = s.replace(/^[\s"'`<\u201C\u2018]+/, "").replace(/[\s"'`>,;\u201D\u2019]+$/, "");
 
   if (s.startsWith(B64_MAGIC) || /^70736274ff/i.test(s)) return s;
@@ -94,6 +95,31 @@ export function unwrapPsbtText(input: string): string {
   if (hexMatch?.[1]) return hexMatch[1].trim();
 
   return s;
+}
+
+/** Every string inside a JSON paste, however deep, so escapes (`\u0063HNidP…`) are read decoded. */
+function jsonStrings(s: string): string[] {
+  if (!/^[{[]/.test(s)) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(s);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  const walk = (v: unknown, depth: number) => {
+    if (out.length >= 1000 || depth > 8) return;
+    if (typeof v === "string") out.push(v.replaceAll(INVISIBLE, "").trim());
+    else if (Array.isArray(v)) for (const item of v) walk(item, depth + 1);
+    else if (typeof v === "object" && v !== null) {
+      for (const [key, item] of Object.entries(v)) {
+        out.push(key);
+        walk(item, depth + 1);
+      }
+    }
+  };
+  walk(parsed, 0);
+  return out;
 }
 
 /**
@@ -117,7 +143,9 @@ export function mentionsPsbt(input: string): boolean {
     candidates.push(decoded);
     cur = decoded;
   }
-  for (const c of candidates) {
+  const inJson: string[] = [];
+  for (const c of candidates) inJson.push(...jsonStrings(c));
+  for (const c of [...candidates, ...inJson]) {
     if (PSBT_SCHEME_OR_PARAM.test(c)) return true;
     if (c.includes(B64_MAGIC) || HEX_MAGIC_BOUNDARY.test(c) || HEX_COLON_MAGIC.test(c)) return true;
     const compact = c.replaceAll(/\s+/g, "");

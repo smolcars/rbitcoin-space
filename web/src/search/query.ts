@@ -42,6 +42,18 @@ const PAYMENT_FORMS: [RegExp, PaymentLabel][] = [
   [new RegExp(`^t?ark1${BECH32}+$`, "i"), "Ark address"],
 ];
 
+const LIGHTNING_ADDRESS = /^([a-z0-9._+-]*)@([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})$/i;
+
+/**
+ * PSBT-like text, unless it is a Lightning address whose name merely contains `cHNidP`: a name is
+ * at most 64 characters (RFC 5321), too short for a PSBT with even one input in Base64.
+ */
+function psbtLike(text: string): boolean {
+  if (!mentionsPsbt(text)) return false;
+  const address = LIGHTNING_ADDRESS.exec(text.replace(/^lightning:(?:\/\/)?/i, ""));
+  return !(address && (address[1] ?? "").length <= 64);
+}
+
 /**
  * A payment string by its form alone: a prefix, or for a Lightning address the shape of an email
  * address with a dotted domain. A node URI (`<key>@<host>:<port>`, read as its node) and a name
@@ -51,7 +63,7 @@ export function payment(input: string): Query | null {
   const text = input.trim();
   // Fail closed on any PSBT-like text (even malformed or > MAX_PAYMENT) so it routes locally to
   // /decode via history state and never reaches Lightning search or a URL query/fragment.
-  if (mentionsPsbt(text)) return { kind: "payment", label: "PSBT", text };
+  if (psbtLike(text)) return { kind: "payment", label: "PSBT", text };
   if (input.length > MAX_PAYMENT) return null;
   const bare = text.replace(/^lightning:(?:\/\/)?/i, "");
   // BOLT 12 may split a string with `+` and whitespace; the server joins it again.
@@ -60,7 +72,7 @@ export function payment(input: string): Query | null {
     if (form.test(label === "LNURL" ? bare : joined)) return { kind: "payment", label, text };
   }
   // `@domain` is LUD-16's short form of the domain's default name.
-  const address = /^([a-z0-9._+-]*)@([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})$/i.exec(bare);
+  const address = LIGHTNING_ADDRESS.exec(bare);
   if (address && !/^[0-9a-f]{66}$/i.test(address[1] ?? "")) {
     return { kind: "payment", label: "Lightning address", text };
   }
@@ -95,7 +107,7 @@ const WRAPPING = /^[\s"'`<([{\u{2018}\u{201C}]+|[\s"'`>)\]}\u{2019}\u{201D}.,;]+
 /** Classifies a query, or null when it has no form search can find. */
 export function classify(input: string): Query | null {
   const cleaned = input.replaceAll(INVISIBLE, "").trim();
-  if (mentionsPsbt(cleaned)) return { kind: "payment", label: "PSBT", text: cleaned };
+  if (psbtLike(cleaned)) return { kind: "payment", label: "PSBT", text: cleaned };
   const paid = payment(cleaned.replaceAll(WRAPPING, ""));
   if (paid) return paid;
   if (input.length > MAX_QUERY) return null;

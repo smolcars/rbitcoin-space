@@ -63,6 +63,9 @@ interface LoadedPsbt {
   View?: typeof PsbtResultComponent;
 }
 
+/** The longest pasted PSBT text carried in history state; longer text is decoded in place. */
+const MAX_STATE_PSBT = 256_000;
+
 /** Module-level counter so opaque file-upload history tokens never collide across remounts. */
 let nextFileToken = 0;
 
@@ -276,6 +279,13 @@ export default function DecodePage() {
       activeFileToken = 0;
       // Never write PSBTs into the URL fragment (browser history sync) or send to the server.
       if (s === statePsbt() && location.hash === "") {
+        void decodePsbtTextLocally(s);
+      } else if (s.length > MAX_STATE_PSBT) {
+        // Too big for history state (Firefox refuses about 2 MB): mark the entry with a token, as
+        // a file is, and decode here, so the parser's own size error still shows.
+        const token = ++nextFileToken;
+        activeFileToken = token;
+        navigate(onNetwork("mainnet", paths.decode()), { state: { psbtFile: token } });
         void decodePsbtTextLocally(s);
       } else {
         navigate(onNetwork("mainnet", paths.decode()), { state: { psbt: s } });

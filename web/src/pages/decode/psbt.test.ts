@@ -15,10 +15,13 @@ import {
   decodeGlobalXpubKey,
   doubleSha256,
   encodeBase58Check,
+  esploraScriptType,
   encodeSegwitAddress,
   hash160,
   scriptToAddress,
   sha256,
+  taggedHash,
+  taprootTweakKey,
 } from "./psbt-address";
 
 // ---- Minimal binary builder for deterministic PSBT v0 / v2 test fixtures ------------------------
@@ -131,6 +134,26 @@ const PUBKEY_2 = hex("02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b9
 const XONLY_1 = PUBKEY_1.subarray(1);
 const PREV_TXID = "11".repeat(32);
 
+/** BIP 341 script-path commitment: P2TR scriptPubKey and control block for one leaf. */
+const tapCommit = (
+  leafVersion: number,
+  leaf: Uint8Array,
+  internalKey: Uint8Array = XONLY_1,
+  path: readonly Uint8Array[] = [],
+): { spk: Uint8Array; control: Uint8Array } => {
+  let node = taggedHash("TapLeaf", cat(new Uint8Array([leafVersion]), cs(leaf.length), leaf));
+  for (const sibling of path) {
+    const nodeFirst = toHex(node) <= toHex(sibling);
+    node = taggedHash("TapBranch", nodeFirst ? cat(node, sibling) : cat(sibling, node));
+  }
+  const q = taprootTweakKey(internalKey, node);
+  if (!q) throw new Error("bad taproot commitment fixture");
+  return {
+    spk: cat(new Uint8Array([0x51, 0x20]), q.x),
+    control: cat(new Uint8Array([leafVersion | (q.yOdd ? 1 : 0)]), internalKey, ...path),
+  };
+};
+
 describe("psbt-address", () => {
   it("encodes standard scriptPubKeys across mainnet, testnet, and regtest", () => {
     // BIP 173 known vector: hash160(G) = 751e76e8... -> bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4
@@ -166,16 +189,45 @@ describe("psbt-address", () => {
   });
 
   it("decodes global xpub bytes and infers mainnet vs testnet", () => {
-    const main = new Uint8Array(78);
-    new DataView(main.buffer).setUint32(0, 0x0488b21e, false);
-    expect(decodeGlobalXpubKey(main)?.network).toBe("mainnet");
-    expect(decodeGlobalXpubKey(main)?.encoded.startsWith("xpub")).toBe(true);
+    // BIP 32 test vector 1, chain m.
+    const main = hex(
+      "0488b21e000000000000000000873dff81c02f525623fd1fe5167eac3a55a049de3d314bb42ee227ffed37d508" +
+        "0339a36013301597daef41fbe593a02cc513d0b55527ec2df1050e2e8ff49c85c2",
+    );
+    expect(decodeGlobalXpubKey(main)).toStrictEqual({
+      encoded:
+        "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8",
+      network: "mainnet",
+    });
 
-    const test = new Uint8Array(78);
+    const test = new Uint8Array(main);
     new DataView(test.buffer).setUint32(0, 0x043587cf, false);
     expect(decodeGlobalXpubKey(test)?.network).toBe("testnet");
     expect(decodeGlobalXpubKey(test)?.encoded.startsWith("tpub")).toBe(true);
     expect(decodeGlobalXpubKey(new Uint8Array(77))).toBeNull();
+  });
+
+  it("types P2PK only when the key push spans the script up to OP_CHECKSIG", () => {
+    expect(esploraScriptType(cat(new Uint8Array([33]), PUBKEY_1, new Uint8Array([0xac])))).toBe(
+      "p2pk",
+    );
+    const uncompressed = cat(new Uint8Array([65, 4]), new Uint8Array(64).fill(1));
+    expect(esploraScriptType(cat(uncompressed, new Uint8Array([0xac])))).toBe("p2pk");
+    // 67 bytes: a 33-byte push followed by 33 unrelated bytes before OP_CHECKSIG.
+    const shortPushLong = cat(new Uint8Array([33]), PUBKEY_1, new Uint8Array(32).fill(0x61));
+    expect(esploraScriptType(cat(shortPushLong, new Uint8Array([0xac])))).toBe("unknown");
+    // 35 bytes: claims a 65-byte push that the script cannot hold.
+    const longPushShort = cat(new Uint8Array([65, 4]), new Uint8Array(32).fill(1));
+    expect(esploraScriptType(cat(longPushShort, new Uint8Array([0xac])))).toBe("unknown");
+  });
+
+  it("rejects a global xpub whose key field is not a secp256k1 point", () => {
+    const zeroKey = new Uint8Array(78);
+    new DataView(zeroKey.buffer).setUint32(0, 0x0488b21e, false);
+    expect(decodeGlobalXpubKey(zeroKey)).toBeNull();
+    const zeroX = new Uint8Array(zeroKey);
+    zeroX[45] = 0x02;
+    expect(decodeGlobalXpubKey(zeroX)).toBeNull();
   });
 });
 
@@ -1223,7 +1275,8 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
     const preimage65 = cat(new Uint8Array(64).fill(0xaa), new Uint8Array([0x42]));
     const preimageHash = sha256(preimage65);
     const hashlockLeaf = cat(new Uint8Array([0xa8, 0x20]), preimageHash, new Uint8Array([0x87]));
-    const controlBlock = cat(new Uint8Array([0xc0]), XONLY_1);
+    const hashlockCommit = tapCommit(0xc0, hashlockLeaf);
+    const controlBlock = hashlockCommit.control;
     const hashlockWit = cat(
       cs(3),
       cs(preimage65.length),
@@ -1239,7 +1292,11 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
           [kv(0x00, new Uint8Array(0), baseUnsigned)],
           [
             [
-              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
+              kv(
+                0x01,
+                new Uint8Array(0),
+                cat(u64(100_000), cs(hashlockCommit.spk.length), hashlockCommit.spk),
+              ),
               kv(0x08, new Uint8Array(0), hashlockWit),
             ],
           ],
@@ -1268,6 +1325,7 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
     );
     const validSchnorr64 = new Uint8Array(64).fill(0x22);
     const badNonEmptySig = hex("deadbeef");
+    const tap1of2Commit = tapCommit(0xc0, tap1of2);
     const makeTap1of2Psbt = (slot0: Uint8Array, slot1: Uint8Array) => {
       const wit = cat(
         cs(4),
@@ -1277,8 +1335,8 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
         slot1,
         cs(tap1of2.length),
         tap1of2,
-        cs(controlBlock.length),
-        controlBlock,
+        cs(tap1of2Commit.control.length),
+        tap1of2Commit.control,
       );
       return expectOk(
         parsePsbtBytes(
@@ -1286,7 +1344,11 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
             [kv(0x00, new Uint8Array(0), baseUnsigned)],
             [
               [
-                kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
+                kv(
+                  0x01,
+                  new Uint8Array(0),
+                  cat(u64(100_000), cs(tap1of2Commit.spk.length), tap1of2Commit.spk),
+                ),
                 kv(0x08, new Uint8Array(0), wit),
               ],
             ],
@@ -1310,8 +1372,9 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
     );
 
     // Future Taproot leaf version 0xc2 with an extra stack item stays finalized + uninspected (BIP 341).
-    const futureCb = cat(new Uint8Array([0xc2]), XONLY_1);
     const futureLeaf = cat(new Uint8Array([0x20]), XONLY_1, new Uint8Array([0xac]));
+    const futureCommit = tapCommit(0xc2, futureLeaf);
+    const futureCb = futureCommit.control;
     const futureWit = cat(
       cs(4),
       cs(validSchnorr64.length),
@@ -1329,7 +1392,11 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
           [kv(0x00, new Uint8Array(0), baseUnsigned)],
           [
             [
-              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
+              kv(
+                0x01,
+                new Uint8Array(0),
+                cat(u64(100_000), cs(futureCommit.spk.length), futureCommit.spk),
+              ),
               kv(0x08, new Uint8Array(0), futureWit),
             ],
           ],
@@ -1434,5 +1501,214 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
     expect((v4_65 ?? 0) - (v4_64 ?? 0)).toBe(1);
     expect(v4_wrongLeaf).toBe(v4_64);
     expect(v4_wrongKey).toBe(v4_64);
+  });
+});
+
+describe("PSBT final data and transaction-level checks", () => {
+  const expectOk = (res: PsbtParseResult): ParsedPsbt => {
+    if (!res.ok) throw new Error(`expected valid PSBT, got ${res.code}: ${res.message}`);
+    return res;
+  };
+  const derSig = cat(hex(`30440220${"11".repeat(32)}0220${"22".repeat(32)}`), new Uint8Array([1]));
+  const schnorr64 = new Uint8Array(64).fill(0x22);
+  const witnessUtxo = (spk: Uint8Array, value = 100_000) => cat(u64(value), cs(spk.length), spk);
+  const witnessField = (items: readonly Uint8Array[]) =>
+    cat(cs(items.length), ...items.flatMap((item) => [cs(item.length), item]));
+  const pushes = (items: readonly Uint8Array[]) =>
+    cat(
+      ...items.map((item) =>
+        item.length === 0 ? new Uint8Array([0]) : cat(cs(item.length), item),
+      ),
+    );
+  const singleInputPsbt = (fields: Uint8Array[], outputScript = P2WPKH_SCRIPT) =>
+    expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [
+            kv(
+              0x00,
+              new Uint8Array(0),
+              buildLegacyTx(
+                2,
+                [{ txid: PREV_TXID, vout: 0 }],
+                [{ value: 90_000, script: outputScript }],
+              ),
+            ),
+          ],
+          [fields],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+
+  it("tweaks Taproot internal keys like the BIP 341 wallet test vectors", () => {
+    expect(
+      toHex(
+        taprootTweakKey(
+          hex("d6889cb081036e0faefa3a35157ad71086b123b2b144b649798b494c300a961d"),
+          new Uint8Array(0),
+        )?.x ?? new Uint8Array(0),
+      ),
+    ).toBe("53a1f6e454df1aa2776a2814a721372d6258050de330b3c6d10ee8f4e0dda343");
+    const leaf = hex("20d85a959b0290bf19bb89ed43c916be835475d013da4b362117393e25a48229b8ac");
+    const internal = hex("187791b6f712a8ea41c8ecdd0ee77fab3e85263b37e1ec18a3651926b3a6cf27");
+    const commit = tapCommit(0xc0, leaf, internal);
+    expect(toHex(commit.spk)).toBe(
+      "5120147c9c57132f6e7ecddba9800bb0c4449251c92a1e60371ee77557b6620f3ea3",
+    );
+    expect(toHex(commit.control)).toBe(`c1${toHex(internal)}`);
+    expect(
+      taprootTweakKey(cat(new Uint8Array(31), new Uint8Array([5])), new Uint8Array(32)),
+    ).toBeNull();
+  });
+
+  it("requires a Taproot script-path spend to commit to the prevout's output key (BIP 341)", () => {
+    const leaf = cat(new Uint8Array([0x20]), XONLY_1, new Uint8Array([0xac]));
+    const sibling = new Uint8Array(32).fill(0x33);
+    const commit = tapCommit(0xc0, leaf, XONLY_1, [sibling]);
+    const spend = (spk: Uint8Array, control: Uint8Array) =>
+      singleInputPsbt([
+        kv(0x01, new Uint8Array(0), witnessUtxo(spk)),
+        kv(0x08, new Uint8Array(0), witnessField([schnorr64, leaf, control])),
+      ]);
+
+    const valid = spend(commit.spk, commit.control);
+    expect(analyzePsbt(valid, "mainnet").status).toBe("finalized");
+    expect(valid.finalizedTx).not.toBeNull();
+
+    const wrongPath = cat(commit.control.subarray(0, 33), new Uint8Array(32).fill(0x34));
+    const wrongPathAnalysis = analyzePsbt(spend(commit.spk, wrongPath), "mainnet");
+    expect(wrongPathAnalysis.status).toBe("invalid_final");
+    expect(wrongPathAnalysis.inputs[0]?.finalized).toBe(false);
+
+    const wrongParity = cat(
+      new Uint8Array([(commit.control[0] ?? 0) ^ 1]),
+      commit.control.subarray(1),
+    );
+    expect(analyzePsbt(spend(commit.spk, wrongParity), "mainnet").status).toBe("invalid_final");
+
+    // x = 5 has no point on secp256k1 (5^3 + 7 is not a square mod p).
+    const offCurve = cat(new Uint8Array([0xc0]), new Uint8Array(31), new Uint8Array([5]), sibling);
+    expect(analyzePsbt(spend(commit.spk, offCurve), "mainnet").status).toBe("invalid_final");
+  });
+
+  it("requires an empty CHECKMULTISIG dummy in final multisig spends (BIP 147)", () => {
+    const ws = cat(new Uint8Array([0x51, 33]), PUBKEY_1, new Uint8Array([0x51, 0xae]));
+    const p2wsh = cat(new Uint8Array([0x00, 0x20]), sha256(ws));
+    const wshSpend = (dummy: Uint8Array) =>
+      analyzePsbt(
+        singleInputPsbt([
+          kv(0x01, new Uint8Array(0), witnessUtxo(p2wsh)),
+          kv(0x08, new Uint8Array(0), witnessField([dummy, derSig, ws])),
+        ]),
+        "mainnet",
+      ).status;
+    expect(wshSpend(new Uint8Array(0))).toBe("finalized");
+    expect(wshSpend(new Uint8Array([1]))).toBe("invalid_final");
+
+    const p2sh = cat(new Uint8Array([0xa9, 20]), hash160(ws), new Uint8Array([0x87]));
+    const shSpend = (dummy: Uint8Array) =>
+      analyzePsbt(
+        singleInputPsbt([
+          kv(0x01, new Uint8Array(0), witnessUtxo(p2sh)),
+          kv(0x07, new Uint8Array(0), pushes([dummy, derSig, ws])),
+        ]),
+        "mainnet",
+      );
+    expect(shSpend(new Uint8Array(0)).inputs[0]?.finalized).toBe(true);
+    const badSh = shSpend(new Uint8Array([1]));
+    expect(badSh.status).toBe("invalid_final");
+    expect(badSh.warnings.some((w) => w.message.includes("NULLDUMMY"))).toBe(true);
+  });
+
+  it("checks an empty redeemScript or witnessScript field against the committed hash", () => {
+    const p2wsh = cat(new Uint8Array([0x00, 0x20]), new Uint8Array(32).fill(0x44));
+    const inputEmpty = analyzePsbt(
+      singleInputPsbt([
+        kv(0x01, new Uint8Array(0), witnessUtxo(P2SH_SCRIPT)),
+        kv(0x04, new Uint8Array(0), new Uint8Array(0)),
+      ]),
+      "mainnet",
+    );
+    expect(inputEmpty.warnings.some((w) => w.code === "script_commitment_mismatch")).toBe(true);
+
+    const outputEmpty = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [
+            kv(
+              0x00,
+              new Uint8Array(0),
+              buildLegacyTx(2, [{ txid: PREV_TXID, vout: 0 }], [{ value: 90_000, script: p2wsh }]),
+            ),
+          ],
+          [[kv(0x01, new Uint8Array(0), witnessUtxo(P2WPKH_SCRIPT))]],
+          [[kv(0x01, new Uint8Array(0), new Uint8Array(0))]],
+        ),
+        "hex",
+      ),
+    );
+    expect(
+      analyzePsbt(outputEmpty, "mainnet").warnings.some(
+        (w) => w.code === "script_commitment_mismatch",
+      ),
+    ).toBe(true);
+  });
+
+  it("does not report a fully finalized PSBT that spends one outpoint twice as finalized", () => {
+    const inputFields = [
+      kv(0x01, new Uint8Array(0), witnessUtxo(P2WPKH_SCRIPT, 50_000)),
+      kv(0x08, new Uint8Array(0), witnessField([derSig, PUBKEY_1])),
+    ];
+    const parsed = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [
+            kv(
+              0x00,
+              new Uint8Array(0),
+              buildLegacyTx(
+                2,
+                [
+                  { txid: PREV_TXID, vout: 0 },
+                  { txid: PREV_TXID, vout: 0 },
+                ],
+                [{ value: 90_000, script: P2WPKH_SCRIPT }],
+              ),
+            ),
+          ],
+          [inputFields, inputFields],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const analysis = analyzePsbt(parsed, "mainnet");
+    expect(analysis.finalizedInputs).toBe(2);
+    expect(analysis.totalsInvalid).toBe(true);
+    expect(analysis.status).toBe("invalid_final");
+    expect(analysis.warnings.some((w) => w.code === "duplicate_outpoint")).toBe(true);
+  });
+
+  it("extracts a final witness that only a fetched prevout can validate", () => {
+    // A 65-byte witness script ending in 0x00 looks like a bad Schnorr signature without context.
+    const ws = cat(new Uint8Array(64).fill(0x51), new Uint8Array([0x00]));
+    const parsed = singleInputPsbt([kv(0x08, new Uint8Array(0), witnessField([ws]))]);
+    expect(parsed.inputs[0]?.finalized).toBe(false);
+    expect(parsed.finalizedTx).not.toBeNull();
+    expect(analyzePsbt(parsed, "mainnet").status).toBe("invalid_final");
+
+    const p2wsh = cat(new Uint8Array([0x00, 0x20]), sha256(ws));
+    const fetched = new Map([[0, { value: 100_000, script: p2wsh, scriptHex: toHex(p2wsh) }]]);
+    const resolved = analyzePsbt(parsed, "mainnet", fetched);
+    expect(resolved.status).toBe("finalized");
+    expect(resolved.inputs[0]?.finalized).toBe(true);
+
+    // A lookup that contradicts the final witness keeps the handoff off.
+    const other = new Map([
+      [0, { value: 100_000, script: P2WPKH_SCRIPT, scriptHex: toHex(P2WPKH_SCRIPT) }],
+    ]);
+    expect(analyzePsbt(parsed, "mainnet", other).status).toBe("invalid_final");
   });
 });

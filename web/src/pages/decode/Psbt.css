@@ -9,27 +9,27 @@
     row-gap: var(--space-1);
   }
 
-  /* The network chip is the control: a native select inside it, its own arrow beside. */
+  /* The network chip shows the name; a clear native select lies over it, as tall as a thumb
+     (44 px) however small the chip, and takes the tap and the keyboard. */
   .psbt__net {
     position: relative;
+    padding-inline-end: calc(0.6em + 14px);
   }
   .psbt__net:focus-within {
     outline: 2px solid var(--color-focus);
     outline-offset: 2px;
   }
   .psbt__net-select {
-    appearance: none;
-    min-height: 24px;
+    position: absolute;
+    top: 50%;
+    left: 0;
+    width: 100%;
+    height: var(--touch);
     margin: 0;
-    padding: 0 calc(0.6em + 10px) 0 0;
-    border: 0;
-    background: none;
-    color: inherit;
+    transform: translateY(-50%);
+    opacity: 0;
     font: inherit;
     cursor: pointer;
-  }
-  .psbt__net-select:focus-visible {
-    outline: none;
   }
   .psbt__net-chevron {
     position: absolute;

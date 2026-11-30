@@ -137,6 +137,32 @@ function submitBox(el: HTMLElement, value: string) {
   flush();
 }
 
+/** Mounts the decoder and keeps the router's own location (memory history, not the window's). */
+function mountTracked(url = "/decode") {
+  const seen = { pathname: "", hash: "", state: undefined as unknown };
+  const Tracked = () => {
+    const loc = useLocation();
+    createEffect(
+      () => ({ pathname: loc.pathname, hash: loc.hash, state: loc.state }),
+      (now) => {
+        Object.assign(seen, now);
+      },
+    );
+    return <DecodePage />;
+  };
+  const el = mount(() => <Tracked />, url);
+  return { el, seen };
+}
+
+/** Lets every pending fetch, JSON read and handler run to its end: several task turns. */
+async function settle() {
+  for (let i = 0; i < 10; i++)
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+  flush();
+}
+
 /** Picks the chain in the result's network select. */
 function pickChain(el: HTMLElement, chain: string) {
   const select = el.querySelector<HTMLSelectElement>(".psbt__net-select");
@@ -151,11 +177,11 @@ describe("PSBT decoding on /decode", () => {
     const raw = makeSamplePsbt({ withUtxo: true });
     for (const encoded of [toBase64(raw), toHex(raw)]) {
       sent = [];
-      const el = mount(() => <DecodePage />, "/decode");
+      const { el, seen } = mountTracked();
       submitBox(el, encoded);
       await vi.waitFor(() => expect(text(el)).toContain("PSBT v0"));
       expect(sent).toStrictEqual([]);
-      expect(window.location.hash).toBe("");
+      expect(seen.hash).toBe("");
       expect(text(el)).toContain("Decoded locally in your browser");
       expect(text(el)).toContain("500 sats");
       expect(text(el)).toContain("bc1qw508d6qe");
@@ -250,23 +276,12 @@ describe("PSBT decoding on /decode", () => {
         broadcast: true,
       });
 
-    let currentPath = "";
-    const TrackedDecode = () => {
-      const loc = useLocation();
-      createEffect(
-        () => loc.pathname,
-        (p) => {
-          currentPath = p;
-        },
-      );
-      return <DecodePage />;
-    };
     const broadcast = (el: HTMLElement) =>
       [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")]
         .find((b) => b.textContent?.includes("Open in Broadcast"))
         ?.click();
 
-    const el = mount(() => <TrackedDecode />, "/decode");
+    const { el, seen } = mountTracked();
     submitBox(el, toBase64(raw));
     await vi.waitFor(() => expect(text(el)).toContain("Open in Broadcast"));
 
@@ -274,11 +289,11 @@ describe("PSBT decoding on /decode", () => {
     pickChain(el, "regtest");
     broadcast(el);
     await vi.waitFor(() => expect(text(el)).toContain("This server does not broadcast on Regtest"));
-    expect(currentPath).toBe("/decode");
+    expect(seen.pathname).toBe("/decode");
 
     pickChain(el, "signet");
     broadcast(el);
-    await vi.waitFor(() => expect(currentPath).toBe("/signet/tx/push"));
+    await vi.waitFor(() => expect(seen.pathname).toBe("/signet/tx/push"));
   });
 
   it("advances past 100 missing inputs and rotates retry batches past persistent misses (S-10)", async () => {
@@ -383,18 +398,7 @@ describe("PSBT decoding on /decode", () => {
         resolvePrevouts = resolve;
       });
 
-    let currentPath = "";
-    const TrackedDecode = () => {
-      const loc = useLocation();
-      createEffect(
-        () => loc.pathname,
-        (p) => {
-          currentPath = p;
-        },
-      );
-      return <DecodePage />;
-    };
-    const el = mount(() => <TrackedDecode />, "/decode");
+    const { el, seen } = mountTracked();
     submitBox(el, toBase64(raw));
     await vi.waitFor(() => expect(text(el)).toContain("Finalized transaction"));
 
@@ -413,9 +417,8 @@ describe("PSBT decoding on /decode", () => {
     resolveBroadcastConfig(
       Response.json({ networks: ["mainnet"], version: "0.5.0", broadcast: true }),
     );
-    await Promise.resolve();
-    flush();
-    expect(currentPath).toBe("/decode");
+    await settle();
+    expect(seen.pathname).toBe("/decode");
 
     // A second press while the lookup is out is held, without asking the server.
     button("Open in Broadcast")?.click();
@@ -438,7 +441,19 @@ describe("PSBT decoding on /decode", () => {
       ]),
     );
     await vi.waitFor(() => expect(text(el)).toContain("Invalid final data"));
-    expect(currentPath).toBe("/decode");
+    expect(seen.pathname).toBe("/decode");
+  });
+
+  it("decodes a PSBT paste too big for history state in place, never putting it in the state", async () => {
+    const { el, seen } = mountTracked();
+    const huge = `cHNidP8${"A".repeat(300_000)}`;
+    submitBox(el, huge);
+    await vi.waitFor(() =>
+      expect(el.querySelector(".psbt") ?? el.querySelector(".state--empty")).not.toBeNull(),
+    );
+    expect(JSON.stringify(seen.state ?? null)).not.toContain("cHNidP");
+    expect(seen.hash).toBe("");
+    expect(sent).toStrictEqual([]);
   });
 
   it("extracts a finalized PSBT locally and checks broadcast config only on click", async () => {

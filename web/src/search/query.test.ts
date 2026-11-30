@@ -382,6 +382,16 @@ describe("classify: payment strings go to the decoder", () => {
       label: "Lightning invoice",
       text: `lightning:${INVOICE}`,
     });
+    // A Lightning address whose name contains the Base64 magic is still a Lightning address.
+    expect(classify("shop-cHNidP@example.com")).toStrictEqual({
+      kind: "payment",
+      label: "Lightning address",
+      text: "shop-cHNidP@example.com",
+    });
+    expect(classify(`${"cHNidP8BAHECAAAA".repeat(5)}@example.com`)?.kind).toBe("payment");
+    expect(classify(`${"cHNidP8BAHECAAAA".repeat(5)}@example.com`)).toMatchObject({
+      label: "PSBT",
+    });
     expect(classify("cHNidP8BAHECAAAA")).toStrictEqual({
       kind: "payment",
       label: "PSBT",

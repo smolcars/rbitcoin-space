@@ -383,6 +383,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
           }
         >
           <span class="visually-hidden">Network</span>
+          <span aria-hidden="true">{NETWORK_NAMES[network()]}</span>
           <select
             class="psbt__net-select"
             value={network()}

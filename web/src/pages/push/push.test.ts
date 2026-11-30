@@ -53,6 +53,14 @@ describe("readPasted", () => {
     expect(readPasted("cHNidP8BAAoCAAAAAAAAAAAAAA==")).toMatchObject({ kind: "bad" });
   });
 
+  it("reads 70736274ff inside a transaction as data, wherever the paste wraps", () => {
+    const opReturnTx = `0200000001${"ab".repeat(36)}00ffffffff0100000000000000000a6a0870736274ff0000000000000000`;
+    expect(readPasted(opReturnTx)).toMatchObject({ kind: "hex" });
+    const wrapped = opReturnTx.replace("70736274ff", "\n70736274ff");
+    expect(readPasted(wrapped)).toStrictEqual(readPasted(opReturnTx));
+    expect(readPasted("7073 6274\nff01 0000")).toMatchObject({ kind: "bad" });
+  });
+
   it("says what is wrong without asking the server", () => {
     expect(readPasted("0x02")).toMatchObject({ kind: "bad" });
     expect(readPasted("abc")).toStrictEqual({ kind: "bad", why: "Odd number of hex digits" });
