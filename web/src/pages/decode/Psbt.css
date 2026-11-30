@@ -6,30 +6,44 @@
 
   .psbt__head {
     align-items: center;
+    row-gap: var(--space-1);
+  }
+
+  /* The network chip is the control: a native select inside it, its own arrow beside. */
+  .psbt__net {
+    position: relative;
+  }
+  .psbt__net:focus-within {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  .psbt__net-select {
+    appearance: none;
+    min-height: 24px;
+    margin: 0;
+    padding: 0 calc(0.6em + 10px) 0 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .psbt__net-select:focus-visible {
+    outline: none;
+  }
+  .psbt__net-chevron {
+    position: absolute;
+    inset-inline-end: 0.6em;
+    width: 10px;
+    height: 6px;
+    color: var(--color-text-muted);
+    pointer-events: none;
   }
 
   .psbt__file {
     font-size: var(--text-xs);
     color: var(--color-text-muted);
     overflow-wrap: anywhere;
-  }
-
-  .psbt__nets {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    margin-inline-start: auto;
-  }
-
-  .psbt__net-btn {
-    min-height: var(--touch);
-    padding-inline: var(--space-3);
-    font-size: var(--text-xs);
-  }
-  .psbt__net-btn[aria-pressed="true"] {
-    border-color: var(--color-accent);
-    background: var(--color-accent-soft);
-    color: var(--color-text);
   }
 
   .psbt-badge {
@@ -63,8 +77,9 @@
     color: var(--color-text-muted);
   }
 
+  /* Beside the heading when there is room, under it when not. */
   .psbt__local-note {
-    margin: calc(var(--space-2) * -1) 0 0;
+    margin: 0 0 0 auto;
     font-size: var(--text-xs);
     color: var(--color-text-muted);
   }
@@ -73,28 +88,31 @@
     margin: 0;
   }
 
+  /* One box, a row a warning, each with its severity's bar: several read as one list. */
   .psbt__warnings {
     list-style: none;
     margin: 0;
     padding: 0;
-    display: grid;
-    gap: var(--space-2);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-m);
+    background: var(--color-surface-sunken);
+    overflow: hidden;
   }
 
   .psbt-warn {
     display: flex;
     align-items: flex-start;
     gap: var(--space-2);
-    padding: var(--space-3);
-    border: 1px solid var(--color-line);
-    border-inline-start: 3px solid var(--color-caution);
-    border-radius: var(--radius-m);
-    background: var(--color-surface-sunken);
+    padding: var(--space-2) var(--space-3);
+    box-shadow: inset 3px 0 var(--color-caution);
     font-size: var(--text-sm);
     line-height: var(--leading-snug);
   }
+  .psbt-warn + .psbt-warn {
+    border-top: 1px solid var(--color-line);
+  }
   .psbt-warn--danger {
-    border-inline-start-color: var(--color-negative);
+    box-shadow: inset 3px 0 var(--color-negative);
   }
   .psbt-warn__icon {
     flex: none;
@@ -176,8 +194,29 @@
     letter-spacing: 0.04em;
   }
 
-  .psbt__privacy {
+  /* The flow first; the privacy check under it, or beside it when there is room, as on the
+     transaction page. */
+  .psbt__main {
+    display: grid;
+    gap: var(--space-5);
     min-width: 0;
+  }
+  @media (min-width: 65em) {
+    .psbt__main:has(> .psbt__privacy) {
+      grid-template-columns: minmax(0, 1fr) minmax(18rem, 22rem);
+      align-items: start;
+    }
+  }
+  .psbt__privacy {
+    display: grid;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+  /* In the side column the findings stack: two across would be two words wide. */
+  @media (min-width: 65em) {
+    .psbt__privacy .pv-send .pv-list--many {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   .psbt__io {
@@ -215,6 +254,10 @@
     gap: var(--space-2);
     padding: var(--space-3);
     min-width: 0;
+  }
+  /* The card's own gap already sets the disclosure apart. */
+  .psbt-card > .more {
+    margin-top: 0;
   }
   .psbt-card__top {
     display: flex;
@@ -339,9 +382,9 @@
   }
 
   @media (max-width: 40rem) {
-    .psbt__nets {
+    .psbt__local-note {
+      flex-basis: 100%;
       margin-inline-start: 0;
-      width: 100%;
     }
   }
 }

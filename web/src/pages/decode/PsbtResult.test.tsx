@@ -137,8 +137,17 @@ function submitBox(el: HTMLElement, value: string) {
   flush();
 }
 
+/** Picks the chain in the result's network select. */
+function pickChain(el: HTMLElement, chain: string) {
+  const select = el.querySelector<HTMLSelectElement>(".psbt__net-select");
+  if (!select) throw new Error("missing network select");
+  select.value = chain;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  flush();
+}
+
 describe("PSBT decoding on /decode", () => {
-  it("decodes Base64 and Hex PSBTs locally with zero network requests, no URL hash, and switches networks", async () => {
+  it("decodes Base64 and Hex PSBTs locally with zero network requests, no URL hash, re-encoding addresses for the picked chain", async () => {
     const raw = makeSamplePsbt({ withUtxo: true });
     for (const encoded of [toBase64(raw), toHex(raw)]) {
       sent = [];
@@ -150,14 +159,10 @@ describe("PSBT decoding on /decode", () => {
       expect(text(el)).toContain("Decoded locally in your browser");
       expect(text(el)).toContain("500 sats");
       expect(text(el)).toContain("bc1qw508d6qe");
+      expect(el.querySelector<HTMLSelectElement>(".psbt__net-select")?.value).toBe("mainnet");
 
-      // Switch to Regtest -> addresses re-encode locally, still zero network requests.
-      const regtestBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__net-btn")].find(
-        (b) => b.textContent === "Regtest",
-      );
-      if (!regtestBtn) throw new Error("missing Regtest button");
-      regtestBtn.click();
-      flush();
+      // Picking Regtest re-encodes the addresses locally, still with no requests.
+      pickChain(el, "regtest");
       expect(text(el)).toContain("bcrt1qw508d6qe");
       expect(sent).toStrictEqual([]);
     }
@@ -236,7 +241,7 @@ describe("PSBT decoding on /decode", () => {
     expect(prevoutReq?.body).toBe(JSON.stringify([{ txid: PREV_TXID, vout: 0 }]));
   });
 
-  it("asks the user to pick the exact chain when multiple testnet chains are served and never falls back to mainnet (S-4, F-7)", async () => {
+  it("hands a finalized PSBT to Broadcast on the picked chain only, never another chain (S-4, F-7)", async () => {
     const raw = makeSamplePsbt({ withUtxo: true, finalized: true });
     services["/app/config"] = () =>
       Response.json({
@@ -245,33 +250,35 @@ describe("PSBT decoding on /decode", () => {
         broadcast: true,
       });
 
-    const el = mount(() => <DecodePage />, "/decode");
+    let currentPath = "";
+    const TrackedDecode = () => {
+      const loc = useLocation();
+      createEffect(
+        () => loc.pathname,
+        (p) => {
+          currentPath = p;
+        },
+      );
+      return <DecodePage />;
+    };
+    const broadcast = (el: HTMLElement) =>
+      [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")]
+        .find((b) => b.textContent?.includes("Open in Broadcast"))
+        ?.click();
+
+    const el = mount(() => <TrackedDecode />, "/decode");
     submitBox(el, toBase64(raw));
     await vi.waitFor(() => expect(text(el)).toContain("Open in Broadcast"));
 
-    // Switch to Testnet / Signet
-    const testBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__net-btn")].find(
-      (b) => b.textContent === "Testnet / Signet",
-    );
-    testBtn?.click();
-    flush();
+    // Regtest is not served: refuse, and never fall back to mainnet.
+    pickChain(el, "regtest");
+    broadcast(el);
+    await vi.waitFor(() => expect(text(el)).toContain("This server does not broadcast on Regtest"));
+    expect(currentPath).toBe("/decode");
 
-    const broadcastBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find(
-      (b) => b.textContent?.includes("Open in Broadcast"),
-    );
-    broadcastBtn?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("Pick chain for Broadcast"));
-    expect(text(el)).toContain("Signet");
-    expect(text(el)).toContain("Testnet4");
-
-    // Switch to Regtest (not served) -> must refuse, NEVER fall back to mainnet!
-    const regBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__net-btn")].find(
-      (b) => b.textContent === "Regtest",
-    );
-    regBtn?.click();
-    flush();
-    broadcastBtn?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("No matching network is enabled"));
+    pickChain(el, "signet");
+    broadcast(el);
+    await vi.waitFor(() => expect(currentPath).toBe("/signet/tx/push"));
   });
 
   it("advances past 100 missing inputs and rotates retry batches past persistent misses (S-10)", async () => {
@@ -360,16 +367,13 @@ describe("PSBT decoding on /decode", () => {
     expect(text(el)).not.toContain("Open in Broadcast");
   });
 
-  it("cancels an in-flight Broadcast handoff if a prevout lookup invalidates the finalized witness (F-19 race)", async () => {
+  it("holds Broadcast while a prevout lookup is in flight and drops a handoff the lookup overtakes (F-19 race)", async () => {
     const raw = makeSamplePsbt({ withUtxo: false, finalized: true });
     let configCalls = 0;
     let resolveBroadcastConfig!: (res: Response) => void;
     let resolvePrevouts!: (res: Response) => void;
     services["/app/config"] = () => {
       configCalls++;
-      if (configCalls === 1) {
-        return Response.json({ networks: ["mainnet"], version: "0.5.0", broadcast: true });
-      }
       return new Promise<Response>((resolve) => {
         resolveBroadcastConfig = resolve;
       });
@@ -394,20 +398,32 @@ describe("PSBT decoding on /decode", () => {
     submitBox(el, toBase64(raw));
     await vi.waitFor(() => expect(text(el)).toContain("Finalized transaction"));
 
-    const lookupBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
-      b.textContent?.includes("Look up missing inputs"),
-    );
-    const broadcastBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find(
-      (b) => b.textContent?.includes("Open in Broadcast"),
-    );
-    lookupBtn?.click();
+    const button = (label: string) =>
+      [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
+        b.textContent?.includes(label),
+      );
+
+    // Broadcast starts first and waits on the config; the lookup starts while it waits.
+    button("Open in Broadcast")?.click();
+    await vi.waitFor(() => expect(configCalls).toBe(1));
+    button("Look up missing inputs")?.click();
     await vi.waitFor(() => expect(sent.some((r) => r.url === "/api/v1/prevouts")).toBe(true));
 
-    // Start Broadcast handoff while prevouts lookup is still in flight
-    broadcastBtn?.click();
-    await vi.waitFor(() => expect(configCalls).toBe(2));
+    // The config lands while the lookup is still out: the handoff must not go ahead.
+    resolveBroadcastConfig(
+      Response.json({ networks: ["mainnet"], version: "0.5.0", broadcast: true }),
+    );
+    await Promise.resolve();
+    flush();
+    expect(currentPath).toBe("/decode");
 
-    // Lookup returns a contradicting P2WPKH prevout before Broadcast's config request finishes
+    // A second press while the lookup is out is held, without asking the server.
+    button("Open in Broadcast")?.click();
+    flush();
+    expect(text(el)).toContain("Wait for the input lookup to finish");
+    expect(configCalls).toBe(1);
+
+    // The lookup shows the witness spends something else.
     resolvePrevouts(
       Response.json([
         {
@@ -422,15 +438,7 @@ describe("PSBT decoding on /decode", () => {
       ]),
     );
     await vi.waitFor(() => expect(text(el)).toContain("Invalid final data"));
-
-    // Broadcast's delayed config now resolves: it MUST NOT navigate to /tx/push
-    resolveBroadcastConfig(
-      Response.json({ networks: ["mainnet"], version: "0.5.0", broadcast: true }),
-    );
-    await Promise.resolve();
-    flush();
     expect(currentPath).toBe("/decode");
-    expect(text(el)).toContain("Invalid final data");
   });
 
   it("extracts a finalized PSBT locally and checks broadcast config only on click", async () => {

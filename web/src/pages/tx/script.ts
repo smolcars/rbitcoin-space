@@ -233,7 +233,7 @@ export function classify(hex: string): ScriptClass {
   const v = b[0] ?? -1;
   if (n >= 4 && n <= 42 && (v === 0 || (v >= 0x51 && v <= 0x60)) && b[1] === n - 2)
     return { kind: "witness-unknown", label: `Witness v${v === 0 ? 0 : v - 0x50}` };
-  if ((n === 35 || n === 67) && isPubkeyPush(b, 0) && b[n - 1] === 0xac)
+  if ((n === 35 || n === 67) && b[0] === n - 2 && isPubkeyPush(b, 0) && b[n - 1] === 0xac)
     return { kind: "p2pk", label: "P2PK" };
   if (n > 0 && b[0] === 0x6a) return { kind: "op_return", label: "OP_RETURN" };
   const multisig = bareMultisig(b);
@@ -256,7 +256,9 @@ export function parseBareMultisig(
     i += len + 1;
   }
   const n = (b[i] ?? 0) - 0x50;
-  return i === b.length - 2 && n === pubkeys.length && m <= n ? { m, n, pubkeys } : null;
+  return i === b.length - 2 && n >= 1 && n <= 16 && n === pubkeys.length && m <= n
+    ? { m, n, pubkeys }
+    : null;
 }
 
 /** `OP_m <pubkey>… OP_n OP_CHECKMULTISIG` with n keys: returns [m, n]. */
