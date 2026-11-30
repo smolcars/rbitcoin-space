@@ -330,8 +330,6 @@ function TransactionView(props: { txid: string }) {
     // On each new block, a status the topic cannot vouch for is asked again (docs/WS.md).
     const last = model().last;
     if (last?.type !== "tx" || last.state === "unknown" || last.stale) void check();
-    // A new block can mine part of a cluster without changing this transaction's own rate.
-    if (relativesKey() !== false) refetchRelatives();
   };
 
   // Not live: check over HTTP at a modest pace while the tab is visible, as before the socket.
@@ -449,8 +447,10 @@ function TransactionView(props: { txid: string }) {
   };
 
   // Who it is mined with: asked when placed and again whenever its effective rate changes.
-  // Also refreshed on new blocks and periodically while visible so lower-rate descendants
+  // Also refreshed on tab return and periodically while visible so lower-rate descendants
   // entering another chunk still show up (relatives is served from server memory, never the node).
+  // Deliberately not triggered on `blocks`: a block that mines this transaction announces its
+  // block before the `tx:` topic confirms it, which would race a 404 from `/relatives`.
   const relativesKey = () => {
     const s = shownNow();
     return s.kind === "mempool" && s.position ? `${s.position.effectiveRate}` : false;
