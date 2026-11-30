@@ -124,6 +124,9 @@ function makeSamplePsbt(
   );
 }
 
+/** `vi.waitFor` polling every 5 ms, not 50: a decode lands in a few ms, and each wait is a cost. */
+const waitFor = <T,>(check: () => T) => vi.waitFor(check, { interval: 5 });
+
 const text = (el: HTMLElement) => (el.textContent ?? "").replaceAll("\u202F", " ");
 
 function submitBox(el: HTMLElement, value: string) {
@@ -179,7 +182,7 @@ describe("PSBT decoding on /decode", () => {
       sent = [];
       const { el, seen } = mountTracked();
       submitBox(el, encoded);
-      await vi.waitFor(() => expect(text(el)).toContain("PSBT v0"));
+      await waitFor(() => expect(text(el)).toContain("PSBT v0"));
       expect(sent).toStrictEqual([]);
       expect(seen.hash).toBe("");
       expect(text(el)).toContain("Decoded locally in your browser");
@@ -223,7 +226,7 @@ describe("PSBT decoding on /decode", () => {
       sent = [];
       const el = mount(() => <DecodePage />, "/decode");
       submitBox(el, sample);
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(
           el.querySelector(".psbt") !== null || el.querySelector(".state--empty") !== null,
         ).toBe(true),
@@ -251,7 +254,7 @@ describe("PSBT decoding on /decode", () => {
 
     const el = mount(() => <DecodePage />, "/decode");
     submitBox(el, toBase64(raw));
-    await vi.waitFor(() => expect(text(el)).toContain("Look up missing inputs"));
+    await waitFor(() => expect(text(el)).toContain("Look up missing inputs"));
     expect(sent).toStrictEqual([]);
     expect(text(el)).toContain("Missing input amounts");
 
@@ -261,7 +264,7 @@ describe("PSBT decoding on /decode", () => {
     if (!btn) throw new Error("missing lookup button");
     btn.click();
 
-    await vi.waitFor(() => expect(text(el)).toContain("1 000 sats"));
+    await waitFor(() => expect(text(el)).toContain("1 000 sats"));
     const prevoutReq = sent.find((r) => r.url === "/api/v1/prevouts");
     expect(prevoutReq?.method).toBe("POST");
     expect(prevoutReq?.body).toBe(JSON.stringify([{ txid: PREV_TXID, vout: 0 }]));
@@ -283,17 +286,17 @@ describe("PSBT decoding on /decode", () => {
 
     const { el, seen } = mountTracked();
     submitBox(el, toBase64(raw));
-    await vi.waitFor(() => expect(text(el)).toContain("Open in Broadcast"));
+    await waitFor(() => expect(text(el)).toContain("Open in Broadcast"));
 
     // Regtest is not served: refuse, and never fall back to mainnet.
     pickChain(el, "regtest");
     broadcast(el);
-    await vi.waitFor(() => expect(text(el)).toContain("This server does not broadcast on Regtest"));
+    await waitFor(() => expect(text(el)).toContain("This server does not broadcast on Regtest"));
     expect(seen.pathname).toBe("/decode");
 
     pickChain(el, "signet");
     broadcast(el);
-    await vi.waitFor(() => expect(seen.pathname).toBe("/signet/tx/push"));
+    await waitFor(() => expect(seen.pathname).toBe("/signet/tx/push"));
   });
 
   it("advances past 100 missing inputs and rotates retry batches past persistent misses (S-10)", async () => {
@@ -310,7 +313,7 @@ describe("PSBT decoding on /decode", () => {
 
     const el = mount(() => <DecodePage />, "/decode");
     submitBox(el, toBase64(raw));
-    await vi.waitFor(() => expect(text(el)).toContain("Look up missing inputs"));
+    await waitFor(() => expect(text(el)).toContain("Look up missing inputs"));
 
     const lookupBtn = () =>
       [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
@@ -323,11 +326,11 @@ describe("PSBT decoding on /decode", () => {
 
     // Initial lookup advances through 100 / 100 / 5
     lookupBtn()?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("Look up next 100 inputs"));
+    await waitFor(() => expect(text(el)).toContain("Look up next 100 inputs"));
     lookupBtn()?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("Look up next 5 inputs"));
+    await waitFor(() => expect(text(el)).toContain("Look up next 5 inputs"));
     lookupBtn()?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("Found 0 inputs of 5 on Mainnet"));
+    await waitFor(() => expect(text(el)).toContain("Found 0 inputs of 5 on Mainnet"));
     expect(batches.map((b) => b.length)).toStrictEqual([100, 100, 5]);
 
     // Retry clicks rotate through 0..99, then 100..199, then 200..204
@@ -336,7 +339,7 @@ describe("PSBT decoding on /decode", () => {
       if (!btn) throw new Error("missing retry button");
       btn.click();
       flush();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(batches).toHaveLength(expectedCount);
         expect(text(el)).toContain(expectedNote);
         expect(retryBtn()?.disabled).toBe(false);
@@ -372,13 +375,13 @@ describe("PSBT decoding on /decode", () => {
 
     const el = mount(() => <DecodePage />, "/decode");
     submitBox(el, toBase64(raw));
-    await vi.waitFor(() => expect(text(el)).toContain("Finalized transaction"));
+    await waitFor(() => expect(text(el)).toContain("Finalized transaction"));
 
     const lookupBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
       b.textContent?.includes("Look up missing inputs"),
     );
     lookupBtn?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("Invalid final data"));
+    await waitFor(() => expect(text(el)).toContain("Invalid final data"));
     expect(text(el)).not.toContain("Open in Broadcast");
   });
 
@@ -400,7 +403,7 @@ describe("PSBT decoding on /decode", () => {
 
     const { el, seen } = mountTracked();
     submitBox(el, toBase64(raw));
-    await vi.waitFor(() => expect(text(el)).toContain("Finalized transaction"));
+    await waitFor(() => expect(text(el)).toContain("Finalized transaction"));
 
     const button = (label: string) =>
       [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
@@ -409,9 +412,9 @@ describe("PSBT decoding on /decode", () => {
 
     // Broadcast starts first and waits on the config; the lookup starts while it waits.
     button("Open in Broadcast")?.click();
-    await vi.waitFor(() => expect(configCalls).toBe(1));
+    await waitFor(() => expect(configCalls).toBe(1));
     button("Look up missing inputs")?.click();
-    await vi.waitFor(() => expect(sent.some((r) => r.url === "/api/v1/prevouts")).toBe(true));
+    await waitFor(() => expect(sent.some((r) => r.url === "/api/v1/prevouts")).toBe(true));
 
     // The config lands while the lookup is still out: the handoff must not go ahead.
     resolveBroadcastConfig(
@@ -440,7 +443,7 @@ describe("PSBT decoding on /decode", () => {
         },
       ]),
     );
-    await vi.waitFor(() => expect(text(el)).toContain("Invalid final data"));
+    await waitFor(() => expect(text(el)).toContain("Invalid final data"));
     expect(seen.pathname).toBe("/decode");
   });
 
@@ -458,7 +461,7 @@ describe("PSBT decoding on /decode", () => {
       });
     const { el, seen } = mountTracked();
     submitBox(el, toBase64(raw));
-    await vi.waitFor(() => expect(text(el)).toContain("Finalized transaction"));
+    await waitFor(() => expect(text(el)).toContain("Finalized transaction"));
     const button = (label: string) =>
       [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
         b.textContent?.includes(label),
@@ -466,7 +469,7 @@ describe("PSBT decoding on /decode", () => {
 
     button("Open in Broadcast")?.click();
     button("Look up missing inputs")?.click();
-    await vi.waitFor(() => expect(sent.some((r) => r.url === "/api/v1/prevouts")).toBe(true));
+    await waitFor(() => expect(sent.some((r) => r.url === "/api/v1/prevouts")).toBe(true));
 
     // The lookup lands first and shows the witness spends something else.
     resolvePrevouts(
@@ -482,7 +485,7 @@ describe("PSBT decoding on /decode", () => {
         },
       ]),
     );
-    await vi.waitFor(() => expect(text(el)).toContain("Invalid final data"));
+    await waitFor(() => expect(text(el)).toContain("Invalid final data"));
 
     // Only then does the config return: the handoff must not go ahead.
     resolveConfig(Response.json({ networks: ["mainnet"], version: "0.5.0", broadcast: true }));
@@ -494,7 +497,7 @@ describe("PSBT decoding on /decode", () => {
     const { el, seen } = mountTracked();
     const huge = `cHNidP8${"A".repeat(300_000)}`;
     submitBox(el, huge);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(el.querySelector(".psbt") ?? el.querySelector(".state--empty")).not.toBeNull(),
     );
     expect(JSON.stringify(seen.state ?? null)).not.toContain("cHNidP");
@@ -505,13 +508,13 @@ describe("PSBT decoding on /decode", () => {
   it("follows a privacy finding's link to its input card", async () => {
     const { el } = mountTracked();
     submitBox(el, toBase64(makeSamplePsbt({ withUtxo: true, inputs: 3 })));
-    await vi.waitFor(() => expect(el.querySelector(".pv-ref")).not.toBeNull());
+    await waitFor(() => expect(el.querySelector(".pv-ref")).not.toBeNull());
     const link = [...el.querySelectorAll<HTMLAnchorElement>(".pv-ref")].find(
       (a) => a.getAttribute("href") === "#flow-in-2",
     );
     if (!link) throw new Error("missing link to input 2");
     link.click();
-    await vi.waitFor(() => expect(document.activeElement?.id).toBe("flow-in-2"));
+    await waitFor(() => expect(document.activeElement?.id).toBe("flow-in-2"));
   });
 
   it("extracts a finalized PSBT locally and checks broadcast config only on click", async () => {
@@ -521,7 +524,7 @@ describe("PSBT decoding on /decode", () => {
 
     const el = mount(() => <DecodePage />, "/decode");
     submitBox(el, toBase64(raw));
-    await vi.waitFor(() => expect(text(el)).toContain("Finalized transaction"));
+    await waitFor(() => expect(text(el)).toContain("Finalized transaction"));
     expect(sent).toStrictEqual([]);
     expect(text(el)).toContain("Open in Broadcast");
 
@@ -530,7 +533,7 @@ describe("PSBT decoding on /decode", () => {
     );
     if (!btn) throw new Error("missing broadcast button");
     btn.click();
-    await vi.waitFor(() => expect(text(el)).toContain("broadcasting disabled"));
+    await waitFor(() => expect(text(el)).toContain("broadcasting disabled"));
   });
 
   it("loads a binary .psbt file locally without sending any requests", async () => {
@@ -545,7 +548,7 @@ describe("PSBT decoding on /decode", () => {
     Object.defineProperty(input, "files", { value: [file], configurable: true });
     input.dispatchEvent(new Event("change", { bubbles: true }));
 
-    await vi.waitFor(() => expect(text(el)).toContain("spend.psbt"));
+    await waitFor(() => expect(text(el)).toContain("spend.psbt"));
     expect(text(el)).toContain("PSBT v0");
     expect(sent).toStrictEqual([]);
   });
