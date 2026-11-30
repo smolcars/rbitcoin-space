@@ -330,7 +330,14 @@ export const ratesDiffer = (a: number, b: number): boolean => formatFeeRate(a) !
 export interface Relatives {
   chunk: number;
   chunks: { fee: number; vsize: number; rate: number; txs: string[] }[];
-  txs: { txid: string; fee: number | null; vsize: number | null }[];
+  txs: {
+    txid: string;
+    chunk: number;
+    fee: number | null;
+    vsize: number | null;
+    block: number | null;
+    parents: string[];
+  }[];
   parents: string[];
   children: string[];
 }
@@ -357,9 +364,19 @@ export function parseRelatives(v: unknown): Relatives | undefined {
   const txs: Relatives["txs"] = [];
   for (const t of r["txs"] as unknown[]) {
     if (typeof t !== "object" || t === null) return undefined;
-    const { txid, fee, vsize } = t as Record<string, unknown>;
-    if (!isTxid(txid)) return undefined;
-    txs.push({ txid, fee: isCount(fee) ? fee : null, vsize: isCount(vsize) ? vsize : null });
+    const { txid, chunk, fee, vsize, block, parents: txParents } = t as Record<string, unknown>;
+    const p = txids(txParents);
+    if (!isTxid(txid) || !isCount(chunk) || !(block === null || isCount(block)) || !p) {
+      return undefined;
+    }
+    txs.push({
+      txid,
+      chunk,
+      fee: isCount(fee) ? fee : null,
+      vsize: isCount(vsize) ? vsize : null,
+      block,
+      parents: p,
+    });
   }
   return { chunk: r["chunk"], chunks, txs, parents, children };
 }

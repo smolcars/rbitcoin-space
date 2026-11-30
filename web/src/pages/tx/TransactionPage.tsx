@@ -37,6 +37,7 @@ import { type Handover, readHandover } from "../../lib/lookalike";
 import { fetchSummaries } from "../../lib/summary";
 import { type ReplacementLink, type TxMessage, txTopic } from "../../lib/track-topics";
 import { TxLightning } from "../lightning/TxLightning";
+import { Cluster } from "./Cluster";
 import { Code } from "./Code";
 import { CompareLine } from "./Compare";
 import { Flow, type Selection } from "./Flow";
@@ -443,10 +444,12 @@ function TransactionView(props: { txid: string }) {
     return s.kind === "replaced" && leftWithParent(s.chain[0], later());
   };
 
-  // Who it is mined with: asked again when its group's rate changes.
+  // Who it is mined with: asked again when its group's rate or projected block changes.
   const relativesKey = () => {
     const s = shownNow();
-    return s.kind === "mempool" && s.position ? `${s.position.effectiveRate}` : false;
+    return s.kind === "mempool" && s.position
+      ? `${s.position.effectiveRate}:${s.position.block}`
+      : false;
   };
   const [relatives] = createRequest(relativesKey, async () => {
     try {
@@ -1478,6 +1481,17 @@ function Body(props: {
           </Show>
         </div>
       </div>
+      <Show
+        when={
+          mempool()?.live === true && props.relatives && props.relatives.txs.length > 1
+            ? props.relatives
+            : undefined
+        }
+      >
+        {(r) => (
+          <Cluster relatives={r()} txid={props.tx.txid} blocks={mempool()?.position?.blocks ?? 8} />
+        )}
+      </Show>
       <TxLightning txid={props.tx.txid} confirmed={confirmed()} />
     </>
   );

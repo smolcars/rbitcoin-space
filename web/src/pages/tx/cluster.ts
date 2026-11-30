@@ -1,0 +1,717 @@
+// Pure cluster-mempool model for the transaction page: DAG analysis, topological layout,
+// feerate diagram geometry, and cluster-aware CPFP / RBF bump math. Zero DOM and zero I/O.
+import { formatFeeRateUp } from "../../lib/format";
+import type { Topic } from "../../lib/live";
+import type { Relatives } from "./state";
+
+/** rbitcoin's default cluster limit (`limitclustercount`): graphs above this cap fall back to the list. */
+export const MAX_DAG_NODES = 64;
+/** rbitcoin's minimum relay feerate increment for RBF, sat/vB (docs/RBITCOIN.md). */
+export const MIN_RELAY_RATE = 0.1;
+/** Bounds for a custom CPFP child transaction size, vB. */
+export const MIN_CHILD_VSIZE = 50;
+export const MAX_CHILD_VSIZE = 100_000;
+/** Highest target rate accepted by the bump calculator, sat/vB (keeps integer math safe). */
+export const MAX_TARGET_RATE = 100_000;
+
+/** Integer ceiling of `(rateKvb * vsize) / 1000`, avoiding binary float drift (e.g. `1.1 * 100`). */
+const ceilFee = (rateKvb: number, vsize: number): number =>
+  Math.floor((rateKvb * vsize + 999) / 1000);
+
+const toKvb = (rate: number): number => Math.round(rate * 1000);
+/** Standard single-input, single-output child presets for CPFP. */
+export const CHILD_PRESETS = [
+  { label: "111 vB", hint: "P2TR", vsize: 111 },
+  { label: "141 vB", hint: "P2WPKH", vsize: 141 },
+] as const;
+
+export type NodeRelation = "this" | "parent" | "child" | "ancestor" | "descendant" | "related";
+
+export interface ClusterNode {
+  txid: string;
+  chunk: number;
+  fee: number | null;
+  vsize: number | null;
+  /** Own fee rate in sat/vB when fee and vsize are known. */
+  ownRate: number | null;
+  /** Effective (chunk) fee rate in sat/vB. */
+  chunkRate: number;
+  block: number | null;
+  parents: string[];
+  children: string[];
+  relation: NodeRelation;
+  /** Position in mining order (0-based across the cluster). */
+  order: number;
+}
+
+export interface ClusterChunk {
+  index: number;
+  fee: number;
+  vsize: number;
+  /** Chunk fee rate in sat/vB. */
+  rate: number;
+  txs: string[];
+  /** Projected block index (0 = next block), or null if unplaced. */
+  block: number | null;
+  hasSelf: boolean;
+}
+
+export interface ClusterAnalysis {
+  selfTxid: string;
+  selfChunk: number;
+  nodes: ClusterNode[];
+  byId: ReadonlyMap<string, ClusterNode>;
+  chunks: ClusterChunk[];
+  edges: readonly [string, string][];
+  ancestors: ReadonlySet<string>;
+  descendants: ReadonlySet<string>;
+  totalFee: number;
+  totalVsize: number;
+}
+
+/** Collects all reachable txids from `start` following `next`, excluding `start` itself. */
+function traverse(start: string, next: (id: string) => readonly string[]): Set<string> {
+  const seen = new Set<string>();
+  const stack = [...next(start)];
+  while (stack.length > 0) {
+    const id = stack.pop();
+    if (id === undefined || id === start || seen.has(id)) continue;
+    seen.add(id);
+    for (const n of next(id)) {
+      if (n !== start && !seen.has(n)) stack.push(n);
+    }
+  }
+  return seen;
+}
+
+/**
+ * Turns a `/app/tx/:txid/relatives` response into a structured cluster graph with chunks,
+ * edges, and each transaction's ancestry relative to `selfTxid`.
+ */
+export function analyzeCluster(r: Relatives, selfTxid: string): ClusterAnalysis {
+  const memberSet = new Set(r.txs.map((t) => t.txid));
+  const parentsMap = new Map<string, string[]>();
+  const childrenMap = new Map<string, string[]>();
+  for (const t of r.txs) {
+    parentsMap.set(t.txid, []);
+    childrenMap.set(t.txid, []);
+  }
+  const edges: [string, string][] = [];
+  const seenEdge = new Set<string>();
+  for (const t of r.txs) {
+    for (const p of t.parents) {
+      if (p === t.txid || !memberSet.has(p)) continue;
+      const key = `${p}:${t.txid}`;
+      if (seenEdge.has(key)) continue;
+      seenEdge.add(key);
+      parentsMap.get(t.txid)?.push(p);
+      childrenMap.get(p)?.push(t.txid);
+      edges.push([p, t.txid]);
+    }
+  }
+
+  const ancestors = traverse(selfTxid, (id) => parentsMap.get(id) ?? []);
+  const descendants = traverse(selfTxid, (id) => childrenMap.get(id) ?? []);
+  const directParents = new Set(parentsMap.get(selfTxid));
+  const directChildren = new Set(childrenMap.get(selfTxid));
+
+  const relationOf = (txid: string): NodeRelation => {
+    if (txid === selfTxid) return "this";
+    if (directParents.has(txid)) return "parent";
+    if (directChildren.has(txid)) return "child";
+    if (ancestors.has(txid)) return "ancestor";
+    if (descendants.has(txid)) return "descendant";
+    return "related";
+  };
+
+  const nodes: ClusterNode[] = r.txs.map((t, order) => {
+    const chunk = r.chunks[t.chunk];
+    const ownRate = t.fee !== null && t.vsize !== null && t.vsize > 0 ? t.fee / t.vsize : null;
+    return {
+      txid: t.txid,
+      chunk: t.chunk,
+      fee: t.fee,
+      vsize: t.vsize,
+      ownRate,
+      chunkRate: chunk?.rate ?? 0,
+      block: t.block,
+      parents: parentsMap.get(t.txid) ?? [],
+      children: childrenMap.get(t.txid) ?? [],
+      relation: relationOf(t.txid),
+      order,
+    };
+  });
+
+  const byId = new Map(nodes.map((n) => [n.txid, n]));
+  const chunks: ClusterChunk[] = r.chunks.map((c, index) => {
+    let block: number | null = null;
+    for (const id of c.txs) {
+      const b = byId.get(id)?.block ?? null;
+      if (b !== null && (block === null || b < block)) block = b;
+    }
+    return {
+      index,
+      fee: c.fee,
+      vsize: c.vsize,
+      rate: c.rate,
+      txs: c.txs,
+      block,
+      hasSelf: index === r.chunk,
+    };
+  });
+
+  const totalFee = chunks.reduce((sum, c) => sum + c.fee, 0);
+  const totalVsize = chunks.reduce((sum, c) => sum + c.vsize, 0);
+
+  return {
+    selfTxid,
+    selfChunk: r.chunk,
+    nodes,
+    byId,
+    chunks,
+    edges,
+    ancestors,
+    descendants,
+    totalFee,
+    totalVsize,
+  };
+}
+
+// ---- Layered DAG layout -------------------------------------------------------------------------
+
+export const NODE_W = 168;
+export const NODE_H = 76;
+const COL_GAP = 20;
+const ROW_GAP = 40;
+const PAD_X = 12;
+const PAD_Y = 12;
+
+export interface PositionedNode {
+  node: ClusterNode;
+  layer: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DagEdge {
+  from: string;
+  to: string;
+  /** SVG cubic path string from parent bottom-center to child top-center. */
+  d: string;
+  /** True when both endpoints belong to `self`, its ancestors, or its descendants. */
+  onSelfPath: boolean;
+}
+
+export type DagLayout =
+  | {
+      capped: false;
+      width: number;
+      height: number;
+      /** Nodes grouped by topological layer (parents strictly above children), crossing-reduced. */
+      layers: ClusterNode[][];
+      nodes: PositionedNode[];
+      edges: DagEdge[];
+    }
+  | {
+      capped: true;
+      count: number;
+    };
+
+/**
+ * Lays out the cluster DAG top-to-bottom (parents above children) with a two-pass barycenter
+ * ordering to keep edges tidy. Any malformed cycle is broken cleanly without hanging.
+ */
+export function layoutClusterDag(analysis: ClusterAnalysis): DagLayout {
+  if (analysis.nodes.length > MAX_DAG_NODES) {
+    return { capped: true, count: analysis.nodes.length };
+  }
+
+  // Kahn's topological longest-path layering: every parent sits strictly above its children.
+  const inDegree = new Map<string, number>();
+  const depth = new Map<string, number>();
+  for (const n of analysis.nodes) {
+    inDegree.set(n.txid, n.parents.length);
+    depth.set(n.txid, 0);
+  }
+  const queue: string[] = [];
+  for (const n of analysis.nodes) {
+    if (n.parents.length === 0) queue.push(n.txid);
+  }
+  let head = 0;
+  while (head < queue.length) {
+    const id = queue[head++];
+    if (id === undefined) break;
+    const d = depth.get(id) ?? 0;
+    for (const child of analysis.byId.get(id)?.children ?? []) {
+      if ((depth.get(child) ?? 0) < d + 1) depth.set(child, d + 1);
+      const nextDeg = (inDegree.get(child) ?? 1) - 1;
+      inDegree.set(child, nextDeg);
+      if (nextDeg === 0) queue.push(child);
+    }
+  }
+
+  let maxLayer = 0;
+  for (const d of depth.values()) {
+    if (d > maxLayer) maxLayer = d;
+  }
+  const layers: ClusterNode[][] = Array.from({ length: maxLayer + 1 }, () => []);
+  for (const n of analysis.nodes) {
+    layers[depth.get(n.txid) ?? 0]?.push(n);
+  }
+
+  // Initial sort within each layer: chunk order, then mining order.
+  for (const row of layers) {
+    row.sort((a, b) => a.chunk - b.chunk || a.order - b.order);
+  }
+
+  // Two barycenter sweeps to reduce crossings on multi-layer clusters.
+  const posInLayer = () => {
+    const pos = new Map<string, number>();
+    for (const row of layers) {
+      row.forEach((n, i) => pos.set(n.txid, i));
+    }
+    return pos;
+  };
+  const orderByNeighbors = (row: ClusterNode[], neighbors: (n: ClusterNode) => string[]) => {
+    const pos = posInLayer();
+    const score = (n: ClusterNode) => {
+      const nb = neighbors(n)
+        .map((id) => pos.get(id))
+        .filter((x): x is number => x !== undefined);
+      return nb.length === 0 ? (pos.get(n.txid) ?? 0) : nb.reduce((s, x) => s + x, 0) / nb.length;
+    };
+    const scores = new Map(row.map((n) => [n.txid, score(n)]));
+    row.sort(
+      (a, b) =>
+        (scores.get(a.txid) ?? 0) - (scores.get(b.txid) ?? 0) ||
+        a.chunk - b.chunk ||
+        a.order - b.order,
+    );
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    for (let l = 1; l < layers.length; l++) {
+      const row = layers[l];
+      if (row) orderByNeighbors(row, (n) => n.parents);
+    }
+    for (let l = layers.length - 2; l >= 0; l--) {
+      const row = layers[l];
+      if (row) orderByNeighbors(row, (n) => n.children);
+    }
+  }
+
+  const maxCols = Math.max(1, ...layers.map((r) => r.length));
+  const innerWidth = maxCols * NODE_W + (maxCols - 1) * COL_GAP;
+  const width = innerWidth + PAD_X * 2;
+  const height = layers.length * NODE_H + Math.max(0, layers.length - 1) * ROW_GAP + PAD_Y * 2;
+
+  const positioned: PositionedNode[] = [];
+  const boxOf = new Map<string, PositionedNode>();
+  for (const [l, row] of layers.entries()) {
+    const rowWidth = row.length * NODE_W + Math.max(0, row.length - 1) * COL_GAP;
+    const startX = PAD_X + (innerWidth - rowWidth) / 2;
+    const y = PAD_Y + l * (NODE_H + ROW_GAP);
+    for (const [col, node] of row.entries()) {
+      const p: PositionedNode = {
+        node,
+        layer: l,
+        x: Math.round(startX + col * (NODE_W + COL_GAP)),
+        y: Math.round(y),
+        width: NODE_W,
+        height: NODE_H,
+      };
+      positioned.push(p);
+      boxOf.set(node.txid, p);
+    }
+  }
+
+  const onPath = (id: string) =>
+    id === analysis.selfTxid || analysis.ancestors.has(id) || analysis.descendants.has(id);
+
+  const edges: DagEdge[] = [];
+  for (const [from, to] of analysis.edges) {
+    const a = boxOf.get(from);
+    const b = boxOf.get(to);
+    if (!a || !b) continue;
+    const x1 = a.x + a.width / 2;
+    const y1 = a.y + a.height;
+    const x2 = b.x + b.width / 2;
+    const y2 = b.y;
+    const dy = Math.max(18, Math.abs(y2 - y1) * 0.5);
+    const d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
+    edges.push({ from, to, d, onSelfPath: onPath(from) && onPath(to) });
+  }
+
+  return { capped: false, width, height, layers, nodes: positioned, edges };
+}
+
+// ---- Feerate diagram ----------------------------------------------------------------------------
+
+export interface DiagramSegment {
+  chunk: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  rate: number;
+  fee: number;
+  vsize: number;
+  hasSelf: boolean;
+}
+
+export interface DiagramInnerStep {
+  chunk: number;
+  points: readonly { x: number; y: number }[];
+}
+
+export interface FeerateDiagram {
+  segments: DiagramSegment[];
+  /** Per-tx inner polylines for multi-tx chunks, showing how a child lifts a low-fee parent. */
+  inner: DiagramInnerStep[];
+  totalVsize: number;
+  totalFee: number;
+}
+
+/**
+ * Builds the cluster's cumulative feerate diagram: cumulative vsize (X) vs cumulative fee (Y),
+ * one segment per chunk in mining order (slope = chunk fee rate). Multi-tx chunks also record
+ * their member-by-member polyline inside the chunk chord when every member's fee and vsize are known.
+ */
+export function buildFeerateDiagram(analysis: ClusterAnalysis): FeerateDiagram {
+  const segments: DiagramSegment[] = [];
+  const inner: DiagramInnerStep[] = [];
+  let x = 0;
+  let y = 0;
+  for (const c of analysis.chunks) {
+    const x0 = x;
+    const y0 = y;
+    const x1 = x0 + c.vsize;
+    const y1 = y0 + c.fee;
+    segments.push({
+      chunk: c.index,
+      x0,
+      y0,
+      x1,
+      y1,
+      rate: c.rate,
+      fee: c.fee,
+      vsize: c.vsize,
+      hasSelf: c.hasSelf,
+    });
+    if (c.txs.length > 1) {
+      const members = c.txs.map((id) => analysis.byId.get(id));
+      const complete = members.every(
+        (m): m is ClusterNode => m !== undefined && m.fee !== null && m.vsize !== null,
+      );
+      if (complete) {
+        const sumV = members.reduce((s, m) => s + (m.vsize ?? 0), 0);
+        const sumF = members.reduce((s, m) => s + (m.fee ?? 0), 0);
+        // Scale member steps onto the chunk's exact span so rounding differences never break continuity.
+        const pts: { x: number; y: number }[] = [{ x: x0, y: y0 }];
+        let mx = 0;
+        let my = 0;
+        for (const m of members) {
+          mx += m.vsize ?? 0;
+          my += m.fee ?? 0;
+          pts.push({
+            x: sumV > 0 ? x0 + (mx / sumV) * c.vsize : x1,
+            y: sumF > 0 ? y0 + (my / sumF) * c.fee : y1,
+          });
+        }
+        inner.push({ chunk: c.index, points: pts });
+      }
+    }
+    x = x1;
+    y = y1;
+  }
+  return { segments, inner, totalVsize: x, totalFee: y };
+}
+
+// ---- Cluster-aware What-if bump calculator ------------------------------------------------------
+
+export type BumpMode = "cpfp" | "rbf";
+
+export type BumpResult =
+  | { status: "invalid" }
+  | { status: "incomplete" }
+  | {
+      status: "already_met";
+      currentRate: number;
+      targetRate: number;
+    }
+  | {
+      status: "ok";
+      mode: "cpfp";
+      targetRate: number;
+      currentRate: number;
+      childVsize: number;
+      /** Fee the new child transaction must pay, in sats. */
+      childFee: number;
+      /** Fee rate of the new child transaction alone, in sat/vB. */
+      childRate: number;
+      /** Effective fee rate of the lifted set + child, in sat/vB. */
+      resultingRate: number;
+      /** Number of existing transactions (self + unlifted ancestors) lifted together. */
+      liftedCount: number;
+      liftedVsize: number;
+      liftedFee: number;
+      /** Ancestors already in chunks at or above `targetRate` (not subsidized twice). */
+      alreadyLiftedCount: number;
+    }
+  | {
+      status: "ok";
+      mode: "rbf";
+      targetRate: number;
+      currentRate: number;
+      selfVsize: number;
+      /** Total fee the replacement transaction must pay, in sats. */
+      replacementFee: number;
+      /** Extra sats above this transaction's current fee. */
+      extraFee: number;
+      /** Fee rate of the replacement transaction alone, in sat/vB. */
+      replacementRate: number;
+      /** Effective fee rate of unlifted ancestors + replacement, in sat/vB. */
+      resultingRate: number;
+      /** Existing transactions (unlifted ancestors + replacement) mined together. */
+      liftedCount: number;
+      liftedVsize: number;
+      /** Total fee of unlifted ancestors plus replacement, in sats. */
+      liftedTotalFee: number;
+      alreadyLiftedCount: number;
+      /** Unconfirmed descendants that replacing this transaction would drop. */
+      evictedDescendants: number;
+      /** Combined fee of this transaction and all its evicted descendants, in sats. */
+      evictedFee: number;
+      /** True when outbidding the evicted set forced the fee above the target rate. */
+      evictedBound: boolean;
+    };
+
+/**
+ * Computes the cluster-aware fee needed to lift `analysis.selfTxid` to `targetRate` (sat/vB),
+ * either by appending a child (`cpfp`) or replacing the transaction (`rbf`).
+ *
+ * Ancestors already in earlier chunks whose chunk rate >= `targetRate` are not subsidized again:
+ * miners already select those chunks before reaching `targetRate`.
+ */
+export function computeBump(
+  analysis: ClusterAnalysis,
+  targetRate: number,
+  mode: BumpMode,
+  childVsize = 141,
+): BumpResult {
+  if (!Number.isFinite(targetRate) || targetRate <= 0 || targetRate > MAX_TARGET_RATE) {
+    return { status: "invalid" };
+  }
+  const targetKvb = toKvb(targetRate);
+  if (targetKvb <= 0) return { status: "invalid" };
+  const self = analysis.byId.get(analysis.selfTxid);
+  const selfChunk = analysis.chunks[analysis.selfChunk];
+  if (!self || !selfChunk) return { status: "incomplete" };
+
+  if (toKvb(selfChunk.rate) >= targetKvb) {
+    return { status: "already_met", currentRate: selfChunk.rate, targetRate };
+  }
+
+  const chunkKvbOf = (n: ClusterNode) => toKvb(analysis.chunks[n.chunk]?.rate ?? 0);
+
+  if (mode === "cpfp") {
+    if (
+      !Number.isSafeInteger(childVsize) ||
+      childVsize < MIN_CHILD_VSIZE ||
+      childVsize > MAX_CHILD_VSIZE
+    ) {
+      return { status: "invalid" };
+    }
+    const lifted: ClusterNode[] = [];
+    let alreadyLiftedCount = 0;
+    for (const id of [analysis.selfTxid, ...analysis.ancestors]) {
+      const n = analysis.byId.get(id);
+      if (!n) return { status: "incomplete" };
+      if (id !== analysis.selfTxid && chunkKvbOf(n) >= targetKvb) {
+        alreadyLiftedCount++;
+      } else {
+        lifted.push(n);
+      }
+    }
+    let liftedFee = 0;
+    let liftedVsize = 0;
+    for (const n of lifted) {
+      if (n.fee === null || n.vsize === null) return { status: "incomplete" };
+      liftedFee += n.fee;
+      liftedVsize += n.vsize;
+    }
+    const totalVsize = liftedVsize + childVsize;
+    const childFee = Math.max(
+      ceilFee(targetKvb, totalVsize) - liftedFee,
+      ceilFee(targetKvb, childVsize),
+    );
+    return {
+      status: "ok",
+      mode: "cpfp",
+      targetRate,
+      currentRate: selfChunk.rate,
+      childVsize,
+      childFee,
+      childRate: childFee / childVsize,
+      resultingRate: (liftedFee + childFee) / totalVsize,
+      liftedCount: lifted.length,
+      liftedVsize,
+      liftedFee,
+      alreadyLiftedCount,
+    };
+  }
+
+  // RBF mode: replace this transaction at its own virtual size.
+  if (self.fee === null || self.vsize === null || self.vsize === 0) {
+    return { status: "incomplete" };
+  }
+  const liftedAncestors: ClusterNode[] = [];
+  let alreadyLiftedCount = 0;
+  for (const id of analysis.ancestors) {
+    const n = analysis.byId.get(id);
+    if (!n) return { status: "incomplete" };
+    if (chunkKvbOf(n) >= targetKvb) {
+      alreadyLiftedCount++;
+    } else {
+      liftedAncestors.push(n);
+    }
+  }
+  let ancFee = 0;
+  let ancVsize = 0;
+  for (const n of liftedAncestors) {
+    if (n.fee === null || n.vsize === null) return { status: "incomplete" };
+    ancFee += n.fee;
+    ancVsize += n.vsize;
+  }
+  let descendantsFee = 0;
+  for (const id of analysis.descendants) {
+    const d = analysis.byId.get(id);
+    if (!d || d.fee === null) return { status: "incomplete" };
+    descendantsFee += d.fee;
+  }
+
+  const liftedVsize = ancVsize + self.vsize;
+  const rateFee = Math.max(
+    ceilFee(targetKvb, liftedVsize) - ancFee,
+    ceilFee(targetKvb, self.vsize),
+  );
+  const evictedFee = self.fee + descendantsFee;
+  const minIncrement = Math.max(1, ceilFee(toKvb(MIN_RELAY_RATE), self.vsize));
+  const rbfMinFee = evictedFee + minIncrement;
+  const replacementFee = Math.max(rateFee, rbfMinFee);
+  const liftedTotalFee = ancFee + replacementFee;
+  return {
+    status: "ok",
+    mode: "rbf",
+    targetRate,
+    currentRate: selfChunk.rate,
+    selfVsize: self.vsize,
+    replacementFee,
+    extraFee: Math.max(0, replacementFee - self.fee),
+    replacementRate: replacementFee / self.vsize,
+    resultingRate: liftedTotalFee / liftedVsize,
+    liftedCount: liftedAncestors.length + 1,
+    liftedVsize,
+    liftedTotalFee,
+    alreadyLiftedCount,
+    evictedDescendants: analysis.descendants.size,
+    evictedFee,
+    evictedBound: rbfMinFee > rateFee,
+  };
+}
+
+/**
+ * The dashed target chord overlaid on the feerate diagram for an active bump: starts after the
+ * last chunk already at or above `targetRate`, and shows the bumped chunk's steeper slope.
+ */
+export function bumpOverlay(
+  diagram: FeerateDiagram,
+  bump: BumpResult,
+): { x0: number; y0: number; x1: number; y1: number } | undefined {
+  if (bump.status !== "ok") return undefined;
+  const targetKvb = toKvb(bump.targetRate);
+  let x0 = 0;
+  let y0 = 0;
+  for (const s of diagram.segments) {
+    if (toKvb(s.rate) >= targetKvb) {
+      x0 = s.x1;
+      y0 = s.y1;
+    } else {
+      break;
+    }
+  }
+  const dx = bump.mode === "cpfp" ? bump.liftedVsize + bump.childVsize : bump.liftedVsize;
+  const dy = bump.mode === "cpfp" ? bump.liftedFee + bump.childFee : bump.liftedTotalFee;
+  return { x0, y0, x1: x0 + dx, y1: y0 + dy };
+}
+
+// ---- Live fee targets (local parser so the transaction route shares no chunk with HomePage) -----
+
+export interface FeeTargets {
+  high: number;
+  medium: number;
+  low: number;
+}
+
+const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+
+/** Subscribes to the server's `fees` topic for live Next-block / 30-min / 1-hour targets. */
+export const clusterFeesTopic: Topic<FeeTargets | null> = {
+  name: "fees",
+  parse(m) {
+    if (m["type"] === "unavailable") return null;
+    if (m["type"] !== "fees" || !Array.isArray(m["levels"])) return undefined;
+    const found = new Map<string, number>();
+    for (const item of m["levels"] as unknown[]) {
+      if (typeof item !== "object" || item === null) return undefined;
+      const { name, rate } = item as Record<string, unknown>;
+      if (typeof name !== "string" || !isCount(rate)) return undefined;
+      found.set(name, rate / 1000);
+    }
+    const high = found.get("high");
+    const medium = found.get("medium");
+    const low = found.get("low");
+    if (high === undefined || medium === undefined || low === undefined) return undefined;
+    return { high, medium, low };
+  },
+};
+
+export interface TargetPreset {
+  id: string;
+  label: string;
+  rate: number;
+}
+
+/**
+ * Target rate presets for the bump calculator, fastest first, deduplicating levels that print the
+ * same rounded rate so quiet networks do not show identical buttons.
+ */
+export function targetPresets(fees: FeeTargets | null | undefined): TargetPreset[] {
+  if (!fees) return [];
+  const raw: TargetPreset[] = [
+    { id: "high", label: "Next block", rate: fees.high },
+    { id: "medium", label: "30 min", rate: fees.medium },
+    { id: "low", label: "1 hour", rate: fees.low },
+  ];
+  const out: TargetPreset[] = [];
+  const seen = new Set<string>();
+  for (const p of raw) {
+    if (!(p.rate > 0)) continue;
+    const printed = formatFeeRateUp(p.rate);
+    if (seen.has(printed)) continue;
+    seen.add(printed);
+    out.push(p);
+  }
+  return out;
+}
+
+/** A sensible default custom rate above the transaction's current chunk rate, sat/vB. */
+export function suggestedRate(currentRate: number, fees: FeeTargets | null | undefined): number {
+  if (fees && fees.high > currentRate) {
+    return Number(formatFeeRateUp(fees.high));
+  }
+  if (currentRate < 1) return Math.ceil((currentRate + 0.5) * 10) / 10;
+  if (currentRate < 10) return Math.ceil(currentRate * 1.5);
+  return Math.ceil((currentRate * 1.25) / 5) * 5;
+}
