@@ -87,6 +87,11 @@
   .chart__figure::after {
     grid-area: 1 / 1;
   }
+  /* The figure's baseline is the shown figure's: an unsigned reading's signed reserve is empty,
+     and the grid would take its bottom edge for one, lifting the figure above its name. */
+  .chart__now {
+    align-self: baseline;
+  }
   .chart__figure::before,
   .chart__figure::after {
     content: attr(data-widest);
