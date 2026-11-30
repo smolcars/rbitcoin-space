@@ -448,13 +448,14 @@ async fn decodes_blocks_addresses_and_mempool() {
 
 #[tokio::test]
 async fn a_status_asked_across_a_new_block_is_read_again_after_the_probe() {
-    // Not in the mempool at TIP_A, confirmed in TIP_B by the time its output is asked.
+    // Unknown at first, confirmed in TIP_B by the time its output is asked.
     let asked = Arc::new(AtomicUsize::new(0));
     let a = asked.clone();
     let id = "2d8b65963e039a9115207e4f7e73509235ab61dbf622979ba9465bb5f719cb97";
     let (url, log) = tcp_mock(move |r| match r.path.strip_prefix("/api").unwrap() {
         p if p == format!("/tx/{id}/status") && a.fetch_add(1, Ordering::SeqCst) == 0 => {
-            Reply::new(200, r#"{"confirmed":false}"#).stamped(TIP_A, 975_509)
+            // Unstamped, as the node answers a txid it never stored.
+            Reply::new(200, r#"{"confirmed":false}"#)
         }
         p if p == format!("/tx/{id}/status") => Reply::new(
             200,
