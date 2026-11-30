@@ -203,11 +203,14 @@ impl Esplora {
             asof: None,
         };
         let held = self.send(&probe).await?;
-        Ok(if held.status == StatusCode::OK {
-            answer
-        } else {
-            held
-        })
+        if held.status != StatusCode::OK {
+            return Ok(held);
+        }
+        // A block between the two reads may have confirmed it: ask again at the newer view.
+        if held.tip != answer.tip {
+            return self.send(route).await;
+        }
+        Ok(answer)
     }
 
     async fn send(&self, route: &Route) -> Result<RawResponse, Error> {

@@ -827,7 +827,7 @@ docker compose stop server &&
 
 Each step runs only when the one before it succeeded, the restore of every file included.
 
-What was observed between the backup and the rollback is lost. Without a backup, delete each network's `.sqlite` file: the old release starts empty and backfills. Going back to 0.5.0 from a later release also needs nodes it agrees with ([below](#upgrading-from-050)). Without a migration, only the image changes.
+What was observed between the backup and the rollback is lost. Without a backup, delete each network's `.sqlite` file: the old release starts empty and backfills. Going back to 0.5.0 from a later release also needs nodes it agrees with ([below](#upgrading-from-050)). The old release's compose file also pins its older node, which cannot open a store a newer node has written (rbitcoin `0.10.0` writes schema 31, which `nightly-20261122` refuses): to keep the running node, set `RBITCOIN_IMAGE` in `.env` to its image before the rollback, and end with `docker compose up -d --no-deps server` instead of `docker compose up -d`. Without a migration, only the image changes.
 
 #### Upgrading from 0.5.0
 

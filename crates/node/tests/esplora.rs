@@ -447,6 +447,40 @@ async fn decodes_blocks_addresses_and_mempool() {
 }
 
 #[tokio::test]
+async fn a_status_asked_across_a_new_block_is_read_again_at_the_newer_view() {
+    // Not in the mempool at TIP_A, confirmed in TIP_B by the time its output is asked.
+    let asked = Arc::new(AtomicUsize::new(0));
+    let a = asked.clone();
+    let id = "2d8b65963e039a9115207e4f7e73509235ab61dbf622979ba9465bb5f719cb97";
+    let (url, log) = tcp_mock(move |r| match r.path.strip_prefix("/api").unwrap() {
+        p if p == format!("/tx/{id}/status") && a.fetch_add(1, Ordering::SeqCst) == 0 => {
+            Reply::new(200, r#"{"confirmed":false}"#).stamped(TIP_A, 975_509)
+        }
+        p if p == format!("/tx/{id}/status") => Reply::new(
+            200,
+            format!(r#"{{"confirmed":true,"block_height":975510,"block_hash":"{TIP_B}"}}"#),
+        )
+        .stamped(TIP_B, 975_510),
+        p if p == format!("/tx/{id}/outspend/0") => {
+            Reply::new(200, r#"{"spent":false}"#).stamped(TIP_B, 975_510)
+        }
+        _ => Reply::new(404, "Not Found"),
+    })
+    .await;
+    let c = Esplora::new(&url).unwrap();
+    let s = c.tx_status(txid(id), None).await.unwrap().value;
+    assert_eq!((s.confirmed, s.block_height), (true, Some(975_510)));
+    assert_eq!(
+        log.paths(),
+        [
+            format!("/api/tx/{id}/status"),
+            format!("/api/tx/{id}/outspend/0"),
+            format!("/api/tx/{id}/status")
+        ]
+    );
+}
+
+#[tokio::test]
 async fn maps_upstream_errors() {
     let (url, _) = tcp_mock(|r| match r.path.as_str() {
         "/api/blocks/tip/height" => Reply::new(503, "scripthash index disabled"),
