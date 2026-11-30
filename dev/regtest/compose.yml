@@ -1,4 +1,4 @@
-# rbitcoin nightly-20261122 on regtest. Run it through regtest.py, which picks a project
+# rbitcoin 0.10.0 on regtest. Run it through regtest.py, which picks a project
 # name per checkout so parallel instances never collide.
 name: ${REGTEST_PROJECT:?run dev/regtest/regtest.py, or set REGTEST_PROJECT}
 
@@ -6,7 +6,7 @@ services:
   node:
     # Multi-arch (linux/amd64, linux/arm64) nightly image, the build the explorer requires, pinned
     # by digest.
-    image: ${REGTEST_IMAGE:-ghcr.io/rbitcoin-org/rbitcoin:nightly-20261122@sha256:1a7208ea757c7b2b605f5cfda7a0b483f75fba9bd54de9639e955859c5d34d7a}
+    image: ${REGTEST_IMAGE:-ghcr.io/rbitcoin-org/rbitcoin:0.10.0@sha256:448c99710b4034113709d85a07746d13e61e386de3d7999a54884a5560cbf5d6}
     command:
       - --network=regtest
       - --no-seeds

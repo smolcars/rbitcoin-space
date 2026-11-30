@@ -255,18 +255,5 @@ pub async fn route(
 /// The node's status of a txid it has, `None` when it has never heard of it.
 async fn status(esplora: &Esplora, txid: Txid) -> Result<Option<Value>, Error> {
     let raw = esplora.raw(&Route::TxStatus { txid, asof: None }).await?;
-    let Some(status) = transactions::decode::<Value>(&raw)? else {
-        return Ok(None);
-    };
-    if status.get("confirmed") == Some(&Value::Bool(true)) {
-        return Ok(Some(status));
-    }
-    // From rbitcoin 0.10.0 an unknown txid's status is `200 {"confirmed":false}`, as electrs
-    // answers; only the transaction itself says whether the mempool holds it.
-    let tx = esplora.raw(&Route::Tx(txid)).await?;
-    match tx.status {
-        StatusCode::OK => Ok(Some(status)),
-        StatusCode::NOT_FOUND => Ok(None),
-        s => Err(Error::from_status(s, &tx.body)),
-    }
+    transactions::decode::<Value>(&raw)
 }

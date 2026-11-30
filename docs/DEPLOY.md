@@ -32,7 +32,7 @@ After that, [the reference](#reference): health, the data directory, the first s
 
 ### The node
 
-rbitcoin **`nightly-20261122`** (commit `e0b2c68`) or later, the build this release is tested against; the compose file pins it by digest. A v0.9.2 node is not supported: it answers the explorer's scripthash questions with empty histories ([`RBITCOIN.md`](RBITCOIN.md)). Coming from explorer 0.5.0, [upgrade in order](#upgrading-from-050). The compose file runs a node for you; if you bring your own, it needs these switched on:
+rbitcoin **`nightly-20261122`** (commit `e0b2c68`) or later. This release is tested against **`0.10.0`** (commit `c04e9fc`), which the compose file pins by digest. A v0.9.2 node is not supported: it answers the explorer's scripthash questions with empty histories ([`RBITCOIN.md`](RBITCOIN.md)). Coming from explorer 0.5.0, [upgrade in order](#upgrading-from-050). The compose file runs a node for you; if you bring your own, it needs these switched on:
 
 | Flag | The explorer uses it for | Without it |
 |---|---|---|
@@ -64,7 +64,7 @@ More than 1,024 open pages at once: see [many WebSockets](#many-websockets).
 
 ## Same host, with the compose file
 
-[`deploy/compose.yml`](../deploy/compose.yml) runs rbitcoin `nightly-20261122` and the server side by side:
+[`deploy/compose.yml`](../deploy/compose.yml) runs rbitcoin `0.10.0` and the server side by side:
 
 ```text
  internet ── reverse proxy (TLS) ──► server :8080 ─┬─ unix socket ──► node  Esplora
@@ -970,7 +970,7 @@ Read [the log](#watching-it) and `/readyz`.
 | The disk filled: no new rows, audits or mempool chart; `/readyz` `store` `failing` | `store_write_failed` with `disk_full`; `block_rows_failed` with `store` | Free space. No restart needed: the next write logs `store_write_recovered`. Block rows are filled in; missed mempool minutes are a gap |
 | `/readyz` `store` `failing`, other reasons | `store_write_failed` with `read_only` (a read-only mount, or not owned by uid 65532), `corrupt`, `busy` (another process holds the lock, such as a long backup) or `io` | `read_only`: fix the mount or ownership, then `docker compose restart server`. `corrupt`: [restore a backup](#the-data-directory) or delete the file. `busy`: let the other process finish |
 | `docker compose up` or a pull hangs on a host nobody is logged in to | | A Docker credential helper (`credsStore` in `~/.docker/config.json`) waits for an unlock prompt. The release image needs no login: pull with `DOCKER_CONFIG` pointing at a directory whose `config.json` sets no `credsStore` |
-| `docker pull` from ghcr.io does not work at all | | Load the rbitcoin image another way and set `RBITCOIN_IMAGE=ghcr.io/rbitcoin-org/rbitcoin:nightly-20261122`: a loaded image has no digest to match the compose file's pin |
+| `docker pull` from ghcr.io does not work at all | | Load the rbitcoin image another way and set `RBITCOIN_IMAGE=ghcr.io/rbitcoin-org/rbitcoin:0.10.0`: a loaded image has no digest to match the compose file's pin |
 | `failed to bind host port 127.0.0.1:8080/tcp: address already in use` | Nothing: the server never started | Set `HTTP_PUBLISH` to a free port, and point the proxy at it |
 | The disk fills with logs | | The compose file's `local` driver rotates (100 MB a container). A container started another way uses `json-file`, which does not: add `--log-driver local` |
 

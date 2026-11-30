@@ -98,8 +98,8 @@ fn answer(path: &str) -> Response {
         let tx: Value = serde_json::from_str(ESPLORA).unwrap();
         return json(tx["status"].clone());
     }
-    if path == format!("/tx/{}", variant(MEMPOOL).compute_txid()) {
-        return json(json!({"status": {"confirmed": false}}));
+    if path == format!("/tx/{}/outspend/0", variant(MEMPOOL).compute_txid()) {
+        return json(json!({"spent": false}));
     }
     // rbitcoin 0.10.0 answers any other txid's status as unconfirmed, as electrs does.
     if path.starts_with("/tx/") && path.ends_with("/status") {
@@ -459,7 +459,10 @@ async fn an_unconfirmed_status_is_known_only_when_the_node_has_the_transaction()
             .collect();
         assert_eq!(
             asked,
-            vec![format!("/tx/{txid}/status"), format!("/tx/{txid}")]
+            vec![
+                format!("/tx/{txid}/status"),
+                format!("/tx/{txid}/outspend/0")
+            ]
         );
         node.hits.lock().unwrap().clear();
     }

@@ -1,4 +1,4 @@
-# rbitcoin.space beside rbitcoin nightly-20261122, for one network. docs/DEPLOY.md explains every choice.
+# rbitcoin.space beside rbitcoin 0.10.0, for one network. docs/DEPLOY.md explains every choice.
 # From this directory, with .env filled in from .env.example: docker compose up -d
 name: rbitcoin-space
 
@@ -15,9 +15,9 @@ x-hardened: &hardened
 services:
   node:
     <<: *hardened
-    # The multi-arch nightly image of commit e0b2c68, the build the explorer requires (docs/RBITCOIN.md),
-    # pinned by digest. It runs as uid and gid 10001.
-    image: ${RBITCOIN_IMAGE:-ghcr.io/rbitcoin-org/rbitcoin:nightly-20261122@sha256:1a7208ea757c7b2b605f5cfda7a0b483f75fba9bd54de9639e955859c5d34d7a}
+    # The multi-arch image of release 0.10.0 (commit c04e9fc), the build the explorer is tested
+    # against (docs/RBITCOIN.md), pinned by digest. It runs as uid and gid 10001.
+    image: ${RBITCOIN_IMAGE:-ghcr.io/rbitcoin-org/rbitcoin:0.10.0@sha256:448c99710b4034113709d85a07746d13e61e386de3d7999a54884a5560cbf5d6}
     command:
       - --network=${NETWORK:?set NETWORK in .env}
       - --sh-index

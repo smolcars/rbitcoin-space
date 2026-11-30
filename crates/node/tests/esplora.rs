@@ -175,6 +175,9 @@ async fn unix_mock(handler: impl Fn(&Req) -> Reply + Send + Sync + 'static) -> (
     (path, log)
 }
 
+/// A txid no fixture has.
+const NEVER_SEEN: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
 fn fixture(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/esplora")
@@ -185,6 +188,13 @@ fn fixture(name: &str) -> Vec<u8> {
 /// Serves recorded responses at the paths they were recorded from.
 fn fixtures(req: &Req) -> Reply {
     let path = req.path.strip_prefix("/api").unwrap();
+    // rbitcoin 0.10.0: an unknown txid's status is unconfirmed; only its outspends say it is unknown.
+    if path == format!("/tx/{NEVER_SEEN}/status") {
+        return Reply::new(200, r#"{"confirmed":false}"#);
+    }
+    if path == "/tx/2d8b65963e039a9115207e4f7e73509235ab61dbf622979ba9465bb5f719cb97/outspend/0" {
+        return Reply::new(200, r#"{"spent":false}"#);
+    }
     let name = match path {
         "/tx/b75ca3106ed100521aa50e3ec267a06431c6319538898b25e1b757a5736f5fb4" => {
             "mainnet/tx-coinbase.json"
@@ -339,6 +349,10 @@ async fn decodes_transactions() {
         !un.status.confirmed && un.status.block_height.is_none() && un.status.block_hash.is_none()
     );
     assert!(!c.tx_status(un_id, None).await.unwrap().value.confirmed);
+    assert!(matches!(
+        c.tx_status(txid(NEVER_SEEN), None).await,
+        Err(Error::NotFound)
+    ));
 
     let raw = c.tx_raw(sw.txid).await.unwrap().value;
     assert_eq!(raw.compute_txid(), sw.txid);

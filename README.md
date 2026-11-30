@@ -20,7 +20,7 @@ Its latest release is `v0.5.0`. What is planned next is in [`docs/COMPAT.md`](do
 
 ## Run it
 
-On a Linux host with Docker and Compose (amd64 or arm64), [`deploy/compose.yml`](deploy/compose.yml) runs rbitcoin `nightly-20261122` and the explorer side by side. [`docs/DEPLOY.md`](docs/DEPLOY.md#same-host-with-the-compose-file) has the commands, then TLS, the first backfill, upgrades and what to watch. To try it first, the same compose file runs a private regtest chain ([`docs/DEPLOY.md`](docs/DEPLOY.md#try-it-on-regtest-first)).
+On a Linux host with Docker and Compose (amd64 or arm64), [`deploy/compose.yml`](deploy/compose.yml) runs rbitcoin `0.10.0` and the explorer side by side. [`docs/DEPLOY.md`](docs/DEPLOY.md#same-host-with-the-compose-file) has the commands, then TLS, the first backfill, upgrades and what to watch. To try it first, the same compose file runs a private regtest chain ([`docs/DEPLOY.md`](docs/DEPLOY.md#try-it-on-regtest-first)).
 
 ## Develop
 

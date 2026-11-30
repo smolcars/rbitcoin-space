@@ -1,10 +1,22 @@
 # What we rely on from rbitcoin
 
-**The explorer needs rbitcoin `nightly-20261122` (commit `e0b2c68`, image `ghcr.io/rbitcoin-org/rbitcoin:nightly-20261122@sha256:1a7208ea757c7b2b605f5cfda7a0b483f75fba9bd54de9639e955859c5d34d7a`) or later**, and is tested against that image only ([`REGTEST.md`](REGTEST.md)). A v0.9.2 node, or any build before rbitcoin PR 1671, reads Esplora's `/scripthash/:hash` byte-reversed and answers the explorer's scripthash questions with empty histories: it is not supported. The pin moves to rbitcoin's next release when there is one. When it moves, re-check this page. Facts below dated before 2026-11-22 were read from v0.9.1 or v0.9.2 or measured on nodes running them, and say so; the interfaces they describe are unchanged unless the table below says otherwise.
+**The explorer needs rbitcoin `nightly-20261122` (commit `e0b2c68`) or later**, and is tested against release `0.10.0` only (commit `c04e9fc`, image `ghcr.io/rbitcoin-org/rbitcoin:0.10.0@sha256:448c99710b4034113709d85a07746d13e61e386de3d7999a54884a5560cbf5d6`, [`REGTEST.md`](REGTEST.md)). A v0.9.2 node, or any build before rbitcoin PR 1671, reads Esplora's `/scripthash/:hash` byte-reversed and answers the explorer's scripthash questions with empty histories: it is not supported. The pin moves with each rbitcoin release. When it moves, re-check this page. Facts below dated before 2026-11-22 were read from v0.9.1 or v0.9.2 or measured on nodes running them, and say so; the interfaces they describe are unchanged unless the tables below say otherwise.
 
 What the required node gives that v0.9.2 did not, and the explorer relies on: `GET /block/:hash/txs/summary` ([below](#listing-a-blocks-transactions)), a tip announced only once the block can be served (PR 1577, [the wishlist](#upstream-wishlist)), totals above `--max-sh-creates` on its Esplora unix socket (PR 1628, [below](#totals-of-large-addresses)), and scripthashes in digest order ([below](#scripthash-order)).
 
 Upstream references, at commit `e0b2c68`: [`COMPAT.md`](https://github.com/rbitcoin-org/rbitcoin/blob/e0b2c688487b7699c9d64bcf678b308cf34978b7/COMPAT.md), `docs/rpc.md`, `docs/lightning.md` and [`docs/esplora-openapi.yaml`](https://github.com/rbitcoin-org/rbitcoin/blob/e0b2c688487b7699c9d64bcf678b308cf34978b7/docs/esplora-openapi.yaml).
+
+## What `0.10.0` changed
+
+The live nodes and the pin were `nightly-20261122` before it; release `0.10.0` (tag `v0.10.0`) is 801 commits later. Read from upstream's release notes, its `CHANGELOG.md` and the merged commits for that range, and checked on regtest in Docker on 2026-11-30 (the scenario, the browser tests) and on the four live nodes. Only changes to Esplora, Electrum, RPC, the mempool, regtest and the store are listed.
+
+| Change (upstream PR) | What it means for the explorer |
+|---|---|
+| Esplora `/tx/:txid/status` answers `200 {"confirmed":false}` for a txid the node never stored, and for a stored one a reorg left out of the chain and the mempool, as electrs does (1916, 2092). `/tx/:txid`, `/hex`, `/raw`, the outspend routes and `/status?asof=` stay `404` | The node client turns it back into `404` (`crates/node/src/esplora.rs`): on an unconfirmed status it asks `/tx/:txid/outspend/0`, a few bytes, and passes on that route's `404`. So `/api/tx/:txid/status` still answers `404` for a transaction the node lacks, and the search, the transaction and VTXO pages, the broadcast check, kept-address cursors and Arkade's exit states read it as before. A mempool transaction's status costs two requests |
+| Store schema 31 (a page-guard mark, no table rewrite), written on open, one way: `nightly-20261122` (schema 30) will not open the directory afterwards | None: the server reads no store file. On the live nodes the open took 7 to 32 s. A node rolled back must re-sync |
+| A subscribed Electrum client that sends nothing is kept 600 s, not 120 s (`--electrum-idle-timeout`); one that stops reading still times out at 120 s (2080) | None: it can only keep the server's own Electrum connections open longer |
+| Version 3 transactions relay under BIP 431, and RPC takes them | Our broadcast passes them on like any other |
+| Regtest can retarget like mainnet with `--regtest-block-time` and `--regtest-retarget-interval` | None: the harness sets neither, and the scenario's chain is the same |
 
 ## What `nightly-20261122` changed
 
