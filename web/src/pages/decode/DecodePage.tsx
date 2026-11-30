@@ -3,7 +3,7 @@
 // the string's claim: drawn as text, and a URL is never a link. A raw transaction is checked on the
 // server's first network (`POST /app/tx/check`) and drawn as the broadcast page draws it.
 import { useLocation, useNavigate } from "@solidjs/router";
-import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Amount } from "../../components/Amount";
 import { CopyButton } from "../../components/CopyButton";
@@ -39,8 +39,21 @@ import {
   sats,
   splitHost,
 } from "./decode";
+import {
+  looksLikePsbt,
+  MAX_PSBT_BYTES,
+  parsePsbtBytes,
+  parsePsbtText,
+  type PsbtParseResult,
+} from "./psbt";
+import { PsbtResult } from "./PsbtResult";
 import { type Answer, ask, AskError, plan, read, TAG_NAMES } from "./service";
 import "./Decode.css";
+
+interface LoadedPsbtFile {
+  name: string;
+  result: PsbtParseResult;
+}
 
 export default function DecodePage() {
   usePageTitle(() => "Decode");
@@ -48,12 +61,31 @@ export default function DecodePage() {
   const navigate = useNavigate();
   const pasted = () => readFragment(location.hash).trim();
   const [text, setText] = createSignal(pasted());
-  // Arriving again from search (or Back) puts that string in the box.
+  const [psbtFile, setPsbtFile] = createSignal<LoadedPsbtFile | null>(null);
+  const [dragging, setDragging] = createSignal(false);
+
+  // Arriving again from search (or Back) puts that string in the box and clears any file view.
   createEffect(pasted, (p) => {
     setText(p);
+    if (p !== "") setPsbtFile(null);
   });
+
+  // Client-side PSBT decoding runs strictly in the browser (never hits `/app/tx/check` or `/app/decode`).
+  const localPsbt = createMemo<LoadedPsbtFile | null>(() => {
+    const file = psbtFile();
+    if (file !== null) return file;
+    const s = pasted();
+    if (s === "" || !looksLikePsbt(s)) return null;
+    return { name: "", result: parsePsbtText(s) };
+  });
+
   const [answer, { refetch }] = createRequest(
-    () => pasted() || false,
+    () => {
+      if (psbtFile() !== null) return false;
+      const s = pasted();
+      if (s === "" || looksLikePsbt(s)) return false;
+      return s;
+    },
     async (s, signal): Promise<Decoded | TxAnswer> => {
       const p = readPasted(s);
       if (p.kind === "hex") {
@@ -72,19 +104,57 @@ export default function DecodePage() {
       return v;
     },
   );
+
+  const openFile = async (file: File) => {
+    // Allow raw binary `.psbt` files (up to 1 MB) and Base64/Hex text `.psbt` files (up to 2 MB).
+    if (file.size > MAX_PSBT_BYTES * 2 + 16) {
+      setPsbtFile({
+        name: file.name,
+        result: {
+          ok: false,
+          code: "too_large",
+          message: "This file is larger than the 1 MB PSBT limit.",
+        },
+      });
+      return;
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const isBinaryMagic =
+      bytes.length >= 5 &&
+      bytes[0] === 0x70 &&
+      bytes[1] === 0x73 &&
+      bytes[2] === 0x62 &&
+      bytes[3] === 0x74 &&
+      bytes[4] === 0xff;
+    let result: PsbtParseResult;
+    if (isBinaryMagic) {
+      result = parsePsbtBytes(bytes, "file");
+    } else {
+      const asText = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+      result = looksLikePsbt(asText) ? parsePsbtText(asText) : parsePsbtBytes(bytes, "file");
+    }
+    setPsbtFile({ name: file.name, result });
+    setText("");
+    if (location.hash !== "") navigate(onNetwork("mainnet", paths.decode()), { replace: true });
+  };
+
   const go = () => {
     const s = text().trim();
     if (s === "") return;
-    if (s === pasted()) refetch();
-    // On no network: `onNetwork` leaves the decoder's path as it is, under the base path.
-    else navigate(onNetwork("mainnet", paths.decode(s)));
+    setPsbtFile(null);
+    if (s === pasted()) {
+      if (!looksLikePsbt(s)) refetch();
+    } else {
+      // On no network: `onNetwork` leaves the decoder's path as it is, under the base path.
+      navigate(onNetwork("mainnet", paths.decode(s)));
+    }
   };
 
   return (
     <div class="wrap dec">
       <h1>Decode</h1>
       <form
-        class="panel dec__form"
+        class={["panel dec__form", { "is-dragging": dragging() }]}
         novalidate
         onSubmit={(e) => {
           e.preventDefault();
@@ -95,13 +165,25 @@ export default function DecodePage() {
           class="dec__input mono"
           name="paste"
           rows="3"
-          aria-label="Transaction, invoice, offer, LNURL or address"
-          placeholder="Paste a transaction, invoice, offer, LNURL or address"
+          aria-label="Transaction, PSBT, invoice, offer, LNURL or address"
+          placeholder="Paste a transaction, PSBT (Base64 or hex), invoice, offer, LNURL or address"
           autocomplete="off"
           spellcheck={false}
           autocapitalize="off"
           value={text()}
           onInput={(e) => setText(e.currentTarget.value)}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            const f = e.dataTransfer?.files[0];
+            if (!f) return;
+            e.preventDefault();
+            setDragging(false);
+            void openFile(f);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
@@ -109,19 +191,58 @@ export default function DecodePage() {
             }
           }}
         />
-        <button class="btn btn--accent dec__go" type="submit">
-          Decode
-        </button>
+        <div class="dec__actions">
+          <button class="btn btn--accent dec__go" type="submit">
+            Decode
+          </button>
+          <label class="btn dec__file">
+            Open .psbt file
+            <input
+              class="visually-hidden"
+              type="file"
+              accept=".psbt,application/octet-stream,text/plain"
+              onChange={(e) => {
+                const f = e.currentTarget.files?.[0];
+                e.currentTarget.value = "";
+                if (f) void openFile(f);
+              }}
+            />
+          </label>
+        </div>
       </form>
       <Show
-        when={pasted() !== ""}
+        when={pasted() !== "" || psbtFile() !== null}
         fallback={
           <p class="dec__line">
-            Raw transactions, BOLT 11 and 12, LNURL, Lightning and Ark addresses.
+            Raw transactions, PSBTs (Base64, hex or .psbt file), BOLT 11 and 12, LNURL, Lightning
+            and Ark addresses.
           </p>
         }
       >
         <Switch>
+          <Match when={localPsbt()}>
+            {(loaded) => (
+              <Show
+                when={loaded().result.ok && loaded().result}
+                fallback={
+                  <Empty
+                    title={
+                      loaded().result.ok
+                        ? ""
+                        : (loaded().result as Extract<PsbtParseResult, { ok: false }>).message
+                    }
+                  />
+                }
+              >
+                {(ok) => (
+                  <PsbtResult
+                    psbt={ok() as Extract<PsbtParseResult, { ok: true }>}
+                    fileName={loaded().name || undefined}
+                  />
+                )}
+              </Show>
+            )}
+          </Match>
           <Match when={answer.state === "errored"}>
             <Show
               when={!failure(answer.error).final}

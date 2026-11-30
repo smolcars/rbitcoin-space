@@ -20,6 +20,7 @@ export type Query =
   | { kind: "payment"; label: PaymentLabel; text: string };
 
 export type PaymentLabel =
+  | "PSBT"
   | "Lightning invoice"
   | "Lightning offer"
   | "Lightning refund"
@@ -48,6 +49,14 @@ const PAYMENT_FORMS: [RegExp, PaymentLabel][] = [
 export function payment(input: string): Query | null {
   if (input.length > MAX_PAYMENT) return null;
   const text = input.trim();
+  const compact = text.replaceAll(/\s+/g, "");
+  if (
+    compact.length >= 10 &&
+    ((/^70736274ff[0-9a-f]*$/i.test(compact) && compact.length % 2 === 0) ||
+      /^cHNidP[89+/\-_][A-Za-z0-9+/\-_]*={0,2}$/.test(compact))
+  ) {
+    return { kind: "payment", label: "PSBT", text: compact };
+  }
   const bare = text.replace(/^lightning:(?:\/\/)?/i, "");
   // BOLT 12 may split a string with `+` and whitespace; the server joins it again.
   const joined = bare.replaceAll(/\+\s*/g, "");

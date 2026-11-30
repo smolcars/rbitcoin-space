@@ -382,6 +382,16 @@ describe("classify: payment strings go to the decoder", () => {
       label: "Lightning invoice",
       text: `lightning:${INVOICE}`,
     });
+    expect(classify("cHNidP8BAHECAAAA")).toStrictEqual({
+      kind: "payment",
+      label: "PSBT",
+      text: "cHNidP8BAHECAAAA",
+    });
+    expect(classify("7073 6274 ff01 0000")).toStrictEqual({
+      kind: "payment",
+      label: "PSBT",
+      text: "70736274ff010000",
+    });
   });
 
   it("takes what search already reads as before", () => {
