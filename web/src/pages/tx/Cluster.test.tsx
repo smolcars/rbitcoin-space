@@ -131,7 +131,7 @@ describe("Cluster panel", () => {
     expect(document.activeElement).toBe(cardLink);
   });
 
-  it("restores focus when a DAG card moves layers and updates its chunk highlight on refresh", () => {
+  it("restores focus when a DAG card moves layers and updates its chunk highlight on refresh", async () => {
     // Chain A -> B -> C -> D viewed on C's page, in 3 chunks: [A], [B, C], [D] -> actually
     // put B in chunk 2 (index 2) first so we can also verify chunk highlight reassignment.
     const chain4: Relatives = {
@@ -182,7 +182,9 @@ describe("Cluster panel", () => {
     );
 
     // Second: A confirms and leaves the cluster, moving B from Layer 2 to Layer 1.
-    // Focus must move onto B's surviving link in Layer 1 rather than dropping to document.body.
+    // Simulate Chromium firing `blur` on the old link while it is still connected during removal:
+    // focus must still move onto B's surviving link in Layer 1 after microtasks settle.
+    linkB.dispatchEvent(new FocusEvent("blur"));
     setRel({
       chunk: 0,
       parents: [B],
@@ -195,10 +197,64 @@ describe("Cluster panel", () => {
       ],
     });
     flush();
+    await Promise.resolve();
     const movedB = host.querySelector<HTMLAnchorElement>(`a[data-cluster-txid="${B}"]`);
     expect(movedB).not.toBeNull();
     expect(document.activeElement).toBe(movedB);
     expect(movedB?.classList.contains("is-lit")).toBe(true);
+
+    // Real user blur on a still-connected link clears focus highlight once microtasks flush.
+    movedB?.blur();
+    movedB?.dispatchEvent(new FocusEvent("blur"));
+    await Promise.resolve();
+    flush();
+    expect(movedB?.classList.contains("is-lit")).toBe(false);
+  });
+
+  it("clears a card hover highlight when that card is recreated in another layer", () => {
+    const chain4: Relatives = {
+      chunk: 1,
+      parents: [B],
+      children: [D],
+      chunks: [
+        { fee: 1000, vsize: 100, rate: 10, txs: [A] },
+        { fee: 700, vsize: 300, rate: 2.33, txs: [B, C, D] },
+      ],
+      txs: [
+        { txid: A, chunk: 0, fee: 1000, vsize: 100, block: 0, parents: [] },
+        { txid: B, chunk: 1, fee: 100, vsize: 100, block: 1, parents: [A] },
+        { txid: C, chunk: 1, fee: 100, vsize: 100, block: 1, parents: [B] },
+        { txid: D, chunk: 1, fee: 500, vsize: 100, block: 1, parents: [C] },
+      ],
+    };
+    const [rel, setRel] = createSignal<Relatives>(chain4);
+    const host = mount(() => <Cluster relatives={rel()} txid={C} blocks={8} />, `/tx/${C}`);
+
+    const linkD = host.querySelector<HTMLAnchorElement>(`a[data-cluster-txid="${D}"]`);
+    if (!linkD) throw new Error("missing D link");
+    linkD.dispatchEvent(new MouseEvent("mouseenter"));
+    flush();
+    expect(linkD.classList.contains("is-lit")).toBe(true);
+    expect(host.querySelectorAll(".tx-cluster__node.is-muted")).toHaveLength(1);
+
+    // A confirms, shifting B/C/D up one layer without delivering `mouseleave` to the old D link.
+    setRel({
+      chunk: 0,
+      parents: [B],
+      children: [D],
+      chunks: [
+        { fee: 600, vsize: 200, rate: 3, txs: [B, C] },
+        { fee: 100, vsize: 100, rate: 1, txs: [D] },
+      ],
+      txs: [
+        { txid: B, chunk: 0, fee: 100, vsize: 100, block: 1, parents: [] },
+        { txid: C, chunk: 0, fee: 500, vsize: 100, block: 1, parents: [B] },
+        { txid: D, chunk: 1, fee: 100, vsize: 100, block: 2, parents: [C] },
+      ],
+    });
+    flush();
+    expect(host.querySelectorAll(".tx-cluster__node.is-lit")).toHaveLength(0);
+    expect(host.querySelectorAll(".tx-cluster__node.is-muted")).toHaveLength(0);
   });
 
   it("disallows CPFP on a version 3 (TRUC) child and allows RBF instead", () => {

@@ -131,7 +131,12 @@ export function Cluster(props: {
   const [hoveredChunk, setHoveredChunk] = createSignal<number | null>(null);
   const [hoveredTxid, setHoveredTxid] = createSignal<string | null>(null);
   const [focusedTxid, setFocusedTxid] = createSignal<string | null>(null);
+  let hoveredCardEl: HTMLAnchorElement | null = null;
   let focusedCardTxid: string | null = null;
+  const setHoveredCard = (id: string | null, el: HTMLAnchorElement | null) => {
+    hoveredCardEl = el;
+    setHoveredTxid(id);
+  };
   const setFocusedCard = (id: string | null) => {
     focusedCardTxid = id;
     setFocusedTxid(id);
@@ -223,6 +228,7 @@ export function Cluster(props: {
     const a = analysis();
     const out: MeasuredEdge[] = [];
     let maxRight = root.width;
+    let skipLane = 0;
     for (const e of layout.edges) {
       const fromRect = cards.get(e.from);
       const toRect = cards.get(e.to);
@@ -231,7 +237,8 @@ export function Cluster(props: {
       for (const [id, rect] of cards) {
         if (id !== e.from && id !== e.to) others.push(rect);
       }
-      const routed = routeEdgePath(fromRect, toRect, others);
+      const routed = routeEdgePath(fromRect, toRect, others, skipLane);
+      if (routed.routed) skipLane++;
       if (routed.maxX > maxRight) maxRight = routed.maxX;
       out.push({
         from: e.from,
@@ -250,10 +257,16 @@ export function Cluster(props: {
     () => ({ layout: dag(), known: analysis().byId }),
     ({ layout, known }) => {
       if (layout.capped) {
-        setHoveredTxid(null);
+        setHoveredCard(null, null);
         setFocusedCard(null);
       } else {
-        setHoveredTxid((cur) => (cur !== null && !known.has(cur) ? null : cur));
+        // Removing a hovered link during a layer move never delivers `mouseleave`: clear hover if
+        // the previously hovered element was replaced or its tx left the cluster.
+        if (hoveredCardEl !== null && !hoveredCardEl.isConnected) {
+          setHoveredCard(null, null);
+        } else {
+          setHoveredTxid((cur) => (cur !== null && !known.has(cur) ? null : cur));
+        }
         const want = focusedCardTxid;
         if (want !== null) {
           const live = stageEl
@@ -507,14 +520,29 @@ export function Cluster(props: {
                                               { "is-muted": muted(), "is-lit": lit() },
                                             ]}
                                             style={style()}
-                                            onMouseEnter={() => setHoveredTxid(txid)}
-                                            onMouseLeave={() =>
-                                              setHoveredTxid((cur) => (cur === txid ? null : cur))
+                                            onMouseEnter={(e) =>
+                                              setHoveredCard(txid, e.currentTarget)
                                             }
+                                            onMouseLeave={(e) => {
+                                              if (hoveredCardEl === e.currentTarget) {
+                                                setHoveredCard(null, null);
+                                              }
+                                            }}
                                             onFocus={() => setFocusedCard(txid)}
                                             onBlur={(e) => {
-                                              if (!e.currentTarget.isConnected) return;
-                                              if (focusedCardTxid === txid) setFocusedCard(null);
+                                              // Chromium fires `blur` while the link is still
+                                              // connected during DOM removal; check after the
+                                              // synchronous DOM patch so layer moves keep focus.
+                                              const el = e.currentTarget;
+                                              queueMicrotask(() => {
+                                                if (
+                                                  el.isConnected &&
+                                                  focusedCardTxid === txid &&
+                                                  document.activeElement !== el
+                                                ) {
+                                                  setFocusedCard(null);
+                                                }
+                                              });
                                             }}
                                           >
                                             {nodeCardContent(n)}

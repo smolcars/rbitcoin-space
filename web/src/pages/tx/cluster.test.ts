@@ -212,6 +212,22 @@ describe("layoutClusterDag and routeEdgePath", () => {
     const d2 = { left: 0, right: 180, top: 216, bottom: 292 };
     const e2 = { left: 196, right: 376, top: 216, bottom: 292 };
     expect(assertClearsAll(a2, d2, [b2, c2, e2]).maxX).toBe(c2.right + 24);
+
+    // 4. Taller sibling in the source row (`bottom: 90` vs `from.bottom: 76`): departure must
+    // drop below the taller sibling before turning right, never crossing it.
+    const shortFrom = { left: 0, right: 180, top: 0, bottom: 76 };
+    const tallSibling = { left: 196, right: 376, top: 0, bottom: 90 };
+    const midRow = { left: 0, right: 180, top: 122, bottom: 198 };
+    const lowTo = { left: 0, right: 180, top: 230, bottom: 306 };
+    assertClearsAll(shortFrom, lowTo, [tallSibling, midRow]);
+
+    // 5. Multiple skip edges over the same layers use distinct staggered lanes.
+    const lane0 = routeEdgePath(top, bot, [mid], 0);
+    const lane1 = routeEdgePath(top, bot, [mid], 1);
+    expect(lane0.routed).toBe(true);
+    expect(lane1.routed).toBe(true);
+    expect(lane1.maxX).toBe(lane0.maxX + 8);
+    expect(lane1.d).not.toBe(lane0.d);
   });
 
   it("caps visual DAG rendering above rbitcoin's default cluster limit", () => {

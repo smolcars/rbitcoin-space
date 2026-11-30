@@ -114,3 +114,72 @@ test.describe("multi-chunk cluster on a phone", () => {
     expect(await smallTargets(page, ".tx-cluster")).toStrictEqual([]);
   });
 });
+
+test("keeps keyboard focus on a DAG card across a layer move in real Chromium", async ({
+  page,
+}) => {
+  const self = chain.txs.cpfp_child;
+  const a = "a".repeat(64);
+  const b = chain.txs.cpfp_parent;
+  const d = "d".repeat(64);
+  let phase = 0;
+
+  await page.route(`**/app/tx/${self}/relatives`, (route) => {
+    if (phase === 0) {
+      return route.fulfill({
+        json: {
+          txid: self,
+          stale: false,
+          chunk: 1,
+          parents: [b],
+          children: [d],
+          chunks: [
+            { fee: 1000, vsize: 100, rate: 10_000, txs: [a] },
+            { fee: 700, vsize: 300, rate: 2333, txs: [b, self, d] },
+          ],
+          txs: [
+            { txid: a, chunk: 0, time: 1, fee: 1000, vsize: 100, block: 0, parents: [] },
+            { txid: b, chunk: 1, time: 1, fee: 100, vsize: 100, block: 1, parents: [a] },
+            { txid: self, chunk: 1, time: 1, fee: 100, vsize: 100, block: 1, parents: [b] },
+            { txid: d, chunk: 1, time: 1, fee: 500, vsize: 100, block: 1, parents: [self] },
+          ],
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        txid: self,
+        stale: false,
+        chunk: 0,
+        parents: [b],
+        children: [d],
+        chunks: [{ fee: 700, vsize: 300, rate: 2333, txs: [b, self, d] }],
+        txs: [
+          { txid: b, chunk: 0, time: 1, fee: 100, vsize: 100, block: 1, parents: [] },
+          { txid: self, chunk: 0, time: 1, fee: 100, vsize: 100, block: 1, parents: [b] },
+          { txid: d, chunk: 0, time: 1, fee: 500, vsize: 100, block: 1, parents: [self] },
+        ],
+      },
+    });
+  });
+
+  await page.goto(`/regtest/tx/${self}`);
+  const cluster = page.getByRole("region", { name: "Cluster" });
+  await expect(cluster).toBeVisible({ timeout: PROJECTION_LAG_MS });
+  await expect(cluster).toContainText("4 transactions, 2 chunks");
+
+  const linkB = cluster.locator(`a[data-cluster-txid="${b}"]`);
+  await linkB.focus();
+  await expect(linkB).toBeFocused();
+  await expect(linkB).toHaveClass(/is-lit/);
+
+  // A confirms and leaves the cluster, shifting B from layer 2 up to layer 1.
+  phase = 1;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(cluster).toContainText("3 transactions, 1 chunk");
+
+  // Focus and chunk highlight must survive the layer move in Chromium (never drop to BODY).
+  const movedB = cluster.locator(`a[data-cluster-txid="${b}"]`);
+  await expect(movedB).toBeFocused();
+  await expect(movedB).toHaveClass(/is-lit/);
+});

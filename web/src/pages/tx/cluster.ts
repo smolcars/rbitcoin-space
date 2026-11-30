@@ -84,7 +84,7 @@ export interface ClusterChunk {
   hasSelf: boolean;
   /** True when the chunk's node fee disagrees with its known members' base fees (e.g. fee delta). */
   hasFeeDelta: boolean;
-  /** True when both fee and vsize exceed known members (an unseen member not yet in the tracker). */
+  /** True when chunk vsize exceeds known members (an unseen member not yet in the tracker). */
   hasPendingMember: boolean;
 }
 
@@ -350,7 +350,8 @@ export function routeEdgePath(
   from: { left: number; right: number; bottom: number },
   to: { left: number; right: number; top: number },
   others: readonly { left: number; right: number; top: number; bottom: number }[],
-): { d: string; maxX: number } {
+  lane = 0,
+): { d: string; maxX: number; routed: boolean } {
   const x1 = (from.left + from.right) / 2;
   const y1 = from.bottom;
   const x2 = (to.left + to.right) / 2;
@@ -362,7 +363,9 @@ export function routeEdgePath(
   const intervening: { left: number; right: number; top: number; bottom: number }[] = [];
   let hasBlocker = false;
   for (const card of others) {
-    if (card.bottom <= y1 + 1 || card.top >= y2 - 1) continue;
+    // Only cards lying strictly between `from`'s layer and `to`'s layer are intervening; a taller
+    // sibling in `from`'s or `to`'s own row is handled via the channel bounds below.
+    if (card.top < y1 - 1 || card.bottom > y2 + 1) continue;
     intervening.push(card);
     if (card.right > minX && card.left < maxCorridorX) {
       hasBlocker = true;
@@ -391,11 +394,30 @@ export function routeEdgePath(
       }
     }
 
-    const railX = maxRight + 20;
-    const leaveY = Math.max(y1, Math.min(interveningTop, (channelTopFloor + interveningTop) / 2));
-    const arriveY = Math.min(
+    const railX = maxRight + 20 + lane * 8;
+    const baseLeaveY = Math.max(
+      y1,
+      Math.min(interveningTop, (channelTopFloor + interveningTop) / 2),
+    );
+    const baseArriveY = Math.min(
       y2,
       Math.max(interveningBottom, (interveningBottom + channelBottomCeil) / 2),
+    );
+    const stagger = lane === 0 ? 0 : (lane % 2 === 1 ? 1 : -1) * Math.ceil(lane / 2) * 3;
+    const leaveY = Math.max(
+      channelTopFloor + Math.min(4, (interveningTop - channelTopFloor) / 2),
+      Math.min(
+        interveningTop - Math.min(4, (interveningTop - channelTopFloor) / 2),
+        baseLeaveY + stagger,
+      ),
+    );
+    const arriveY = Math.max(
+      interveningBottom + Math.min(4, (channelBottomCeil - interveningBottom) / 2),
+      Math.min(
+        Math.min(channelBottomCeil, y2 - 4) -
+          Math.min(2, Math.max(0, channelBottomCeil - interveningBottom) / 4),
+        baseArriveY + stagger,
+      ),
     );
     const spanY = Math.max(0, arriveY - leaveY);
     const rTop = Math.max(
@@ -419,13 +441,14 @@ export function routeEdgePath(
       `Q${f(x2)},${f(arriveY)} ${f(x2)},${f(arriveY + rBot)}`,
       `L${f(x2)},${f(y2)}`,
     ].join(" ");
-    return { d, maxX: railX + 4 };
+    return { d, maxX: railX + 4, routed: true };
   }
 
   const dy = Math.max(16, Math.abs(y2 - y1) * 0.5);
   return {
     d: `M${f(x1)},${f(y1)} C${f(x1)},${f(y1 + dy)} ${f(x2)},${f(y2 - dy)} ${f(x2)},${f(y2)}`,
     maxX: Math.max(x1, x2) + 4,
+    routed: false,
   };
 }
 
