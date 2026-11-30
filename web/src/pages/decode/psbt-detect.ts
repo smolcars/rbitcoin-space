@@ -43,7 +43,15 @@ function unwrapJsonPsbt(s: string): string | null {
       const val = rec[key];
       if (typeof val !== "string") continue;
       const candidate = val.replaceAll(INVISIBLE, "").trim();
-      if (candidate.includes(B64_MAGIC) || HEX_MAGIC_BOUNDARY.test(candidate)) return candidate;
+      const compact = candidate.replaceAll(/\s+/g, "");
+      if (
+        candidate.includes(B64_MAGIC) ||
+        HEX_MAGIC_BOUNDARY.test(candidate) ||
+        HEX_MAGIC_BOUNDARY.test(compact) ||
+        /^0x70736274ff/i.test(compact)
+      ) {
+        return candidate;
+      }
     }
   } catch {
     // Malformed JSON stays intact so `mentionsPsbt` still catches it locally.
@@ -97,8 +105,15 @@ export function unwrapPsbtText(input: string): string {
   return s;
 }
 
-/** Every string inside a JSON paste, however deep, so escapes (`\u0063HNidP…`) are read decoded. */
-function jsonStrings(s: string): string[] {
+/** Too much JSON to read through: the gate treats it as a PSBT rather than guess. */
+const JSON_LIMIT = 1000;
+const JSON_DEPTH = 8;
+
+/**
+ * Every string inside a JSON paste, so escapes (`\u0063HNidP…`) are read decoded; null when the
+ * paste is bigger or deeper than the gate reads, so it fails closed.
+ */
+function jsonStrings(s: string): string[] | null {
   if (!/^[{[]/.test(s)) return [];
   let parsed: unknown;
   try {
@@ -107,8 +122,13 @@ function jsonStrings(s: string): string[] {
     return [];
   }
   const out: string[] = [];
+  let incomplete = false;
   const walk = (v: unknown, depth: number) => {
-    if (out.length >= 1000 || depth > 8) return;
+    if (incomplete) return;
+    if (out.length >= JSON_LIMIT || depth > JSON_DEPTH) {
+      incomplete = true;
+      return;
+    }
     if (typeof v === "string") out.push(v.replaceAll(INVISIBLE, "").trim());
     else if (Array.isArray(v)) for (const item of v) walk(item, depth + 1);
     else if (typeof v === "object" && v !== null) {
@@ -119,7 +139,7 @@ function jsonStrings(s: string): string[] {
     }
   };
   walk(parsed, 0);
-  return out;
+  return incomplete ? null : out;
 }
 
 /**
@@ -144,7 +164,11 @@ export function mentionsPsbt(input: string): boolean {
     cur = decoded;
   }
   const inJson: string[] = [];
-  for (const c of candidates) inJson.push(...jsonStrings(c));
+  for (const c of candidates) {
+    const found = jsonStrings(c);
+    if (found === null) return true;
+    inJson.push(...found);
+  }
   for (const c of [...candidates, ...inJson]) {
     if (PSBT_SCHEME_OR_PARAM.test(c)) return true;
     if (c.includes(B64_MAGIC) || HEX_MAGIC_BOUNDARY.test(c) || HEX_COLON_MAGIC.test(c)) return true;

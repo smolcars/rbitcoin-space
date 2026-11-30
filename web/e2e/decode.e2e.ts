@@ -411,6 +411,25 @@ test.describe("PSBT decoding", () => {
     }
     expect(apiHits).toStrictEqual([]);
 
+    // A paste too long for history state is decoded in place and comes back on Forward.
+    await page.goto("about:blank");
+    await page.goto("/decode");
+    const longPaste = `cHNidP8${"A".repeat(300_000)}`;
+    await page
+      .getByRole("textbox", { name: "Transaction, PSBT, invoice, offer, LNURL or address" })
+      .fill(longPaste);
+    await page.getByRole("button", { name: "Decode" }).click();
+    await expect(page.locator(".psbt, .state--empty")).toBeVisible();
+    expect(
+      JSON.stringify(await page.evaluate((): unknown => history.state as unknown)),
+    ).not.toContain("cHNidP");
+    await page.goBack();
+    await expect(page.locator(".psbt, .state--empty")).toHaveCount(0);
+    await page.goForward();
+    await expect(page.locator(".psbt, .state--empty")).toBeVisible();
+    expect(new URL(page.url()).hash).toBe("");
+    expect(apiHits).toStrictEqual([]);
+
     // Back navigation to a fresh empty /decode history entry clears any stale PSBT (S-12),
     // including after opening a PSBT via search and replacing it with an uploaded .psbt file.
     await page.goto("/regtest/blocks");

@@ -456,6 +456,18 @@ describe("PSBT decoding on /decode", () => {
     expect(sent).toStrictEqual([]);
   });
 
+  it("follows a privacy finding's link to its input card", async () => {
+    const { el } = mountTracked();
+    submitBox(el, toBase64(makeSamplePsbt({ withUtxo: true, inputs: 3 })));
+    await vi.waitFor(() => expect(el.querySelector(".pv-ref")).not.toBeNull());
+    const link = [...el.querySelectorAll<HTMLAnchorElement>(".pv-ref")].find(
+      (a) => a.getAttribute("href") === "#flow-in-2",
+    );
+    if (!link) throw new Error("missing link to input 2");
+    link.click();
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe("flow-in-2"));
+  });
+
   it("extracts a finalized PSBT locally and checks broadcast config only on click", async () => {
     const raw = makeSamplePsbt({ withUtxo: true, finalized: true });
     services["/app/config"] = () =>

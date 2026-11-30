@@ -66,6 +66,11 @@ interface LoadedPsbt {
 /** The longest pasted PSBT text carried in history state; longer text is decoded in place. */
 const MAX_STATE_PSBT = 256_000;
 
+/** Long pastes by their history token, in this tab's memory only, so Back and Forward find them
+ * again; the last few, never in history state or the URL. */
+const longPastes = new Map<number, string>();
+const KEPT_LONG_PASTES = 4;
+
 /** Module-level counter so opaque file-upload history tokens never collide across remounts. */
 let nextFileToken = 0;
 
@@ -140,6 +145,13 @@ export default function DecodePage() {
         return;
       }
       if (f !== 0 && f === activeFileToken) {
+        return;
+      }
+      const kept = longPastes.get(f);
+      if (kept !== undefined) {
+        activeFileToken = f;
+        setText(kept);
+        void decodePsbtTextLocally(kept);
         return;
       }
       activeFileToken = 0;
@@ -285,6 +297,11 @@ export default function DecodePage() {
         // a file is, and decode here, so the parser's own size error still shows.
         const token = ++nextFileToken;
         activeFileToken = token;
+        longPastes.set(token, s);
+        for (const old of longPastes.keys()) {
+          if (longPastes.size <= KEPT_LONG_PASTES) break;
+          longPastes.delete(old);
+        }
         navigate(onNetwork("mainnet", paths.decode()), { state: { psbtFile: token } });
         void decodePsbtTextLocally(s);
       } else {

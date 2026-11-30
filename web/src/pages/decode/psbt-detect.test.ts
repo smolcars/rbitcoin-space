@@ -12,6 +12,17 @@ describe("the PSBT gate", () => {
     expect(mentionsPsbt(`{"result":"0200000001","error":null}`)).toBe(false);
   });
 
+  it("keeps JSON it cannot read to the end local", () => {
+    const deep = `${"[".repeat(12)}"x"${"]".repeat(12)}`;
+    expect(mentionsPsbt(deep)).toBe(true);
+    expect(mentionsPsbt(JSON.stringify(Array.from({ length: 1200 }, () => "x")))).toBe(true);
+    expect(mentionsPsbt(JSON.stringify(["a", { b: "c" }]))).toBe(false);
+  });
+
+  it("unwraps grouped 0x hex inside a JSON field", () => {
+    expect(unwrapPsbtText(`{"result":"0x70 73 62 74 ff 01 00"}`)).toBe("70 73 62 74 ff 01 00");
+  });
+
   it("drops a 0x prefix before grouped hex magic", () => {
     expect(unwrapPsbtText("0x70 73 62 74 ff 01 00")).toBe("70 73 62 74 ff 01 00");
     expect(unwrapPsbtText("0x70736274ff0100")).toBe("70736274ff0100");

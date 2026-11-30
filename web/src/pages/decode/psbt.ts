@@ -1217,10 +1217,10 @@ function inspectFinalizedInput(
     const ms = parseBareMultisig(ws);
     if (ms !== null) {
       const sigItems = wit.slice(1, -1);
-      if (sigItems.length < ms.m) {
+      if (sigItems.length !== ms.m) {
         return done(
           false,
-          `Final P2WSH ${ms.m}-of-${ms.n} multisig carries fewer than ${ms.m} signatures.`,
+          `Final P2WSH ${ms.m}-of-${ms.n} multisig must carry exactly ${ms.m} signatures.`,
           false,
         );
       }
@@ -1311,10 +1311,10 @@ function inspectFinalizedInput(
       const ms = parseBareMultisig(ws);
       if (ms !== null) {
         const sigItems = wit.slice(1, -1);
-        if (sigItems.length < ms.m) {
+        if (sigItems.length !== ms.m) {
           return done(
             false,
-            `Final P2SH-P2WSH ${ms.m}-of-${ms.n} multisig carries fewer than ${ms.m} signatures.`,
+            `Final P2SH-P2WSH ${ms.m}-of-${ms.n} multisig must carry exactly ${ms.m} signatures.`,
             false,
           );
         }
@@ -1329,10 +1329,10 @@ function inspectFinalizedInput(
     const ms = parseBareMultisig(redeem);
     if (ms !== null) {
       const sigPushes = pushes.slice(1, -1);
-      if (wit.length > 0 || sigPushes.length < ms.m) {
+      if (wit.length > 0 || sigPushes.length !== ms.m) {
         return done(
           false,
-          `Final P2SH ${ms.m}-of-${ms.n} multisig carries fewer than ${ms.m} signatures.`,
+          `Final P2SH ${ms.m}-of-${ms.n} multisig must carry exactly ${ms.m} signatures.`,
           false,
         );
       }
@@ -3251,20 +3251,19 @@ export function analyzePsbt(
     !anyCommitmentError;
   const totalIn = inputsTrustedForFee ? Number(sumInBig) : null;
 
-  let fee: number | null = null;
-  if (totalIn !== null && totalOut !== null) {
-    if (totalIn < totalOut) {
-      outputsExceedInputs = true;
-      warnings.push({
-        severity: "danger",
-        code: "outputs_exceed_inputs",
-        message:
-          "Outputs exceed inputs: this transaction spends more satoshis than its inputs provide.",
-      });
-    } else {
-      fee = totalIn - totalOut;
-    }
+  // Overspending is checked on every amount known, trusted or not: a fee is shown only from trusted
+  // amounts, but any shortfall the PSBT's own amounts show keeps Broadcast off.
+  if (missingUtxoInputs === 0 && psbt.inputs.length > 0 && !totalsInvalid && sumInBig < sumOutBig) {
+    outputsExceedInputs = true;
+    warnings.push({
+      severity: "danger",
+      code: "outputs_exceed_inputs",
+      message:
+        "Outputs exceed inputs: this transaction spends more satoshis than its inputs provide.",
+    });
   }
+  let fee: number | null = null;
+  if (totalIn !== null && totalOut !== null && !outputsExceedInputs) fee = totalIn - totalOut;
 
   const { vsize, estimated: vsizeEstimated } = estimatePsbtVsize(
     psbt,
@@ -3353,7 +3352,11 @@ export function analyzePsbt(
     psbt.finalizedTx !== null
   ) {
     // Every input's final data checks out, but a transaction-level fault keeps it unminable.
-    status = totalsInvalid || outputsExceedInputs ? "invalid_final" : "finalized";
+    // A transaction needs at least one output (consensus, tx_check).
+    status =
+      totalsInvalid || outputsExceedInputs || psbt.outputs.length === 0
+        ? "invalid_final"
+        : "finalized";
   } else if (psbt.inputs.length > 0 && signedInputs === psbt.inputs.length) {
     status = "ready_to_finalize";
   } else if (anySignaturePresent) {

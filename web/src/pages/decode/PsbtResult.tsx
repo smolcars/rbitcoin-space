@@ -21,6 +21,7 @@ import {
 } from "../../lib/network";
 import { checkPrivacy } from "../../lib/privacy";
 import { fromHex } from "../timestamp/hashes";
+import { bringIntoView, cardId, clearFlash, nextFrame, SHOW } from "../tx/flash";
 import { UnsentPrivacy } from "../tx/Privacy";
 import { disassemble, isText, opReturnData, printable } from "../tx/script";
 import {
@@ -165,6 +166,28 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
   // Card pagination so huge PSBTs (thousands of inputs/outputs) stay responsive.
   const [inShown, setInShown] = createSignal(PAGE_SIZE);
   const [outShown, setOutShown] = createSignal(PAGE_SIZE);
+
+  // The privacy check's links to an input or output: show more cards when it is behind "Show
+  // more", then bring it into view (flash.ts), as the transaction page's flow does.
+  const onShow = (e: Event) => {
+    if (!(e instanceof CustomEvent)) return;
+    const detail: unknown = e.detail;
+    if (typeof detail !== "object" || detail === null) return;
+    const { side, index } = detail as { side?: unknown; index?: unknown };
+    if ((side !== "in" && side !== "out") || typeof index !== "number") return;
+    if (!Number.isSafeInteger(index)) return;
+    const shown = side === "in" ? inShown : outShown;
+    if (index >= shown()) (side === "in" ? setInShown : setOutShown)(index + 1);
+    nextFrame(() => {
+      const card = document.getElementById(cardId(side, index));
+      if (card) bringIntoView(card);
+    });
+  };
+  document.addEventListener(SHOW, onShow);
+  onCleanup(() => {
+    document.removeEventListener(SHOW, onShow);
+    clearFlash();
+  });
 
   let lookupAbort: AbortController | undefined;
   let broadcastGen = 0;
@@ -636,7 +659,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                     return null;
                   };
                   return (
-                    <li class="panel psbt-card">
+                    <li class="panel psbt-card" id={cardId("in", inp.index)} tabindex="-1">
                       <div class="psbt-card__top">
                         <span class="psbt-card__idx num">#{inp.index}</span>
                         <span class="psbt-card__kind">{sum()?.scriptLabel ?? "Unknown"}</span>
@@ -937,7 +960,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                       : `${groupDigits(data.length)} bytes`;
                   };
                   return (
-                    <li class="panel psbt-card">
+                    <li class="panel psbt-card" id={cardId("out", out.index)} tabindex="-1">
                       <div class="psbt-card__top">
                         <span class="psbt-card__idx num">#{out.index}</span>
                         <span class="psbt-card__kind">{sum()?.scriptLabel ?? "Unknown"}</span>

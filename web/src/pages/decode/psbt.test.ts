@@ -1622,6 +1622,49 @@ describe("PSBT final data and transaction-level checks", () => {
     expect(badSh.warnings.some((w) => w.message.includes("NULLDUMMY"))).toBe(true);
   });
 
+  it("requires exactly m signatures in a final multisig stack", () => {
+    const ws = cat(new Uint8Array([0x51, 33]), PUBKEY_1, new Uint8Array([0x51, 0xae]));
+    const p2wsh = cat(new Uint8Array([0x00, 0x20]), sha256(ws));
+    const spend = (sigs: Uint8Array[]) =>
+      analyzePsbt(
+        singleInputPsbt([
+          kv(0x01, new Uint8Array(0), witnessUtxo(p2wsh)),
+          kv(0x08, new Uint8Array(0), witnessField([new Uint8Array(0), ...sigs, ws])),
+        ]),
+        "mainnet",
+      ).status;
+    expect(spend([derSig])).toBe("finalized");
+    // CHECKMULTISIG would take the first signature as its dummy, which NULLDUMMY rejects.
+    expect(spend([derSig, derSig])).toBe("invalid_final");
+  });
+
+  it("keeps a finalized spend off Broadcast when outputs exceed inputs or there are none", () => {
+    const ws = cat(new Uint8Array([0x51, 33]), PUBKEY_1, new Uint8Array([0x51, 0xae]));
+    const p2wsh = cat(new Uint8Array([0x00, 0x20]), sha256(ws));
+    const fields = (value: number) => [
+      kv(0x01, new Uint8Array(0), witnessUtxo(p2wsh, value)),
+      kv(0x08, new Uint8Array(0), witnessField([new Uint8Array(0), derSig, ws])),
+    ];
+    // The output pays 90 000 sats.
+    const short = analyzePsbt(singleInputPsbt(fields(80_000)), "mainnet");
+    expect(short.status).toBe("invalid_final");
+    expect(short.fee).toBeNull();
+    expect(short.warnings.some((w) => w.code === "outputs_exceed_inputs")).toBe(true);
+
+    const noOutputs = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), buildLegacyTx(2, [{ txid: PREV_TXID, vout: 0 }], []))],
+          [fields(100_000)],
+          [],
+        ),
+        "hex",
+      ),
+    );
+    expect(noOutputs.finalizedTx).not.toBeNull();
+    expect(analyzePsbt(noOutputs, "mainnet").status).toBe("invalid_final");
+  });
+
   it("checks an empty redeemScript or witnessScript field against the committed hash", () => {
     const p2wsh = cat(new Uint8Array([0x00, 0x20]), new Uint8Array(32).fill(0x44));
     const inputEmpty = analyzePsbt(
@@ -1693,7 +1736,8 @@ describe("PSBT final data and transaction-level checks", () => {
 
   it("extracts a final witness that only a fetched prevout can validate", () => {
     // A 65-byte witness script ending in 0x00 looks like a bad Schnorr signature without context.
-    const ws = cat(new Uint8Array(64).fill(0x51), new Uint8Array([0x00]));
+    // 62 OP_NOPs, then a push of `01 00`: one true item left, as P2WSH requires.
+    const ws = cat(new Uint8Array(62).fill(0x61), new Uint8Array([0x02, 0x01, 0x00]));
     const parsed = singleInputPsbt([kv(0x08, new Uint8Array(0), witnessField([ws]))]);
     expect(parsed.inputs[0]?.finalized).toBe(false);
     expect(parsed.finalizedTx).not.toBeNull();
