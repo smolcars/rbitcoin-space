@@ -388,6 +388,50 @@ describe("computeBump", () => {
       status: "ok",
       mode: "rbf",
     });
+
+    // If the tracker has replaced the v3 child so the old child record is null (missing parent
+    // edge), withhold the quote rather than treating the parent as childless.
+    const staleTruc: Relatives = {
+      chunk: 0,
+      parents: [],
+      children: [],
+      chunks: [{ fee: 3100, vsize: 200, rate: 15.5, txs: [A, B] }],
+      txs: [
+        { txid: A, chunk: 0, fee: 100, vsize: 100, block: 1, parents: [] },
+        { txid: B, chunk: 0, fee: null, vsize: null, block: 1, parents: [] },
+      ],
+    };
+    expect(computeBump(analyzeCluster(staleTruc, A), 20, "cpfp", 100, 3)).toStrictEqual({
+      status: "incomplete",
+      reason: "missing",
+    });
+  });
+
+  it("refuses CPFP when a non-TRUC cluster is already at the 64-tx default limit, while allowing RBF", () => {
+    const ids = Array.from({ length: MAX_DAG_NODES }, (_, i) => i.toString(16).padStart(64, "0"));
+    const selfId = ids[0] ?? A;
+    const full: Relatives = {
+      chunk: 0,
+      parents: [],
+      children: [],
+      chunks: [{ fee: MAX_DAG_NODES * 100, vsize: MAX_DAG_NODES * 100, rate: 1, txs: ids }],
+      txs: ids.map((txid, i) => ({
+        txid,
+        chunk: 0,
+        fee: 100,
+        vsize: 100,
+        block: 2,
+        parents: i === 0 ? [] : [selfId],
+      })),
+    };
+    expect(computeBump(analyzeCluster(full, selfId), 5, "cpfp", 141, 2)).toStrictEqual({
+      status: "unavailable",
+      reason: "cluster_limit",
+    });
+    expect(computeBump(analyzeCluster(full, selfId), 5, "rbf", 141, 2)).toMatchObject({
+      status: "ok",
+      mode: "rbf",
+    });
   });
 
   it("uses high-fee chunk-mates when including self's chunk lowers the CPFP child fee", () => {

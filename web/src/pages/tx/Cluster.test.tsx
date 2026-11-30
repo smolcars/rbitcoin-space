@@ -58,6 +58,11 @@ describe("Cluster panel", () => {
     );
     expect(links).toStrictEqual([`/tx/${A}`, `/tx/${B}`, `/tx/${D}`]);
     expect(host.querySelector(".tx-cluster__node--self")?.textContent).toContain("This tx");
+    // Direct parent spends and plotted chunk fees / inner steps are exposed in text for screen readers.
+    expect(host.querySelector(".tx-cluster__node--self")?.textContent).toContain("spends aaaaaa");
+    expect(text(host.querySelector(".tx-cluster__chunk-list") as Element)).toContain(
+      "2 600 sats (cumulative 2 600 sats at 200 vB); member steps: 100 sats at 100 vB",
+    );
 
     // Feerate diagram renders both chunk segments and the inner CPFP polylines.
     expect(host.querySelectorAll(".tx-cluster__seg")).toHaveLength(2);
@@ -391,6 +396,43 @@ describe("Cluster panel", () => {
     flush();
     expect(text(host.querySelector(".tx-cluster__result") as Element)).toContain(
       "Add a 141 vB child paying",
+    );
+
+    // Editing Custom before the first fees message arrives must keep Custom selected when presets arrive.
+    const ws = FakeSocket.last();
+    ws.hello({ network: "mainnet" });
+    ws.receive({
+      topic: "fees",
+      type: "fees",
+      source: "projected",
+      levels: [
+        { name: "high", blocks: 1, minutes: 10, rate: 5000 },
+        { name: "medium", blocks: 3, minutes: 30, rate: 2500 },
+        { name: "low", blocks: 6, minutes: 60, rate: 1000 },
+        { name: "no_rush", blocks: 144, minutes: 1440, rate: 150 },
+      ],
+    });
+    flush();
+    expect(host.querySelector<HTMLInputElement>("#tx-bump-rate")?.value).toBe("5,5");
+  });
+
+  it("states the version 3 (TRUC) child requirement on a v3 parent CPFP quote", () => {
+    const trucPair: Relatives = {
+      chunk: 0,
+      parents: [],
+      children: [B],
+      chunks: [{ fee: 400, vsize: 200, rate: 2, txs: [A, B] }],
+      txs: [
+        { txid: A, chunk: 0, fee: 100, vsize: 100, block: 1, parents: [] },
+        { txid: B, chunk: 0, fee: 300, vsize: 100, block: 1, parents: [A] },
+      ],
+    };
+    const host = mount(
+      () => <Cluster relatives={trucPair} txid={A} blocks={8} version={3} />,
+      `/tx/${A}`,
+    );
+    expect(text(host.querySelector(".tx-cluster__result") as Element)).toContain(
+      "Add a 141 vB version 3 (TRUC) child paying",
     );
   });
 });

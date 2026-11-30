@@ -85,6 +85,8 @@ const REFUSED_RETRY_MS = 60_000;
 const QUIET_MS = 5000;
 /** How often `/app/tx/:txid/relatives` refreshes while visible, catching new lower-rate children. */
 const RELATIVES_POLL_MS = 15_000;
+/** Deadline for a single `/app/tx/:txid/relatives` fetch so a stalled socket cannot block polling. */
+const RELATIVES_TIMEOUT_MS = 30_000;
 /** Confirmations after which most services treat a payment as final, and a coinbase's maturity. */
 const SETTLED = 6;
 const MATURE = 100;
@@ -456,32 +458,69 @@ function TransactionView(props: { txid: string }) {
     return s.kind === "mempool" && s.position ? `${s.position.effectiveRate}` : false;
   };
   const hasRelatives = createMemo(() => relativesKey() !== false);
-  let lastRelatives: { txid: string; value: Relatives } | undefined;
-  const [relatives, { refetch: refetchRelatives }] = createRequest(
+  // Scope both the published cluster and transient-failure fallback to one continuous period of
+  // mempool eligibility, so confirming and later returning via a reorg never resurrects an old
+  // cluster before a fresh snapshot arrives.
+  const [relativesEpoch, setRelativesEpoch] = createSignal(0);
+  let activeEpoch = 0;
+  let lastRelatives: { txid: string; epoch: number; value: Relatives } | undefined;
+  let relativesInFlight: number | null = null;
+  let relativesReqId = 0;
+  const fallbackRelatives = (id: string, epoch: number) =>
+    lastRelatives?.txid === id && lastRelatives.epoch === epoch ? lastRelatives.value : null;
+  const [relativesRes, { refetch: refetchRelatives }] = createRequest(
     relativesKey,
     async (_key, signal) => {
       const id = props.txid;
+      const epoch = activeEpoch;
+      const reqId = ++relativesReqId;
+      relativesInFlight = reqId;
+      const reqAbort = new AbortController();
+      const onParentAbort = () => reqAbort.abort();
+      if (signal.aborted) reqAbort.abort();
+      else signal.addEventListener("abort", onParentAbort, { once: true });
+      const deadline = setTimeout(() => reqAbort.abort(), RELATIVES_TIMEOUT_MS);
       try {
         const parsed = parseRelatives(
-          await fetchApp<unknown>(network(), `/tx/${id}/relatives`, { signal }),
+          await fetchApp<unknown>(network(), `/tx/${id}/relatives`, { signal: reqAbort.signal }),
         );
-        if (signal.aborted) return lastRelatives?.txid === id ? lastRelatives.value : null;
-        if (parsed) lastRelatives = { txid: id, value: parsed };
-        return parsed ?? null;
+        if (signal.aborted || reqAbort.signal.aborted || epoch !== activeEpoch) {
+          return { epoch, value: fallbackRelatives(id, epoch) };
+        }
+        if (parsed) lastRelatives = { txid: id, epoch, value: parsed };
+        return { epoch, value: parsed ?? null };
       } catch (e) {
-        if (signal.aborted) return lastRelatives?.txid === id ? lastRelatives.value : null;
+        if (signal.aborted || reqAbort.signal.aborted || epoch !== activeEpoch) {
+          return { epoch, value: fallbackRelatives(id, epoch) };
+        }
         if (isNotFound(e)) {
           lastRelatives = undefined;
-          return null;
+          return { epoch, value: null };
         }
-        return lastRelatives?.txid === id ? lastRelatives.value : null;
+        return { epoch, value: fallbackRelatives(id, epoch) };
+      } finally {
+        clearTimeout(deadline);
+        signal.removeEventListener("abort", onParentAbort);
+        if (relativesInFlight === reqId) relativesInFlight = null;
       }
     },
   );
+  const relatives = () => {
+    const r = relativesRes();
+    return r && r.epoch === relativesEpoch() ? r.value : null;
+  };
   createEffect(hasRelatives, (active) => {
-    if (!active) return undefined;
+    if (!active) {
+      activeEpoch++;
+      lastRelatives = undefined;
+      setRelativesEpoch(activeEpoch);
+      return undefined;
+    }
     const tick = () => {
-      if (document.visibilityState === "visible") refetchRelatives();
+      // Coalesce periodic and visibility refreshes while a request is already in flight.
+      if (document.visibilityState === "visible" && relativesInFlight === null) {
+        refetchRelatives();
+      }
     };
     const timer = setInterval(tick, RELATIVES_POLL_MS);
     document.addEventListener("visibilitychange", tick);

@@ -99,6 +99,8 @@ export interface ClusterAnalysis {
   descendants: ReadonlySet<string>;
   totalFee: number;
   totalVsize: number;
+  /** True when any cluster member is missing its tracker record (fee/vsize null or absent). */
+  hasIncompleteMember: boolean;
 }
 
 /** Collects all reachable txids from `start` following `next`, excluding `start` itself. */
@@ -209,6 +211,9 @@ export function analyzeCluster(r: Relatives, selfTxid: string): ClusterAnalysis 
 
   const totalFee = chunks.reduce((sum, c) => sum + c.fee, 0);
   const totalVsize = chunks.reduce((sum, c) => sum + c.vsize, 0);
+  const hasIncompleteMember =
+    nodes.some((n) => n.fee === null || n.vsize === null) ||
+    chunks.some((c) => c.txs.some((id) => !byId.has(id)));
 
   return {
     selfTxid,
@@ -221,6 +226,7 @@ export function analyzeCluster(r: Relatives, selfTxid: string): ClusterAnalysis 
     descendants,
     totalFee,
     totalVsize,
+    hasIncompleteMember,
   };
 }
 
@@ -542,7 +548,7 @@ export type BumpMode = "cpfp" | "rbf";
 export type BumpResult =
   | { status: "invalid" }
   | { status: "incomplete"; reason: "missing" | "delta" }
-  | { status: "unavailable"; reason: "truc_has_parent" | "truc_child_size" }
+  | { status: "unavailable"; reason: "truc_has_parent" | "truc_child_size" | "cluster_limit" }
   | {
       status: "already_met";
       currentRate: number;
@@ -617,6 +623,9 @@ export function computeBump(
   childVsize = 141,
   selfVersion?: number,
 ): BumpResult {
+  if (analysis.hasIncompleteMember) {
+    return { status: "incomplete", reason: "missing" };
+  }
   if (mode === "cpfp" && selfVersion === 3 && analysis.ancestors.size > 0) {
     return { status: "unavailable", reason: "truc_has_parent" };
   }
@@ -654,6 +663,12 @@ export function computeBump(
   };
 
   if (mode === "cpfp") {
+    // TRUC (BIP 431, version 3) allows at most one unconfirmed child: adding a second child
+    // evicts the existing one rather than stacking fees with it (so cluster count does not grow).
+    const trucSiblingEviction = selfVersion === 3 && analysis.descendants.size > 0;
+    if (!trucSiblingEviction && analysis.nodes.length >= MAX_DAG_NODES) {
+      return { status: "unavailable", reason: "cluster_limit" };
+    }
     const ancestorsClosure = (seeds: readonly string[]): Set<string> => {
       const closed = new Set(seeds);
       const stack = [...seeds];
@@ -724,9 +739,6 @@ export function computeBump(
     const selfOnly = evaluateSet([analysis.selfTxid], false);
     if (!selfOnly.ok) return { status: "incomplete", reason: selfOnly.reason };
 
-    // TRUC (BIP 431, version 3) allows at most one unconfirmed child: adding a second child
-    // evicts the existing one rather than stacking fees with it.
-    const trucSiblingEviction = selfVersion === 3 && analysis.descendants.size > 0;
     let best = selfOnly;
     let evictedSiblingFee = 0;
     if (trucSiblingEviction) {

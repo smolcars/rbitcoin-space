@@ -346,8 +346,26 @@ export function Cluster(props: {
           <span class="tx-cluster__node-size">{formatSize(n().vsize ?? 0)}</span>
         </Show>
       </span>
+      <Show when={n().parents.length > 0}>
+        <span class="visually-hidden">
+          {", "}spends {n().parents.map(shortId).join(", ")}
+        </span>
+      </Show>
     </>
   );
+
+  const chunkFiguresText = (idx: number) => {
+    const seg = diagram().segments[idx];
+    if (!seg) return "";
+    const base = `, ${formatSats(seg.fee)} sats (cumulative ${formatSats(seg.y1)} sats at ${formatSize(seg.x1)})`;
+    const step = diagram().inner.find((s) => s.chunk === idx);
+    if (!step || step.points.length <= 2) return base;
+    const innerSteps = step.points
+      .slice(1, -1)
+      .map((p) => `${formatSats(p.y)} sats at ${formatSize(p.x)}`)
+      .join("; ");
+    return `${base}; member steps: ${innerSteps}`;
+  };
 
   return (
     <section class="panel tx-cluster" aria-labelledby="tx-cluster-title">
@@ -731,6 +749,7 @@ export function Cluster(props: {
                         <span class="tx-cluster__chunk-meta num">
                           {plural(chunk().txs.length, "tx")}, {formatSize(chunk().vsize)},{" "}
                           {blockLabel(chunk().block, props.blocks)}
+                          <span class="visually-hidden">{chunkFiguresText(idx)}</span>
                         </span>
                       </li>
                     )}
@@ -809,7 +828,10 @@ export function Cluster(props: {
                     type="text"
                     inputmode="decimal"
                     value={displayedCustomRate()}
-                    onInput={(e) => setCustomRate(e.currentTarget.value)}
+                    onInput={(e) => {
+                      setChosenTarget("custom");
+                      setCustomRate(e.currentTarget.value);
+                    }}
                   />
                   <span class="tx-cluster__unit">sat/vB</span>
                 </span>
@@ -896,19 +918,22 @@ export function Cluster(props: {
             >
               {(res) => (
                 <p class="tx-cluster__detail">
-                  <Show
-                    when={res().reason === "truc_has_parent"}
-                    fallback={
-                      <>
-                        Version 3 (TRUC) child transactions are limited to{" "}
-                        {groupDigits(TRUC_MAX_CHILD_VSIZE)} vB — enter a size of at most{" "}
-                        {groupDigits(TRUC_MAX_CHILD_VSIZE)} vB or switch to RBF.
-                      </>
-                    }
-                  >
-                    Version 3 (TRUC) transactions with an unconfirmed parent cannot have an
-                    unconfirmed child — switch to RBF to replace this transaction instead.
-                  </Show>
+                  <Switch>
+                    <Match when={res().reason === "truc_has_parent"}>
+                      Version 3 (TRUC) transactions with an unconfirmed parent cannot have an
+                      unconfirmed child — switch to RBF to replace this transaction instead.
+                    </Match>
+                    <Match when={res().reason === "cluster_limit"}>
+                      This cluster already holds {plural(analysis().nodes.length, "transaction")},
+                      at rbitcoin’s default cluster limit of {groupDigits(MAX_DAG_NODES)} — switch
+                      to RBF to replace this transaction instead.
+                    </Match>
+                    <Match when={res().reason === "truc_child_size"}>
+                      Version 3 (TRUC) child transactions are limited to{" "}
+                      {groupDigits(TRUC_MAX_CHILD_VSIZE)} vB — enter a size of at most{" "}
+                      {groupDigits(TRUC_MAX_CHILD_VSIZE)} vB or switch to RBF.
+                    </Match>
+                  </Switch>
                 </p>
               )}
             </Match>
@@ -953,7 +978,8 @@ export function Cluster(props: {
               {(res) => (
                 <>
                   <p class="tx-cluster__answer">
-                    Add a <span class="num">{formatSize(res().childVsize)}</span> child paying{" "}
+                    Add a <span class="num">{formatSize(res().childVsize)}</span>
+                    {props.version === 3 ? " version 3 (TRUC)" : ""} child paying{" "}
                     <strong>
                       <Sats sats={res().childFee} />
                     </strong>{" "}
@@ -1072,8 +1098,8 @@ export function Cluster(props: {
             </Match>
           </Switch>
           <p class="tx-cluster__caveat">
-            Estimate from this node’s current cluster and mempool; other miners may hold different
-            transactions.
+            Estimate from this node’s current cluster and base fees (assuming no offsetting
+            per-transaction fee adjustments); other miners may hold different transactions.
           </p>
         </div>
       </div>
