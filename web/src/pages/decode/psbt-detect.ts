@@ -19,18 +19,17 @@ const PSBT_SCHEME_OR_PARAM = /(?:^|[?&\s"'`{(<])psbt\s*[:=]/i;
 const B64_EXTRACT = /cHNidP[89+/\-_][A-Za-z0-9+/\-_=%\s]*/;
 const HEX_EXTRACT = /(?:^|[^0-9a-f])(70736274ff[0-9a-f\s]*)/i;
 
-/** Decodes valid `%XX` escape runs individually so a stray `%` cannot defeat UTF-8 decoding. */
+const UTF8_LENIENT = new TextDecoder("utf-8", { fatal: false });
+
+/** Decodes `%XX` escape runs leniently so stray `%` or invalid UTF-8 bytes never block decoding. */
 function safeDecodePercent(s: string): string {
   if (!s.includes("%")) return s;
   return s.replaceAll(/(?:%[0-9a-f]{2})+/gi, (run) => {
-    try {
-      return decodeURIComponent(run);
-    } catch {
-      return run.replaceAll(/%[0-9a-f]{2}/gi, (m) => {
-        const code = Number.parseInt(m.slice(1), 16);
-        return code >= 0x20 && code <= 0x7e ? String.fromCodePoint(code) : m;
-      });
+    const bytes = new Uint8Array(run.length / 3);
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Number.parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
     }
+    return UTF8_LENIENT.decode(bytes);
   });
 }
 
@@ -110,7 +109,10 @@ export function mentionsPsbt(input: string): boolean {
   const candidates = [norm];
   let cur = norm;
   for (let pass = 0; pass < 2 && cur.includes("%"); pass++) {
-    const decoded = safeDecodePercent(cur).replaceAll(INVISIBLE, "").trim();
+    const decoded = safeDecodePercent(cur)
+      .replaceAll(INVISIBLE, "")
+      .replaceAll("\uFFFD", "")
+      .trim();
     if (decoded === cur) break;
     candidates.push(decoded);
     cur = decoded;

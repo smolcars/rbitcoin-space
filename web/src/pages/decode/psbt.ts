@@ -1170,8 +1170,11 @@ function inspectFinalizedInput(
     ) {
       return done(false, "Final P2TR script-path control block has invalid length.", true);
     }
+    // BIP 341: only leaf version 0xc0 defines BIP 342 Tapscript semantics; future leaf versions
+    // remain uninspected so valid future spends keep transaction extraction.
+    const leafVersion = (control[0] ?? 0) & 0xfe;
     const tapscript = stack.at(-2) ?? new Uint8Array(0);
-    const simple = parseSimpleTapscriptThreshold(tapscript);
+    const simple = leafVersion === 0xc0 ? parseSimpleTapscriptThreshold(tapscript) : null;
     const args = stack.slice(0, -2);
     if (simple !== null) {
       if (args.length !== simple.n) {
@@ -2428,19 +2431,48 @@ export interface PsbtAnalysis {
   esploraTx: Transaction;
 }
 
+const TAPLEAF_TAG_HASH = sha256(new TextEncoder().encode("TapLeaf"));
+
+/** Computes the BIP 341 tagged TapLeaf hash (`SHA256(tag||tag||leaf_ver||compact_size||script)`). */
+function tapLeafHashHex(leafVersion: number, script: Uint8Array): string {
+  const csLen = compactSizeLen(script.length);
+  const pre = new Uint8Array(64 + 1 + csLen + script.length);
+  pre.set(TAPLEAF_TAG_HASH, 0);
+  pre.set(TAPLEAF_TAG_HASH, 32);
+  pre[64] = leafVersion;
+  let off = 65;
+  if (script.length < 0xfd) {
+    pre[off++] = script.length;
+  } else if (script.length <= 0xffff) {
+    pre[off++] = 0xfd;
+    pre[off++] = script.length & 0xff;
+    pre[off++] = (script.length >> 8) & 0xff;
+  } else {
+    pre[off++] = 0xfe;
+    pre[off++] = script.length & 0xff;
+    pre[off++] = (script.length >> 8) & 0xff;
+    pre[off++] = (script.length >> 16) & 0xff;
+    pre[off++] = (script.length >> 24) & 0xff;
+  }
+  pre.set(script, off);
+  return toHex(sha256(pre));
+}
+
 /** Recognizes simple Tapscript single-key or k-of-n OP_CHECKSIG/OP_CHECKSIGADD leaves. */
 function parseSimpleTapscriptThreshold(
   script: Uint8Array,
-): { m: number; n: number; exact: boolean } | null {
+): { m: number; n: number; exact: boolean; pubkeys: string[] } | null {
   // Single key: <32-byte x-only pubkey> OP_CHECKSIG
   if (script.length === 34 && script[0] === 0x20 && script[33] === 0xac) {
-    return { m: 1, n: 1, exact: true };
+    return { m: 1, n: 1, exact: true, pubkeys: [toHex(script.subarray(1, 33))] };
   }
   // k-of-n CHECKSIGADD: <32> OP_CHECKSIG (<32> OP_CHECKSIGADD)* OP_m (OP_NUMEQUAL | OP_GREATERTHANOREQUAL)
   if (script.length < 36 || script[0] !== 0x20 || script[33] !== 0xac) return null;
+  const pubkeys = [toHex(script.subarray(1, 33))];
   let off = 34;
   let n = 1;
   while (off + 34 <= script.length - 2 && script[off] === 0x20 && script[off + 33] === 0xba) {
+    pubkeys.push(toHex(script.subarray(off + 1, off + 33)));
     off += 34;
     n++;
   }
@@ -2449,7 +2481,7 @@ function parseSimpleTapscriptThreshold(
   const opCmp = script[off + 1] ?? 0;
   if (opCmp !== 0x9c && opCmp !== 0xa2) return null; // OP_NUMEQUAL / OP_GREATERTHANOREQUAL
   const m = opM >= 0x51 && opM <= 0x60 ? opM - 0x50 : -1;
-  return m >= 1 && m <= n ? { m, n, exact: opCmp === 0x9c } : null;
+  return m >= 1 && m <= n ? { m, n, exact: opCmp === 0x9c, pubkeys } : null;
 }
 
 interface InputWeightEstimate {
@@ -2499,21 +2531,28 @@ function estimateInputWeight(
     if (inp.tapLeafScripts.length > 0 || inp.tapScriptSigs.length > 0) {
       if (inp.tapLeafScripts.length !== 1) return null;
       const leaf = inp.tapLeafScripts[0];
-      if (!leaf) return null;
+      if (!leaf || leaf.leafVersion !== 0xc0) return null;
       const leafBytes = fromHex(leaf.scriptHex);
       if (!leafBytes) return null;
       const thresh = parseSimpleTapscriptThreshold(leafBytes);
       if (!thresh) return null;
       const cbLen = leaf.controlBlockHex.length / 2;
       const stackItems = thresh.n + 2;
-      // Use actual attached script-path signature lengths (64 or 65 bytes) before falling back to
-      // defaultSigLen for remaining unsigned slots.
-      const attachedLens = inp.tapScriptSigs
-        .filter((s) => {
-          const raw = fromHex(s.sigHex);
-          return raw !== null && parseSchnorrSig(raw).valid;
-        })
-        .map((s) => s.sigHex.length / 2);
+      // Match attached script-path signatures strictly to this leaf's BIP 341 TapLeaf hash and
+      // leaf x-only pubkeys before falling back to defaultSigLen for remaining unsigned slots.
+      const expectedLeafHash = tapLeafHashHex(leaf.leafVersion, leafBytes);
+      const allowedKeys = new Set(thresh.pubkeys);
+      const seenKeys = new Set<string>();
+      const attachedLens: number[] = [];
+      for (const s of inp.tapScriptSigs) {
+        if (s.leafHash !== expectedLeafHash || !allowedKeys.has(s.xonlyPubkey)) continue;
+        if (seenKeys.has(s.xonlyPubkey)) continue;
+        const raw = fromHex(s.sigHex);
+        if (raw !== null && parseSchnorrSig(raw).valid) {
+          seenKeys.add(s.xonlyPubkey);
+          attachedLens.push(raw.length);
+        }
+      }
       const used = Math.min(thresh.m, attachedLens.length);
       let sigWitnessBytes = 0;
       for (let i = 0; i < used; i++) {

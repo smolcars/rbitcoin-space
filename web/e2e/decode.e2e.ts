@@ -392,6 +392,7 @@ test.describe("PSBT decoding", () => {
       `{"result": "${psbtWithUtxo.toString("base64")}", "error": null, "id": 1}`,
       `cHN\u200BidP8BAAoCAAAAAAAAAAAAAA==`,
       `cHN%E2%80%8BidP8BAAoCAAAAAAAAAAAAAA==%`,
+      `cHN%FF%E2%80%8BidP8BAAoCAAAAAAAAAAAAAA==`,
       encodeURIComponent(`{"psbt":"${psbtWithUtxo.toString("base64")}"}`),
       "70736274ff0",
       "cHNidP8%2BAAA=",

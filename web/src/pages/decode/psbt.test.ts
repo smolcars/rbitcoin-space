@@ -1204,9 +1204,10 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
     );
     const sampleB64 = toBase64(sampleBytes);
 
-    // S-2 / F-15 + Fable P3 #1 & #2: percent-encoded ZWSP + stray `%`, extra Cf chars, colon hex,
-    // and clean decoding of percent-encoded wrapped PSBTs.
+    // S-2 / F-15 + Fable P3 #1 & #2: percent-encoded ZWSP + stray `%` or adjacent invalid UTF-8
+    // escape (`%FF%E2%80%8B`), extra Cf chars, colon hex, and clean decoding of percent-encoded PSBTs.
     expect(mentionsPsbt(`cHN%E2%80%8BidP8${sampleB64.slice(7)}%`)).toBe(true);
+    expect(mentionsPsbt(`cHN%FF%E2%80%8BidP8${sampleB64.slice(7)}`)).toBe(true);
     expect(mentionsPsbt(`cHN%25E2%2580%258BidP8${sampleB64.slice(7)}%`)).toBe(true);
     expect(mentionsPsbt(`cHN\u00ADidP8${sampleB64.slice(7)}`)).toBe(true);
     expect(mentionsPsbt(`cHN\u034FidP8${sampleB64.slice(7)}`)).toBe(true);
@@ -1308,6 +1309,42 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
       "invalid_final",
     );
 
+    // Future Taproot leaf version 0xc2 with an extra stack item stays finalized + uninspected (BIP 341).
+    const futureCb = cat(new Uint8Array([0xc2]), XONLY_1);
+    const futureLeaf = cat(new Uint8Array([0x20]), XONLY_1, new Uint8Array([0xac]));
+    const futureWit = cat(
+      cs(4),
+      cs(validSchnorr64.length),
+      validSchnorr64,
+      cs(2),
+      hex("abcd"),
+      cs(futureLeaf.length),
+      futureLeaf,
+      cs(futureCb.length),
+      futureCb,
+    );
+    const futureLeafPsbt = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), baseUnsigned)],
+          [
+            [
+              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
+              kv(0x08, new Uint8Array(0), futureWit),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const futureLeafAnalysis = analyzePsbt(futureLeafPsbt, "mainnet");
+    expect(futureLeafAnalysis.status).toBe("finalized");
+    expect(futureLeafPsbt.finalizedTx).not.toBeNull();
+    expect(futureLeafAnalysis.warnings.some((w) => w.code === "uninspected_final_sighash")).toBe(
+      true,
+    );
+
     // S-1: Top-level P2PK and bare multisig outputs check BIP32 derivation pubkeys.
     const p2pkScript = cat(new Uint8Array([33]), PUBKEY_1, new Uint8Array([0xac]));
     const bareMsScript = cat(
@@ -1360,43 +1397,22 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
       analyzePsbt(goodDerivPsbt, "mainnet").warnings.some((w) => w.code === "derivation_mismatch"),
     ).toBe(false);
 
-    // S-9: Taproot script-path vsize sizing reflects attached 65-byte explicit-sighash sigs even
-    // when PSBT_IN_SIGHASH_TYPE is absent.
+    // S-9: Taproot script-path vsize sizing reflects matching attached 65-byte explicit-sighash
+    // sigs (matching BIP 341 TapLeaf hash and leaf key) while ignoring unrelated leaves/keys.
     const singleKeyLeaf = cat(new Uint8Array([0x20]), XONLY_1, new Uint8Array([0xac]));
-    const leafHash = sha256(singleKeyLeaf);
+    const tapLeafTag = sha256(new TextEncoder().encode("TapLeaf"));
+    const leafHash = sha256(
+      cat(tapLeafTag, tapLeafTag, new Uint8Array([0xc0]), cs(singleKeyLeaf.length), singleKeyLeaf),
+    );
+    const otherLeafHash = sha256(new Uint8Array([0x99]));
     const sig64 = new Uint8Array(64).fill(0x33);
     const sig65 = cat(sig64, new Uint8Array([0x01]));
-    const makeSizedTapscriptPsbt = (sig: Uint8Array) =>
-      expectOk(
-        parsePsbtBytes(
-          buildPsbt(
-            [kv(0x00, new Uint8Array(0), baseUnsigned)],
-            [
-              [
-                kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
-                kv(0x15, controlBlock, cat(singleKeyLeaf, new Uint8Array([0xc0]))),
-                kv(0x14, cat(XONLY_1, leafHash), sig),
-              ],
-            ],
-            [[]],
-          ),
-          "hex",
-        ),
-      );
-    // Construct a leaf + control block size that lands right on a 4-WU boundary so +1 witness byte
-    // advances Math.ceil(weight / 4) by +1 vB.
-    const v64 = analyzePsbt(makeSizedTapscriptPsbt(sig64), "mainnet").vsize;
-    const v65 = analyzePsbt(makeSizedTapscriptPsbt(sig65), "mainnet").vsize;
-    expect(v64).not.toBeNull();
-    expect(v65).not.toBeNull();
-    expect(v65 ?? 0).toBeGreaterThanOrEqual(v64 ?? 0);
-    // Verify with 4 inputs so +4 witness bytes always guarantees +1 vB regardless of alignment:
     const fourInTx = buildLegacyTx(
       2,
       [0, 1, 2, 3].map((vout) => ({ txid: PREV_TXID, vout })),
       [{ value: 390_000, script: P2WPKH_SCRIPT }],
     );
-    const make4In = (sig: Uint8Array) =>
+    const make4In = (sig: Uint8Array, key: Uint8Array, lh: Uint8Array) =>
       expectOk(
         parsePsbtBytes(
           buildPsbt(
@@ -1404,15 +1420,19 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
             [0, 1, 2, 3].map(() => [
               kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
               kv(0x15, controlBlock, cat(singleKeyLeaf, new Uint8Array([0xc0]))),
-              kv(0x14, cat(XONLY_1, leafHash), sig),
+              kv(0x14, cat(key, lh), sig),
             ]),
             [[]],
           ),
           "hex",
         ),
       );
-    const v4_64 = analyzePsbt(make4In(sig64), "mainnet").vsize;
-    const v4_65 = analyzePsbt(make4In(sig65), "mainnet").vsize;
+    const v4_64 = analyzePsbt(make4In(sig64, XONLY_1, leafHash), "mainnet").vsize;
+    const v4_65 = analyzePsbt(make4In(sig65, XONLY_1, leafHash), "mainnet").vsize;
+    const v4_wrongLeaf = analyzePsbt(make4In(sig65, XONLY_1, otherLeafHash), "mainnet").vsize;
+    const v4_wrongKey = analyzePsbt(make4In(sig65, xonly2, leafHash), "mainnet").vsize;
     expect((v4_65 ?? 0) - (v4_64 ?? 0)).toBe(1);
+    expect(v4_wrongLeaf).toBe(v4_64);
+    expect(v4_wrongKey).toBe(v4_64);
   });
 });

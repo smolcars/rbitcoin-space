@@ -63,6 +63,9 @@ interface LoadedPsbt {
   View?: typeof PsbtResultComponent;
 }
 
+/** Module-level counter so opaque file-upload history tokens never collide across remounts. */
+let nextFileToken = 0;
+
 export default function DecodePage() {
   usePageTitle(() => "Decode");
   const location = useLocation<{ psbt?: unknown; psbtFile?: unknown }>();
@@ -72,14 +75,13 @@ export default function DecodePage() {
     typeof location.state?.psbt === "string" ? location.state.psbt.trim() : "";
   const stateFile = () =>
     typeof location.state?.psbtFile === "number" ? location.state.psbtFile : 0;
-  const [text, setText] = createSignal(statePsbt() || pasted());
+  const [text, setText] = createSignal("");
   const [localPsbt, setLocalPsbt] = createSignal<LoadedPsbt | null>(null);
   const [psbtLoading, setPsbtLoading] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   let formEl: HTMLFormElement | undefined;
   let psbtReqGen = 0;
   let activeFileToken = 0;
-  let nextFileToken = 0;
 
   onCleanup(() => {
     psbtReqGen++;
