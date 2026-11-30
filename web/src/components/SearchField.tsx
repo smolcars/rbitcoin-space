@@ -205,7 +205,10 @@ export function SearchField(props: SearchFieldProps) {
       // The field, or its scan button after a scan: the search lets go of focus for the new page.
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && root?.contains(focused)) focused.blur();
-      navigate(onNetwork(net, outcome.path));
+      navigate(
+        onNetwork(net, outcome.path),
+        outcome.state === undefined ? undefined : { state: outcome.state },
+      );
     } else {
       setMiss({ query, miss: outcome, scanned });
       if (outcome.kind === "missing" && outcome.query?.kind === "hash") setNothingFor(query);

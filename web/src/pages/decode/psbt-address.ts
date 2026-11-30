@@ -2,6 +2,7 @@
 // Pure TypeScript, zero dependencies, never sends data over the network.
 import type { ScriptType } from "../../lib/esplora";
 import { hash } from "../timestamp/hashes";
+import { parseBareMultisig } from "../tx/script";
 
 /** Address encoding family: signet, testnet4, and testnet5 all share testnet's address prefixes. */
 export type AddressNetwork = "mainnet" | "testnet" | "regtest";
@@ -11,6 +12,16 @@ const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const BECH32_CONST = 1;
 const BECH32M_CONST = 0x2bc830a3;
 const BECH32_GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3] as const;
+
+/** Single SHA-256 (`SHA256(data)`). */
+export function sha256(data: Uint8Array): Uint8Array {
+  return hash("sha256", data);
+}
+
+/** Bitcoin HASH160 (`RIPEMD160(SHA256(data))`). */
+export function hash160(data: Uint8Array): Uint8Array {
+  return hash("ripemd160", hash("sha256", data));
+}
 
 /** Double SHA-256 (`SHA256(SHA256(data))`). */
 export function doubleSha256(data: Uint8Array): Uint8Array {
@@ -138,20 +149,6 @@ export function scriptToAddress(script: Uint8Array, net: AddressNetwork): string
 const isPubkeyPush = (b: Uint8Array, i: number) =>
   (b[i] === 33 && (b[i + 1] === 2 || b[i + 1] === 3)) || (b[i] === 65 && b[i + 1] === 4);
 
-/** Checks whether `b` is a bare `OP_m <pk1>...<pkn> OP_n OP_CHECKMULTISIG` script; returns `[m, n]`. */
-export function parseMultisig(b: Uint8Array): [number, number] | null {
-  const m = (b[0] ?? 0) - 0x50;
-  if (m < 1 || m > 16 || b.at(-1) !== 0xae) return null;
-  let i = 1;
-  let keys = 0;
-  while (i < b.length - 2 && isPubkeyPush(b, i)) {
-    i += (b[i] ?? 0) + 1;
-    keys++;
-  }
-  const n = (b[i] ?? 0) - 0x50;
-  return i === b.length - 2 && n === keys && m <= n ? [m, n] : null;
-}
-
 /** Maps a scriptPubKey to Esplora's `scriptpubkey_type` names so `checkPrivacy` reads it cleanly. */
 export function esploraScriptType(b: Uint8Array): ScriptType {
   const n = b.length;
@@ -163,7 +160,7 @@ export function esploraScriptType(b: Uint8Array): ScriptType {
   if (n === 34 && b[0] === 0x51 && b[1] === 32) return "v1_p2tr";
   if (n > 0 && b[0] === 0x6a) return "op_return";
   if ((n === 35 || n === 67) && isPubkeyPush(b, 0) && b[n - 1] === 0xac) return "p2pk";
-  if (parseMultisig(b) !== null) return "multisig";
+  if (parseBareMultisig(b) !== null) return "multisig";
   return "unknown";
 }
 

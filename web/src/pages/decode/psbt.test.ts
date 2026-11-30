@@ -4,8 +4,11 @@ import {
   analyzePsbt,
   looksLikePsbt,
   MAX_PSBT_BYTES,
+  mentionsPsbt,
+  type ParsedPsbt,
   parsePsbtBytes,
   parsePsbtText,
+  type PsbtParseResult,
   sighashName,
 } from "./psbt";
 import {
@@ -13,7 +16,9 @@ import {
   doubleSha256,
   encodeBase58Check,
   encodeSegwitAddress,
+  hash160,
   scriptToAddress,
+  sha256,
 } from "./psbt-address";
 
 // ---- Minimal binary builder for deterministic PSBT v0 / v2 test fixtures ------------------------
@@ -239,9 +244,8 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
     expect(analysis.fee).toBe(500);
     expect(analysis.totalIn).toBe(100_000);
     expect(analysis.totalOut).toBe(99_500);
-    expect(analysis.hasWalletChangeInfo).toBe(true);
-    expect(analysis.externalOut).toBe(80_000);
-    expect(analysis.walletChangeOut).toBe(19_500);
+    expect(analysis.outputs[0]?.hasDerivationMetadata).toBe(false);
+    expect(analysis.outputs[1]?.hasDerivationMetadata).toBe(true);
     expect(analysis.rbfSignaled).toBe(true);
     expect(analysis.vsizeEstimated).toBe(true);
     // 1 P2WPKH input + 2 P2WPKH outputs is ~141 vB
@@ -291,7 +295,7 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
       PUBKEY_2,
       new Uint8Array([0x52, 0xae]),
     );
-    const p2wsh = cat(hex("0020"), new Uint8Array(32).fill(0x22));
+    const p2wsh = cat(hex("0020"), sha256(ws));
     const unsigned = buildLegacyTx(
       2,
       [{ txid: PREV_TXID, vout: 0 }],
@@ -321,7 +325,7 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
     expect(parsed.inputs[0]?.partialSigs[0]?.sighashName).toBe("SINGLE | ANYONECANPAY");
 
     const analysis = analyzePsbt(parsed, "mainnet");
-    expect(analysis.status).toBe("unsigned");
+    expect(analysis.status).toBe("partially_signed");
     expect(analysis.inputs[0]?.sigCount).toBe(1);
     expect(analysis.inputs[0]?.sigTarget).toBe(2);
     expect(analysis.warnings.some((w) => w.code === "dangerous_sighash")).toBe(true);
@@ -386,7 +390,8 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
     const analysis = analyzePsbt(parsed, "testnet");
     expect(analysis.status).toBe("ready_to_finalize");
     expect(analysis.fee).toBe(1000);
-    expect(analysis.outputs[0]?.isOwnWallet).toBe(true);
+    expect(analysis.outputs[0]?.hasDerivationMetadata).toBe(true);
+    expect(analysis.outputs[0]?.derivationMismatch).toBe(false);
   });
 
   it("flags NON_WITNESS_UTXO txid mismatch, WITNESS_UTXO disagreement, locktime conflicts, and OP_RETURN burns", () => {
@@ -479,12 +484,457 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
     expect(
       parsePsbtBytes(buildPsbt([kv(0x00, new Uint8Array(0), badUnsigned)], [[]], [[]]), "hex"),
     ).toMatchObject({ ok: false, code: "malformed" });
-    // Sighash helper edge cases
+    // Sighash helper edge cases (F-12)
     expect(sighashName(0x00, true)).toStrictEqual({ name: "DEFAULT (ALL)", nonStandard: false });
-    expect(sighashName(0x00, false)).toStrictEqual({ name: "0x00", nonStandard: true });
+    expect(sighashName(0x00, false)).toStrictEqual({ name: "Invalid (0x00)", nonStandard: true });
+    expect(sighashName(0x101, false)).toStrictEqual({
+      name: "Unknown (0x101)",
+      nonStandard: true,
+    });
     expect(sighashName(0x82, false)).toStrictEqual({
       name: "NONE | ANYONECANPAY",
       nonStandard: false,
     });
+  });
+
+  function expectOk(res: PsbtParseResult): ParsedPsbt {
+    if (!res.ok) throw new Error(`expected valid PSBT, got ${res.code}: ${res.message}`);
+    return res;
+  }
+
+  it("handles official BIP 174 zero-input vector, BIP 370 non-modifiable v1, and BIP 373 MuSig2 strict validation (S-8, F-9, F-10)", () => {
+    // Official BIP 174 zero-input v0 PSBT (`createpsbt [] []`)
+    const zeroIn = expectOk(parsePsbtText("cHNidP8BAAoCAAAAAAAAAAAAAA=="));
+    expect(zeroIn.psbtVersion).toBe(0);
+    expect(zeroIn.txVersion).toBe(2);
+    expect(zeroIn.inputs).toHaveLength(0);
+    expect(zeroIn.outputs).toHaveLength(0);
+    const zeroAnalysis = analyzePsbt(zeroIn, "mainnet");
+    expect(zeroAnalysis.fee).toBeNull();
+    expect(zeroAnalysis.canRunPrivacy).toBe(false);
+
+    // Zero-input v0 PSBT with 1 output (byte[5] === 0x01 must NOT be misread as SegWit flag!)
+    const zeroInOneOutTx = buildLegacyTx(2, [], [{ value: 1000, script: P2WPKH_SCRIPT }]);
+    const zeroInOneOut = parsePsbtBytes(
+      buildPsbt([kv(0x00, new Uint8Array(0), zeroInOneOutTx)], [], [[]]),
+      "base64",
+    );
+    expect(zeroInOneOut.ok).toBe(true);
+
+    // BIP 174 invalid: unsigned tx carrying SegWit witness bytes MUST be rejected
+    const segwitUnsigned = cat(
+      u32(2),
+      new Uint8Array([0x00, 0x01, 0x01]),
+      reversed(hex(PREV_TXID)),
+      u32(0),
+      cs(0),
+      u32(0xffff_ffff),
+      cs(1),
+      u64(1000),
+      cs(P2WPKH_SCRIPT.length),
+      P2WPKH_SCRIPT,
+      cs(1),
+      cs(1),
+      new Uint8Array([0x01]),
+      u32(0),
+    );
+    expect(
+      parsePsbtBytes(buildPsbt([kv(0x00, new Uint8Array(0), segwitUnsigned)], [[]], [[]]), "hex"),
+    ).toMatchObject({ ok: false, code: "malformed" });
+
+    // BIP 370: non-modifiable PSBT v2 allows txVersion = 1, while modifiable v2 rejects txVersion = 1
+    const v2NonModV1 = buildPsbt(
+      [
+        kv(0x02, new Uint8Array(0), u32(1)),
+        kv(0x04, new Uint8Array(0), cs(0)),
+        kv(0x05, new Uint8Array(0), cs(0)),
+        kv(0xfb, new Uint8Array(0), u32(2)),
+      ],
+      [],
+      [],
+    );
+    expect(parsePsbtBytes(v2NonModV1, "hex").ok).toBe(true);
+
+    const v2ModV1 = buildPsbt(
+      [
+        kv(0x02, new Uint8Array(0), u32(1)),
+        kv(0x04, new Uint8Array(0), cs(0)),
+        kv(0x05, new Uint8Array(0), cs(0)),
+        kv(0x06, new Uint8Array(0), new Uint8Array([0x01])), // inputs modifiable
+        kv(0xfb, new Uint8Array(0), u32(2)),
+      ],
+      [],
+      [],
+    );
+    expect(parsePsbtBytes(v2ModV1, "hex")).toMatchObject({ ok: false, code: "malformed" });
+
+    // BIP 373 MuSig2 strict validation: valid nonce & partial sig + invalid lengths / non-compressed keys
+    const baseUnsigned = buildLegacyTx(
+      2,
+      [{ txid: PREV_TXID, vout: 0 }],
+      [{ value: 1000, script: P2TR_SCRIPT }],
+    );
+    const goodNonce = cat(PUBKEY_1, PUBKEY_2);
+    const badPrefixKey = cat(new Uint8Array([0x04]), new Uint8Array(32).fill(0x11));
+    const validMusig = buildPsbt(
+      [kv(0x00, new Uint8Array(0), baseUnsigned)],
+      [
+        [
+          kv(0x1a, PUBKEY_1, cat(PUBKEY_1, PUBKEY_2)),
+          kv(0x1b, cat(PUBKEY_1, PUBKEY_2), goodNonce),
+          kv(
+            0x1c,
+            cat(PUBKEY_1, PUBKEY_2, new Uint8Array(32).fill(0xaa)),
+            new Uint8Array(32).fill(0x55),
+          ),
+        ],
+      ],
+      [[]],
+    );
+    expect(parsePsbtBytes(validMusig, "hex").ok).toBe(true);
+
+    const invalidMusigCases = [
+      // Wrong nonce value length (65 instead of 66)
+      kv(0x1b, cat(PUBKEY_1, PUBKEY_2), new Uint8Array(65).fill(0x02)),
+      // Non-compressed point inside 66-byte nonce value
+      kv(0x1b, cat(PUBKEY_1, PUBKEY_2), cat(badPrefixKey, PUBKEY_2)),
+      // Wrong nonce key length (65 instead of 66 or 98)
+      kv(0x1b, new Uint8Array(65).fill(0x02), goodNonce),
+      // Non-compressed participant pubkey in nonce key
+      kv(0x1b, cat(badPrefixKey, PUBKEY_2), goodNonce),
+      // Wrong partial sig value length (31 instead of 32)
+      kv(0x1c, cat(PUBKEY_1, PUBKEY_2), new Uint8Array(31).fill(0x55)),
+      // Wrong partial sig key length (97 instead of 66 or 98)
+      kv(0x1c, new Uint8Array(97).fill(0x02), new Uint8Array(32).fill(0x55)),
+    ];
+    for (const badEntry of invalidMusigCases) {
+      const badPsbt = buildPsbt([kv(0x00, new Uint8Array(0), baseUnsigned)], [[badEntry]], [[]]);
+      expect(parsePsbtBytes(badPsbt, "hex")).toMatchObject({ ok: false, code: "malformed" });
+    }
+  });
+
+  it("enforces UTXO precedence, script commitments, legacy witness-only rejection, and output derivation binding (S-1, S-3, F-2, F-3)", () => {
+    const prevTx = buildLegacyTx(
+      2,
+      [{ txid: "44".repeat(32), vout: 0 }],
+      [{ value: 100_000, script: P2WPKH_SCRIPT }],
+    );
+    const prevTxid = toHex(reversed(doubleSha256(prevTx)));
+    const unsigned = buildLegacyTx(
+      2,
+      [{ txid: prevTxid, vout: 0 }],
+      [{ value: 90_000, script: P2WPKH_SCRIPT }],
+    );
+
+    // S-3 / F-3: NON_WITNESS_UTXO (100k) disagrees with WITNESS_UTXO (5M) -> prefers 100k AND suppresses fee/privacy
+    const conflicting = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), unsigned)],
+          [
+            [
+              kv(0x00, new Uint8Array(0), prevTx),
+              kv(
+                0x01,
+                new Uint8Array(0),
+                cat(u64(5_000_000), cs(P2WPKH_SCRIPT.length), P2WPKH_SCRIPT),
+              ),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    expect(conflicting.inputs[0]?.utxo?.value).toBe(100_000);
+    expect(conflicting.inputs[0]?.embeddedUtxoKind).toBe("non_witness_utxo");
+    const conflictAnalysis = analyzePsbt(conflicting, "mainnet");
+    expect(
+      conflictAnalysis.warnings.some((w) => w.code === "utxo_mismatch" && w.severity === "danger"),
+    ).toBe(true);
+    expect(conflictAnalysis.fee).toBeNull();
+    expect(conflictAnalysis.canRunPrivacy).toBe(false);
+
+    // S-3 / F-3: Legacy P2PKH with ONLY WITNESS_UTXO -> danger warning & fee/privacy suppressed
+    const legacyWitOnly = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), unsigned)],
+          [[kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2PKH_SCRIPT.length), P2PKH_SCRIPT))]],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const legacyAnalysis = analyzePsbt(legacyWitOnly, "mainnet");
+    expect(
+      legacyAnalysis.warnings.some(
+        (w) => w.code === "legacy_witness_utxo_only" && w.severity === "danger",
+      ),
+    ).toBe(true);
+    expect(legacyAnalysis.fee).toBeNull();
+    expect(legacyAnalysis.canRunPrivacy).toBe(false);
+
+    // S-3 / F-3: Nested P2SH-P2WPKH with verified redeemScript and only WITNESS_UTXO -> segwit_missing_non_witness_utxo caution
+    const p2shNested = cat(hex("a914"), hash160(P2WPKH_SCRIPT), hex("87"));
+    const nested = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), unsigned)],
+          [
+            [
+              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(p2shNested.length), p2shNested)),
+              kv(0x04, new Uint8Array(0), P2WPKH_SCRIPT),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const nestedAnalysis = analyzePsbt(nested, "mainnet");
+    expect(nestedAnalysis.warnings.some((w) => w.code === "segwit_missing_non_witness_utxo")).toBe(
+      true,
+    );
+    expect(nestedAnalysis.fee).toBe(10_000);
+
+    // S-3: Bogus redeemScript whose HASH160 does not match P2SH -> script_commitment_mismatch danger
+    const bogusRedeem = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), unsigned)],
+          [
+            [
+              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(p2shNested.length), p2shNested)),
+              kv(0x04, new Uint8Array(0), hex("51")),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const bogusAnalysis = analyzePsbt(bogusRedeem, "mainnet");
+    expect(
+      bogusAnalysis.warnings.some(
+        (w) => w.code === "script_commitment_mismatch" && w.severity === "danger",
+      ),
+    ).toBe(true);
+    expect(bogusAnalysis.canRunPrivacy).toBe(false);
+
+    // S-1 / F-2: Attacker attaches bogus BIP32_DERIVATION for an unrelated pubkey to a P2WPKH output
+    const fakeDeriv = cat(
+      hex("deadbeef"),
+      u32(0x8000_0054),
+      u32(0x8000_0000),
+      u32(0x8000_0000),
+      u32(1),
+      u32(0),
+    );
+    const fakeChange = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), unsigned)],
+          [[kv(0x00, new Uint8Array(0), prevTx)]],
+          [[kv(0x02, PUBKEY_2, fakeDeriv)]], // PUBKEY_2 does NOT hash160 to P2WPKH_SCRIPT
+        ),
+        "hex",
+      ),
+    );
+    const fakeAnalysis = analyzePsbt(fakeChange, "mainnet");
+    expect(fakeAnalysis.outputs[0]?.derivationMismatch).toBe(true);
+    expect(fakeAnalysis.warnings.some((w) => w.code === "derivation_mismatch")).toBe(true);
+  });
+
+  it("inspects finalized sighashes, rejects empty final fields, flags 65-byte 0x00 Schnorr, and guards sums/duplicates/mixed vsize (S-5, S-6, S-7, S-9, F-4, F-5, F-11)", () => {
+    const unsigned = buildLegacyTx(
+      2,
+      [{ txid: PREV_TXID, vout: 0 }],
+      [{ value: 90_000, script: P2WPKH_SCRIPT }],
+    );
+
+    // S-5: Empty finalScriptWitness (`0x00`) must NOT mark input finalized or trigger extraction
+    const emptyFinal = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), unsigned)],
+          [
+            [
+              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
+              kv(0x08, new Uint8Array(0), new Uint8Array([0x00])),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    expect(emptyFinal.finalizedTx).toBeNull();
+    const emptyAnalysis = analyzePsbt(emptyFinal, "mainnet");
+    expect(emptyAnalysis.status).not.toBe("finalized");
+    expect(emptyAnalysis.warnings.some((w) => w.code === "incomplete_final_input")).toBe(true);
+
+    // S-6 / F-5: Finalized P2WPKH witness signed with NONE|ANYONECANPAY (0x82) MUST trigger dangerous_sighash
+    const derNoneAcp = cat(
+      hex(`30440220${"11".repeat(32)}0220${"22".repeat(32)}`),
+      new Uint8Array([0x82]),
+    );
+    const finWit = cat(cs(2), cs(derNoneAcp.length), derNoneAcp, cs(PUBKEY_1.length), PUBKEY_1);
+    const prevP2wpkh = buildLegacyTx(
+      2,
+      [{ txid: "55".repeat(32), vout: 0 }],
+      [{ value: 100_000, script: P2WPKH_SCRIPT }],
+    );
+    const prevP2wpkhId = toHex(reversed(doubleSha256(prevP2wpkh)));
+    const finUnsigned = buildLegacyTx(
+      2,
+      [{ txid: prevP2wpkhId, vout: 0 }],
+      [{ value: 90_000, script: P2WPKH_SCRIPT }],
+    );
+    const finDangerous = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), finUnsigned)],
+          [[kv(0x00, new Uint8Array(0), prevP2wpkh), kv(0x08, new Uint8Array(0), finWit)]],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const finAnalysis = analyzePsbt(finDangerous, "mainnet");
+    expect(finAnalysis.status).toBe("finalized");
+    expect(finAnalysis.warnings.some((w) => w.code === "dangerous_sighash")).toBe(true);
+    expect(finAnalysis.inputs[0]?.dangerousSighashes).toContain("NONE | ANYONECANPAY");
+
+    // S-6 / F-12: 65-byte Taproot Schnorr signature ending in 0x00 is INVALID per BIP 341
+    const badSchnorr = cat(new Uint8Array(64).fill(0xaa), new Uint8Array([0x00]));
+    const tapBad = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), unsigned)],
+          [
+            [
+              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
+              kv(0x13, new Uint8Array(0), badSchnorr),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const tapBadAnalysis = analyzePsbt(tapBad, "mainnet");
+    expect(tapBadAnalysis.warnings.some((w) => w.code === "invalid_signature_encoding")).toBe(true);
+    expect(tapBadAnalysis.inputs[0]?.signed).toBe(false);
+
+    // S-5 / F-4: Single Tapscript signature on a 2-key Tapscript leaf MUST NOT reach ready_to_finalize
+    const tapLeaf2Key = cat(
+      new Uint8Array([0x20]),
+      XONLY_1,
+      new Uint8Array([0xac, 0x20]),
+      XONLY_1,
+      new Uint8Array([0xba, 0x52, 0x9c]),
+    );
+    const tapScriptSigned = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), unsigned)],
+          [
+            [
+              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
+              kv(
+                0x15,
+                cat(new Uint8Array([0xc0]), XONLY_1),
+                cat(tapLeaf2Key, new Uint8Array([0xc0])),
+              ),
+              kv(0x14, cat(XONLY_1, new Uint8Array(32).fill(0x77)), new Uint8Array(64).fill(0xab)),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const tapScriptAnalysis = analyzePsbt(tapScriptSigned, "mainnet");
+    expect(tapScriptAnalysis.status).toBe("partially_signed");
+    expect(tapScriptAnalysis.inputs[0]?.sigTarget).toBeNull();
+    expect(tapScriptAnalysis.inputs[0]?.signed).toBe(false);
+
+    // S-7 / F-11: Duplicate outpoints and sums > 21M BTC suppress fee and flag danger
+    const dupOutpointTx = buildLegacyTx(
+      2,
+      [
+        { txid: PREV_TXID, vout: 0 },
+        { txid: PREV_TXID, vout: 0 },
+      ],
+      [{ value: 50_000, script: P2TR_SCRIPT }],
+    );
+    const dupOutPsbt = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), dupOutpointTx)],
+          [
+            [kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT))],
+            [kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT))],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const dupAnalysis = analyzePsbt(dupOutPsbt, "mainnet");
+    expect(dupAnalysis.warnings.some((w) => w.code === "duplicate_outpoint")).toBe(true);
+    expect(dupAnalysis.fee).toBeNull();
+
+    const overflowTx = buildLegacyTx(
+      2,
+      [
+        { txid: "61".repeat(32), vout: 0 },
+        { txid: "62".repeat(32), vout: 0 },
+      ],
+      [{ value: 1000, script: P2TR_SCRIPT }],
+    );
+    const overflowPsbt = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), overflowTx)],
+          [
+            [
+              kv(
+                0x01,
+                new Uint8Array(0),
+                cat(u64(2_000_000_000_000_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT),
+              ),
+            ],
+            [
+              kv(
+                0x01,
+                new Uint8Array(0),
+                cat(u64(2_000_000_000_000_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT),
+              ),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const overflowAnalysis = analyzePsbt(overflowPsbt, "mainnet");
+    expect(overflowAnalysis.warnings.some((w) => w.code === "value_overflow")).toBe(true);
+    expect(overflowAnalysis.fee).toBeNull();
+
+    // S-2 / F-1: mentionsPsbt catches damaged/wrapped PSBT shapes & unwraps JSON/quotes/psbt:
+    const validB64 = "cHNidP8BAAoCAAAAAAAAAAAAAA==";
+    expect(mentionsPsbt(`"${validB64}"`)).toBe(true);
+    expect(mentionsPsbt(`${validB64},`)).toBe(true);
+    expect(mentionsPsbt(`{"psbt": "${validB64}"}`)).toBe(true);
+    expect(mentionsPsbt(`psbt:${validB64}`)).toBe(true);
+    expect(mentionsPsbt("70736274ff0")).toBe(true);
+    expect(mentionsPsbt("70736274ffZZ")).toBe(true);
+    expect(mentionsPsbt("cHNidP8%2BAAA=")).toBe(true);
+    expect(mentionsPsbt("cHNidP8=foo")).toBe(true);
+    expect(parsePsbtText(`{"psbt": "${validB64}"}`).ok).toBe(true);
+    expect(parsePsbtText(`psbt:${validB64}`).ok).toBe(true);
+    expect(parsePsbtText(`"${validB64}",`).ok).toBe(true);
   });
 });

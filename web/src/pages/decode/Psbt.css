@@ -102,6 +102,9 @@
   .psbt-warn--danger .psbt-warn__icon {
     color: var(--color-negative);
   }
+  .psbt-warn__sev {
+    font-weight: 700;
+  }
 
   .psbt__optin,
   .psbt__final {
@@ -115,14 +118,19 @@
     color: var(--color-text-muted);
   }
   .psbt__optin-actions,
-  .psbt__final-actions {
+  .psbt__final-actions,
+  .psbt__chain-pick {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2) var(--space-3);
   }
-  .psbt__action-btn {
+  .psbt__action-btn,
+  .psbt__more-btn {
     min-height: var(--touch);
+  }
+  .psbt__more-btn {
+    justify-self: start;
   }
   .psbt__note {
     margin: 0;
@@ -246,10 +254,10 @@
     border-color: var(--color-accent);
     color: var(--color-accent);
   }
-  .psbt-pill--own {
-    border-color: var(--color-accent);
-    background: var(--color-accent-soft);
-    color: var(--color-text);
+  .psbt-pill--meta {
+    border-color: var(--color-line-strong);
+    background: var(--color-surface-sunken);
+    color: var(--color-text-muted);
   }
   .psbt-pill--danger {
     border-color: var(--color-negative);

@@ -48,6 +48,11 @@ describe("readPasted", () => {
     expect(readPasted(" \n ")).toStrictEqual({ kind: "empty" });
   });
 
+  it("refuses PSBT hex and Base64 locally so PSBTs are never sent to /app/tx/check", () => {
+    expect(readPasted("70736274ff01000a02000000000000000000")).toMatchObject({ kind: "bad" });
+    expect(readPasted("cHNidP8BAAoCAAAAAAAAAAAAAA==")).toMatchObject({ kind: "bad" });
+  });
+
   it("says what is wrong without asking the server", () => {
     expect(readPasted("0x02")).toMatchObject({ kind: "bad" });
     expect(readPasted("abc")).toStrictEqual({ kind: "bad", why: "Odd number of hex digits" });

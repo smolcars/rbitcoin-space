@@ -4,15 +4,19 @@
 import type { Transaction, Vin, Vout } from "../../lib/esplora";
 import { formatFeeRate, groupDigits } from "../../lib/format";
 import { fromHex, reversed, toHex } from "../timestamp/hashes";
-import { classify, disassemble } from "../tx/script";
+import { classify, disassemble, parseBareMultisig } from "../tx/script";
 import {
   type AddressNetwork,
   decodeGlobalXpubKey,
   doubleSha256,
   esploraScriptType,
-  parseMultisig,
+  hash160,
   scriptToAddress,
+  sha256,
 } from "./psbt-address";
+import { mentionsPsbt, unwrapPsbtText } from "./psbt-detect";
+
+export { looksLikePsbt, mentionsPsbt, unwrapPsbtText } from "./psbt-detect";
 
 /** Largest PSBT accepted in the browser (1 MB), preventing memory exhaustion on hostile input. */
 export const MAX_PSBT_BYTES = 1_000_000;
@@ -92,10 +96,23 @@ export interface HashPreimage {
 export interface ProprietaryField {
   identifierHex: string;
   identifierText: string | null;
+  identifierBytes: number;
   subtype: number;
   keyDataHex: string;
   valueBytes: number;
   valueHex: string;
+}
+
+export interface Musig2Nonce {
+  participantPubkey: string;
+  aggPubkey: string;
+  leafHash: string | null;
+}
+
+export interface Musig2PartialSig {
+  participantPubkey: string;
+  aggPubkey: string;
+  leafHash: string | null;
 }
 
 export interface UnknownField {
@@ -133,8 +150,10 @@ export interface PsbtInput {
   txid: string;
   vout: number;
   sequence: number;
-  /** Resolved UTXO from `WITNESS_UTXO` or `NON_WITNESS_UTXO[vout]`, if embedded. */
+  /** Resolved UTXO from `NON_WITNESS_UTXO[vout]` (preferred when verified) or `WITNESS_UTXO`. */
   utxo: TxOutputData | null;
+  /** Source of the embedded UTXO (`non_witness_utxo` is txid-verified; `witness_utxo` is claimed). */
+  embeddedUtxoKind: "non_witness_utxo" | "witness_utxo" | "none";
   hasWitnessUtxo: boolean;
   hasNonWitnessUtxo: boolean;
   nonWitnessTxidMismatch: boolean;
@@ -148,7 +167,11 @@ export interface PsbtInput {
   bip32Derivations: readonly Bip32Origin[];
   finalScriptSigHex: string | null;
   finalScriptWitness: readonly string[] | null;
+  /** True when non-empty final scriptSig/witness is present and passes basic spend-type shape checks. */
   finalized: boolean;
+  /** True when a final field was supplied but is empty or structurally incomplete for the spend type. */
+  finalizedInvalid: boolean;
+  finalizedInvalidReason: string | null;
   preimages: readonly HashPreimage[];
   requiredTimeLocktime: number | null;
   requiredHeightLocktime: number | null;
@@ -165,7 +188,9 @@ export interface PsbtInput {
   musig2ParticipantPubkeys: readonly { aggPubkey: string; participants: readonly string[] }[];
   musig2PubNonces: number;
   musig2PartialSigs: number;
-  /** Detected `[m, n]` multisig threshold from witnessScript or redeemScript, when present. */
+  musig2NonceEntries: readonly Musig2Nonce[];
+  musig2PartialSigEntries: readonly Musig2PartialSig[];
+  /** Verified `[m, n]` multisig threshold from committed witnessScript or redeemScript, when present. */
   multisig: readonly [number, number] | null;
   proprietary: readonly ProprietaryField[];
   unknown: readonly UnknownField[];
@@ -210,7 +235,7 @@ export interface ParsedPsbt {
     outputsModifiable: boolean;
     hasSighashSingle: boolean;
   } | null;
-  /** Canonical unsigned txid (double-SHA256 of stripped legacy unsigned tx). */
+  /** Unsigned transaction ID (double-SHA256 of stripped unsigned tx using current sequences and resolved locktime). */
   unsignedTxid: string;
   inferredNetwork: AddressNetwork | null;
   xpubs: readonly GlobalXpub[];
@@ -224,20 +249,7 @@ export interface ParsedPsbt {
 
 export type PsbtParseResult = ParsedPsbt | PsbtParseError;
 
-// ---- Detection & encoding helpers ---------------------------------------------------------------
-
-/**
- * Fast, pure check for whether pasted text looks like a PSBT in Base64 (`cHNidP8…`) or Hex
- * (`70736274ff…`). Used by `/decode` before raw-transaction hex handling so hex PSBTs never get
- * uploaded to `POST /app/tx/check`.
- */
-export function looksLikePsbt(raw: string): boolean {
-  const s = raw.replaceAll(/\s+/g, "");
-  if (s.length < 10) return false;
-  if (/^70736274ff[0-9a-f]*$/i.test(s) && s.length % 2 === 0) return true;
-  // Base64 for magic bytes `70 73 62 74 ff` always starts with `cHNidP` followed by 8/9/+/-/_/
-  return /^cHNidP[89+/\-_][A-Za-z0-9+/\-_]*={0,2}$/.test(s);
-}
+// ---- Encoding & signature helpers ---------------------------------------------------------------
 
 function decodeBase64(clean: string): Uint8Array | null {
   const std = clean.replaceAll("-", "+").replaceAll("_", "/");
@@ -269,17 +281,34 @@ export function sighashName(
   name: string;
   nonStandard: boolean;
 } {
-  if (taproot && flag === 0x00) return { name: "DEFAULT (ALL)", nonStandard: false };
-  const acp = (flag & 0x80) !== 0;
-  const base = flag & 0x7f;
-  const baseName = base === 0x01 ? "ALL" : base === 0x02 ? "NONE" : base === 0x03 ? "SINGLE" : null;
-  if (baseName === null) {
-    return { name: `0x${flag.toString(16).padStart(2, "0")}`, nonStandard: true };
+  switch (flag) {
+    case 0x00: {
+      return taproot
+        ? { name: "DEFAULT (ALL)", nonStandard: false }
+        : { name: "Invalid (0x00)", nonStandard: true };
+    }
+    case 0x01: {
+      return { name: "ALL", nonStandard: false };
+    }
+    case 0x02: {
+      return { name: "NONE", nonStandard: false };
+    }
+    case 0x03: {
+      return { name: "SINGLE", nonStandard: false };
+    }
+    case 0x81: {
+      return { name: "ALL | ANYONECANPAY", nonStandard: false };
+    }
+    case 0x82: {
+      return { name: "NONE | ANYONECANPAY", nonStandard: false };
+    }
+    case 0x83: {
+      return { name: "SINGLE | ANYONECANPAY", nonStandard: false };
+    }
+    default: {
+      return { name: `Unknown (0x${flag.toString(16).padStart(2, "0")})`, nonStandard: true };
+    }
   }
-  return {
-    name: acp ? `${baseName} | ANYONECANPAY` : baseName,
-    nonStandard: false,
-  };
 }
 
 export function isDangerousSighash(flag: number, taproot = false): boolean {
@@ -452,17 +481,30 @@ function u64leBytes(v: number): Uint8Array {
 // ---- Bitcoin transaction parser & serializer ----------------------------------------------------
 
 function parseTransaction(bytes: Uint8Array, allowWitness: boolean): ParsedTx {
+  if (!allowWitness) {
+    try {
+      return parseTransactionInner(bytes, false);
+    } catch (err) {
+      // Distinguish a SegWit-serialized unsigned tx (which BIP 174 forbids) from a genuine
+      // malformed legacy tx, while still permitting valid zero-input legacy transactions.
+      if (bytes.length >= 6 && bytes[4] === 0x00 && bytes[5] === 0x01) {
+        throw new BinaryError(
+          "malformed",
+          "PSBT v0 unsigned transaction must not include witness data.",
+        );
+      }
+      throw err;
+    }
+  }
+  return parseTransactionInner(bytes, true);
+}
+
+function parseTransactionInner(bytes: Uint8Array, allowWitness: boolean): ParsedTx {
   const r = createReader(bytes);
   const version = r.i32le();
   let hasWitness = false;
   let inCount = r.compactSize();
-  if (inCount === 0) {
-    if (!allowWitness) {
-      throw new BinaryError(
-        "malformed",
-        "PSBT v0 unsigned transaction must not include witness data.",
-      );
-    }
+  if (inCount === 0 && allowWitness) {
     const flag = r.u8();
     if (flag !== 0x01) {
       throw new BinaryError("malformed", "Invalid SegWit transaction flag.");
@@ -669,20 +711,26 @@ function parseTapOriginValue(value: Uint8Array): {
   return { leafHashes, ...origin };
 }
 
+const MAX_IDENT_DISPLAY_BYTES = 64;
+
 function parseProprietary(keyData: Uint8Array, value: Uint8Array): ProprietaryField {
   const r = createReader(keyData);
   const ident = r.varBytes();
   const subtype = r.compactSize();
   const rest = r.slice(r.remaining());
+  const shown = ident.subarray(0, MAX_IDENT_DISPLAY_BYTES);
   let identifierText: string | null = null;
-  if (ident.length > 0 && ident.every((b) => b >= 0x20 && b <= 0x7e)) {
-    identifierText = String.fromCodePoint(...ident);
+  if (shown.length > 0 && shown.every((b) => b >= 0x20 && b <= 0x7e)) {
+    let text = "";
+    for (const b of shown) text += String.fromCodePoint(b);
+    identifierText = ident.length > MAX_IDENT_DISPLAY_BYTES ? `${text}…` : text;
   }
   return {
-    identifierHex: toHex(ident),
+    identifierHex: toHex(shown),
     identifierText,
+    identifierBytes: ident.length,
     subtype,
-    keyDataHex: toHex(rest),
+    keyDataHex: toHex(rest.subarray(0, MAX_IDENT_DISPLAY_BYTES)),
     valueBytes: value.length,
     valueHex: toHex(value.subarray(0, 64)),
   };
@@ -717,18 +765,656 @@ function parseTapTree(value: Uint8Array): TapTreeLeaf[] {
   return leaves;
 }
 
+function isCompressedPubkey(b: Uint8Array): boolean {
+  return b.length === 33 && (b[0] === 0x02 || b[0] === 0x03);
+}
+
 function parseMusig2Participants(
   keyData: Uint8Array,
   value: Uint8Array,
 ): { aggPubkey: string; participants: string[] } {
-  if (keyData.length !== 33 || value.length === 0 || value.length % 33 !== 0) {
+  if (!isCompressedPubkey(keyData) || value.length === 0 || value.length % 33 !== 0) {
     throw new BinaryError("malformed", "Invalid MuSig2 participant pubkeys field.");
   }
   const participants: string[] = [];
   for (let off = 0; off < value.length; off += 33) {
-    participants.push(toHex(value.subarray(off, off + 33)));
+    const pk = value.subarray(off, off + 33);
+    if (!isCompressedPubkey(pk)) {
+      throw new BinaryError("malformed", "MuSig2 participant pubkey must be 33-byte compressed.");
+    }
+    participants.push(toHex(pk));
   }
   return { aggPubkey: toHex(keyData), participants };
+}
+
+function parseMusig2Key(
+  keyData: Uint8Array,
+  field: string,
+): {
+  participantPubkey: string;
+  aggPubkey: string;
+  leafHash: string | null;
+} {
+  if (keyData.length !== 66 && keyData.length !== 98) {
+    throw new BinaryError("malformed", `${field} key must be 66 or 98 bytes.`);
+  }
+  const participant = keyData.subarray(0, 33);
+  const agg = keyData.subarray(33, 66);
+  if (!isCompressedPubkey(participant) || !isCompressedPubkey(agg)) {
+    throw new BinaryError("malformed", `${field} pubkeys must be 33-byte compressed.`);
+  }
+  return {
+    participantPubkey: toHex(participant),
+    aggPubkey: toHex(agg),
+    leafHash: keyData.length === 98 ? toHex(keyData.subarray(66, 98)) : null,
+  };
+}
+
+function parseMusig2PubNonce(keyData: Uint8Array, value: Uint8Array): Musig2Nonce {
+  const key = parseMusig2Key(keyData, "PSBT_IN_MUSIG2_PUB_NONCE");
+  if (
+    value.length !== 66 ||
+    !isCompressedPubkey(value.subarray(0, 33)) ||
+    !isCompressedPubkey(value.subarray(33, 66))
+  ) {
+    throw new BinaryError(
+      "malformed",
+      "PSBT_IN_MUSIG2_PUB_NONCE value must be two 33-byte compressed points.",
+    );
+  }
+  return key;
+}
+
+function parseMusig2PartialSig(keyData: Uint8Array, value: Uint8Array): Musig2PartialSig {
+  const key = parseMusig2Key(keyData, "PSBT_IN_MUSIG2_PARTIAL_SIG");
+  if (value.length !== 32) {
+    throw new BinaryError("malformed", "PSBT_IN_MUSIG2_PARTIAL_SIG value must be 32 bytes.");
+  }
+  return key;
+}
+
+// ---- Script commitment, push-only scriptSig, and signature inspection helpers -------------------
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/** Parses a push-only script (e.g. P2PKH / P2SH scriptSig) into its pushed byte slices, or null. */
+function scriptDataPushes(script: Uint8Array): Uint8Array[] | null {
+  const pushes: Uint8Array[] = [];
+  let i = 0;
+  while (i < script.length) {
+    const op = script[i] ?? 0;
+    i++;
+    if (op === 0x00) {
+      pushes.push(new Uint8Array(0));
+    } else if (op >= 0x01 && op <= 0x4b) {
+      if (i + op > script.length) return null;
+      pushes.push(script.subarray(i, i + op));
+      i += op;
+    } else if (op === 0x4c) {
+      if (i >= script.length) return null;
+      const len = script[i] ?? 0;
+      i++;
+      if (i + len > script.length) return null;
+      pushes.push(script.subarray(i, i + len));
+      i += len;
+    } else if (op === 0x4d) {
+      if (i + 2 > script.length) return null;
+      const len = (script[i] ?? 0) | ((script[i + 1] ?? 0) << 8);
+      i += 2;
+      if (i + len > script.length) return null;
+      pushes.push(script.subarray(i, i + len));
+      i += len;
+    } else if (op === 0x4e) {
+      if (i + 4 > script.length) return null;
+      const dv = new DataView(script.buffer, script.byteOffset + i, 4);
+      const len = dv.getUint32(0, true);
+      i += 4;
+      if (i + len > script.length) return null;
+      pushes.push(script.subarray(i, i + len));
+      i += len;
+    } else if (op >= 0x51 && op <= 0x60) {
+      pushes.push(new Uint8Array([op - 0x50]));
+    } else {
+      return null;
+    }
+  }
+  return pushes;
+}
+
+/** Validates BIP 66 DER ECDSA signature + trailing sighash byte. */
+function parseDerSig(bytes: Uint8Array): { valid: boolean; sighashByte: number } {
+  if (bytes.length < 9 || bytes.length > 73) return { valid: false, sighashByte: 0 };
+  if (bytes[0] !== 0x30 || bytes[1] !== bytes.length - 3) return { valid: false, sighashByte: 0 };
+  if (bytes[2] !== 0x02) return { valid: false, sighashByte: 0 };
+  const rLen = bytes[3] ?? 0;
+  if (rLen === 0 || 4 + rLen >= bytes.length - 2) return { valid: false, sighashByte: 0 };
+  const sPos = 4 + rLen;
+  if (bytes[sPos] !== 0x02) return { valid: false, sighashByte: 0 };
+  const sLen = bytes[sPos + 1] ?? 0;
+  if (sLen === 0 || sPos + 2 + sLen !== bytes.length - 1) {
+    return { valid: false, sighashByte: 0 };
+  }
+  return { valid: true, sighashByte: bytes.at(-1) ?? 0 };
+}
+
+/** Validates BIP 341 Schnorr signature framing (64 bytes, or 65 bytes with valid non-zero sighash). */
+function parseSchnorrSig(bytes: Uint8Array): {
+  valid: boolean;
+  sighashByte: number;
+  invalidReason?: string;
+} {
+  if (bytes.length === 64) return { valid: true, sighashByte: 0x00 };
+  if (bytes.length === 65) {
+    const flag = bytes[64] ?? 0;
+    if (flag === 0x00) {
+      return {
+        valid: false,
+        sighashByte: 0x00,
+        invalidReason: "65-byte Schnorr signature ends in 0x00 (BIP 341 forbids explicit DEFAULT)",
+      };
+    }
+    const sh = sighashName(flag, true);
+    if (sh.nonStandard) {
+      return {
+        valid: false,
+        sighashByte: flag,
+        invalidReason: `Invalid Schnorr sighash byte 0x${flag.toString(16).padStart(2, "0")}`,
+      };
+    }
+    return { valid: true, sighashByte: flag };
+  }
+  return {
+    valid: false,
+    sighashByte: 0,
+    invalidReason: "Schnorr signature must be 64 or 65 bytes",
+  };
+}
+
+interface ScriptCommitmentResult {
+  verifiedRedeemScript: Uint8Array | null;
+  verifiedWitnessScript: Uint8Array | null;
+  errors: string[];
+}
+
+/** Verifies PSBT redeemScript (P2SH HASH160) and witnessScript (P2WSH SHA256) commitments. */
+function verifyScriptCommitments(
+  spk: Uint8Array | null,
+  redeemScript: Uint8Array | null,
+  witnessScript: Uint8Array | null,
+): ScriptCommitmentResult {
+  const errors: string[] = [];
+  if (spk === null) {
+    return { verifiedRedeemScript: null, verifiedWitnessScript: null, errors };
+  }
+  const isP2sh = spk.length === 23 && spk[0] === 0xa9 && spk[1] === 20 && spk[22] === 0x87;
+  const isP2wsh = spk.length === 34 && spk[0] === 0x00 && spk[1] === 32;
+
+  let verifiedRedeemScript: Uint8Array | null = null;
+  if (redeemScript !== null) {
+    if (!isP2sh) {
+      errors.push("redeemScript supplied for a non-P2SH locking script");
+    } else if (bytesEqual(hash160(redeemScript), spk.subarray(2, 22))) {
+      verifiedRedeemScript = redeemScript;
+    } else {
+      errors.push("redeemScript hash does not match the P2SH scriptPubKey");
+    }
+  }
+
+  let verifiedWitnessScript: Uint8Array | null = null;
+  if (witnessScript !== null) {
+    let expectedHash: Uint8Array | null = null;
+    if (isP2wsh) {
+      expectedHash = spk.subarray(2, 34);
+    } else if (
+      verifiedRedeemScript !== null &&
+      verifiedRedeemScript.length === 34 &&
+      verifiedRedeemScript[0] === 0x00 &&
+      verifiedRedeemScript[1] === 32
+    ) {
+      expectedHash = verifiedRedeemScript.subarray(2, 34);
+    }
+    if (expectedHash === null) {
+      errors.push("witnessScript supplied for a script that is neither P2WSH nor P2SH-P2WSH");
+    } else if (bytesEqual(sha256(witnessScript), expectedHash)) {
+      verifiedWitnessScript = witnessScript;
+    } else {
+      errors.push("witnessScript hash does not match the P2WSH script hash");
+    }
+  }
+
+  return { verifiedRedeemScript, verifiedWitnessScript, errors };
+}
+
+interface FinalCheckResult {
+  valid: boolean;
+  incompleteReason: string | null;
+  observedSighashes: { flag: number; taproot: boolean }[];
+  invalidSigReasons: string[];
+  uninspected: boolean;
+}
+
+/** Validates finalized scriptSig/scriptWitness shape and inspects embedded sighash flags. */
+function inspectFinalizedInput(
+  finalScriptSig: Uint8Array | null,
+  finalScriptWitness: readonly Uint8Array[] | null,
+  utxo: TxOutputData | null,
+): FinalCheckResult {
+  const sig = finalScriptSig ?? new Uint8Array(0);
+  const wit = finalScriptWitness ?? [];
+  const observedSighashes: { flag: number; taproot: boolean }[] = [];
+  const invalidSigReasons: string[] = [];
+
+  const spk = utxo?.script ?? null;
+  const kind = utxo ? classify(utxo.scriptHex).kind : null;
+
+  // Pay-to-Anchor (P2A) is validly anyone-can-spend with empty witness/scriptSig.
+  if (kind === "anchor") {
+    const ok = sig.length === 0 && wit.length === 0;
+    return {
+      valid: ok,
+      incompleteReason: ok ? null : "Pay-to-Anchor input should have empty scriptSig and witness.",
+      observedSighashes,
+      invalidSigReasons,
+      uninspected: false,
+    };
+  }
+
+  // Empty final scriptSig and empty witness is never a valid finalized spend for other types.
+  if (sig.length === 0 && wit.length === 0) {
+    return {
+      valid: false,
+      incompleteReason: "Final scriptSig and scriptWitness are both empty.",
+      observedSighashes,
+      invalidSigReasons,
+      uninspected: false,
+    };
+  }
+
+  const scanDerItems = (items: readonly Uint8Array[]) => {
+    for (const item of items) {
+      const der = parseDerSig(item);
+      if (der.valid) observedSighashes.push({ flag: der.sighashByte, taproot: false });
+    }
+  };
+
+  const checkDerItem = (item: Uint8Array, invalidMsg: string) => {
+    const der = parseDerSig(item);
+    if (der.valid) observedSighashes.push({ flag: der.sighashByte, taproot: false });
+    else invalidSigReasons.push(invalidMsg);
+  };
+  const checkDerItems = (items: readonly Uint8Array[], invalidMsg: string) => {
+    for (const item of items) checkDerItem(item, invalidMsg);
+  };
+
+  if (spk !== null && kind === "p2wpkh") {
+    if (sig.length > 0 || wit.length !== 2) {
+      return {
+        valid: false,
+        incompleteReason: "Final P2WPKH witness must contain exactly signature and pubkey.",
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    const sigItem = wit[0] ?? new Uint8Array(0);
+    const pkItem = wit[1] ?? new Uint8Array(0);
+    checkDerItem(sigItem, "Final P2WPKH witness signature has invalid DER encoding.");
+    if (
+      (pkItem.length !== 33 && pkItem.length !== 65) ||
+      !bytesEqual(hash160(pkItem), spk.subarray(2, 22))
+    ) {
+      return {
+        valid: false,
+        incompleteReason: "Final P2WPKH witness pubkey does not match the locking script hash.",
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    return {
+      valid: true,
+      incompleteReason: null,
+      observedSighashes,
+      invalidSigReasons,
+      uninspected: false,
+    };
+  }
+
+  if (spk !== null && kind === "p2tr") {
+    if (sig.length > 0 || wit.length === 0) {
+      return {
+        valid: false,
+        incompleteReason: "Final P2TR input must have empty scriptSig and non-empty witness.",
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    // BIP 341: if witness has >= 2 items and the last item starts with 0x50, it is the annex.
+    const lastWit = wit.at(-1);
+    const hasAnnex =
+      wit.length >= 2 && lastWit !== undefined && lastWit.length > 0 && lastWit[0] === 0x50;
+    const stack = hasAnnex ? wit.slice(0, -1) : wit;
+    if (stack.length === 1) {
+      const schnorr = parseSchnorrSig(stack[0] ?? new Uint8Array(0));
+      if (!schnorr.valid) {
+        invalidSigReasons.push(schnorr.invalidReason ?? "Invalid P2TR key-path Schnorr signature.");
+        return {
+          valid: false,
+          incompleteReason: schnorr.invalidReason ?? "Invalid P2TR key-path Schnorr signature.",
+          observedSighashes,
+          invalidSigReasons,
+          uninspected: false,
+        };
+      }
+      observedSighashes.push({ flag: schnorr.sighashByte, taproot: true });
+      return {
+        valid: true,
+        incompleteReason: null,
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    const control = stack.at(-1) ?? new Uint8Array(0);
+    if (control.length < 33 || (control.length - 33) % 32 !== 0) {
+      return {
+        valid: false,
+        incompleteReason: "Final P2TR script-path control block has invalid length.",
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: true,
+      };
+    }
+    for (let i = 0; i < stack.length - 2; i++) {
+      const item = stack[i];
+      if (item && (item.length === 64 || item.length === 65)) {
+        const schnorr = parseSchnorrSig(item);
+        if (schnorr.valid) {
+          observedSighashes.push({ flag: schnorr.sighashByte, taproot: true });
+        } else {
+          invalidSigReasons.push(schnorr.invalidReason ?? "Invalid Taproot script-path signature.");
+        }
+      }
+    }
+    return {
+      valid: true,
+      incompleteReason: null,
+      observedSighashes,
+      invalidSigReasons,
+      uninspected: true,
+    };
+  }
+
+  if (spk !== null && kind === "p2wsh") {
+    if (sig.length > 0 || wit.length === 0) {
+      return {
+        valid: false,
+        incompleteReason: "Final P2WSH input must have empty scriptSig and non-empty witness.",
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    const ws = wit.at(-1) ?? new Uint8Array(0);
+    if (!bytesEqual(sha256(ws), spk.subarray(2, 34))) {
+      return {
+        valid: false,
+        incompleteReason: "Final P2WSH witnessScript hash does not match the locking script.",
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    const ms = parseBareMultisig(ws);
+    if (ms !== null) {
+      const sigItems = wit.slice(1, -1);
+      if (sigItems.length < ms.m) {
+        return {
+          valid: false,
+          incompleteReason: `Final P2WSH ${ms.m}-of-${ms.n} multisig carries fewer than ${ms.m} signatures.`,
+          observedSighashes,
+          invalidSigReasons,
+          uninspected: false,
+        };
+      }
+      checkDerItems(sigItems, "Final P2WSH multisig contains invalid DER signature.");
+      return {
+        valid: true,
+        incompleteReason: null,
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    scanDerItems(wit.slice(0, -1));
+    return {
+      valid: true,
+      incompleteReason: null,
+      observedSighashes,
+      invalidSigReasons,
+      uninspected: true,
+    };
+  }
+
+  if (spk !== null && kind === "p2pkh") {
+    if (sig.length === 0 || wit.length > 0) {
+      return {
+        valid: false,
+        incompleteReason: "Final P2PKH input must have non-empty scriptSig and no witness.",
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    const pushes = scriptDataPushes(sig);
+    if (!pushes || pushes.length !== 2) {
+      return {
+        valid: false,
+        incompleteReason: "Final P2PKH scriptSig must push signature and pubkey.",
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    const sigItem = pushes[0] ?? new Uint8Array(0);
+    const pkItem = pushes[1] ?? new Uint8Array(0);
+    checkDerItem(sigItem, "Final P2PKH scriptSig has invalid DER signature.");
+    if (
+      (pkItem.length !== 33 && pkItem.length !== 65) ||
+      !bytesEqual(hash160(pkItem), spk.subarray(3, 23))
+    ) {
+      return {
+        valid: false,
+        incompleteReason: "Final P2PKH pubkey does not match the locking script hash.",
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    return {
+      valid: true,
+      incompleteReason: null,
+      observedSighashes,
+      invalidSigReasons,
+      uninspected: false,
+    };
+  }
+
+  if (spk !== null && kind === "p2sh") {
+    if (sig.length === 0) {
+      return {
+        valid: false,
+        incompleteReason: "Final P2SH input must have a non-empty scriptSig.",
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    const pushes = scriptDataPushes(sig);
+    if (!pushes || pushes.length === 0) {
+      return {
+        valid: false,
+        incompleteReason: "Final P2SH scriptSig must be push-only.",
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    const redeem = pushes.at(-1) ?? new Uint8Array(0);
+    if (!bytesEqual(hash160(redeem), spk.subarray(2, 22))) {
+      return {
+        valid: false,
+        incompleteReason: "Final P2SH redeemScript hash does not match the locking script.",
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    // Nested P2SH-P2WPKH
+    if (redeem.length === 22 && redeem[0] === 0x00 && redeem[1] === 20) {
+      if (pushes.length !== 1 || wit.length !== 2) {
+        return {
+          valid: false,
+          incompleteReason:
+            "Final P2SH-P2WPKH input requires redeemScript push and 2 witness items.",
+          observedSighashes,
+          invalidSigReasons,
+          uninspected: false,
+        };
+      }
+      const pkItem = wit[1] ?? new Uint8Array(0);
+      checkDerItem(
+        wit[0] ?? new Uint8Array(0),
+        "Final P2SH-P2WPKH witness has invalid DER signature.",
+      );
+      if (
+        (pkItem.length !== 33 && pkItem.length !== 65) ||
+        !bytesEqual(hash160(pkItem), redeem.subarray(2, 22))
+      ) {
+        return {
+          valid: false,
+          incompleteReason: "Final P2SH-P2WPKH witness pubkey does not match redeemScript hash.",
+          observedSighashes,
+          invalidSigReasons,
+          uninspected: false,
+        };
+      }
+      return {
+        valid: true,
+        incompleteReason: null,
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    // Nested P2SH-P2WSH
+    if (redeem.length === 34 && redeem[0] === 0x00 && redeem[1] === 32) {
+      if (pushes.length !== 1 || wit.length === 0) {
+        return {
+          valid: false,
+          incompleteReason:
+            "Final P2SH-P2WSH input requires redeemScript push and non-empty witness.",
+          observedSighashes,
+          invalidSigReasons,
+          uninspected: false,
+        };
+      }
+      const ws = wit.at(-1) ?? new Uint8Array(0);
+      if (!bytesEqual(sha256(ws), redeem.subarray(2, 34))) {
+        return {
+          valid: false,
+          incompleteReason: "Final P2SH-P2WSH witnessScript hash does not match redeemScript.",
+          observedSighashes,
+          invalidSigReasons,
+          uninspected: false,
+        };
+      }
+      const ms = parseBareMultisig(ws);
+      if (ms !== null) {
+        const sigItems = wit.slice(1, -1);
+        if (sigItems.length < ms.m) {
+          return {
+            valid: false,
+            incompleteReason: `Final P2SH-P2WSH ${ms.m}-of-${ms.n} multisig carries fewer than ${ms.m} signatures.`,
+            observedSighashes,
+            invalidSigReasons,
+            uninspected: false,
+          };
+        }
+        checkDerItems(sigItems, "Final P2SH-P2WSH multisig has invalid DER signature.");
+        return {
+          valid: true,
+          incompleteReason: null,
+          observedSighashes,
+          invalidSigReasons,
+          uninspected: false,
+        };
+      }
+      scanDerItems(wit.slice(0, -1));
+      return {
+        valid: true,
+        incompleteReason: null,
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: true,
+      };
+    }
+    // Legacy P2SH multisig
+    const ms = parseBareMultisig(redeem);
+    if (ms !== null) {
+      const sigPushes = pushes.slice(1, -1);
+      if (wit.length > 0 || sigPushes.length < ms.m) {
+        return {
+          valid: false,
+          incompleteReason: `Final P2SH ${ms.m}-of-${ms.n} multisig carries fewer than ${ms.m} signatures.`,
+          observedSighashes,
+          invalidSigReasons,
+          uninspected: false,
+        };
+      }
+      checkDerItems(sigPushes, "Final P2SH multisig has invalid DER signature.");
+      return {
+        valid: true,
+        incompleteReason: null,
+        observedSighashes,
+        invalidSigReasons,
+        uninspected: false,
+      };
+    }
+    scanDerItems(pushes.slice(0, -1));
+    scanDerItems(wit);
+    return {
+      valid: true,
+      incompleteReason: null,
+      observedSighashes,
+      invalidSigReasons,
+      uninspected: true,
+    };
+  }
+
+  // Unknown script or missing UTXO: heuristically scan for DER/Schnorr sigs and flag uninspected.
+  const pushes = sig.length > 0 ? scriptDataPushes(sig) : null;
+  if (pushes) scanDerItems(pushes);
+  scanDerItems(wit);
+  if (wit.length === 1 && (wit[0]?.length === 64 || wit[0]?.length === 65)) {
+    const schnorr = parseSchnorrSig(wit[0]);
+    if (schnorr.valid) observedSighashes.push({ flag: schnorr.sighashByte, taproot: true });
+    else invalidSigReasons.push(schnorr.invalidReason ?? "Invalid Schnorr signature.");
+  }
+  return {
+    valid: true,
+    incompleteReason: null,
+    observedSighashes,
+    invalidSigReasons,
+    uninspected: true,
+  };
 }
 
 function inferNetworkFromPath(path: readonly number[]): AddressNetwork | null {
@@ -773,29 +1459,51 @@ function readExactI32(value: Uint8Array, field: string): number {
 
 // ---- Main PSBT parser ---------------------------------------------------------------------------
 
-/** Parses a PSBT from pasted Base64 or Hex text. Never throws. */
+/** Parses a PSBT from pasted Base64 or Hex text (including common JSON/quoted/`psbt:` wrappers). Never throws. */
 export function parsePsbtText(raw: string): PsbtParseResult {
-  const clean = raw.replaceAll(/\s+/g, "");
+  const unwrapped = unwrapPsbtText(raw);
+  const clean = unwrapped.replaceAll(/\s+/g, "");
   if (clean.length === 0) {
     return { ok: false, code: "not_psbt", message: "No PSBT data provided." };
   }
-  if (/^70736274ff[0-9a-f]*$/i.test(clean) && clean.length % 2 === 0) {
+  if (/^70736274ff/i.test(clean)) {
     if (clean.length > MAX_PSBT_BYTES * 2) {
       return { ok: false, code: "too_large", message: "This PSBT is larger than the 1 MB limit." };
+    }
+    if (clean.length % 2 !== 0) {
+      return { ok: false, code: "malformed", message: "Hex PSBT has an odd number of hex digits." };
+    }
+    if (!/^[0-9a-f]+$/i.test(clean)) {
+      return { ok: false, code: "malformed", message: "Invalid hex characters in PSBT." };
     }
     const bytes = fromHex(clean);
     if (!bytes) return { ok: false, code: "malformed", message: "Invalid hex characters in PSBT." };
     return parsePsbtBytes(bytes, "hex");
   }
-  if (/^cHNidP[89+/\-_][A-Za-z0-9+/\-_]*={0,2}$/.test(clean)) {
+  if (clean.startsWith("cHNidP")) {
     if (clean.length > Math.ceil((MAX_PSBT_BYTES * 4) / 3) + 4) {
       return { ok: false, code: "too_large", message: "This PSBT is larger than the 1 MB limit." };
+    }
+    if (!/^cHNidP[89+/\-_][A-Za-z0-9+/\-_]*={0,2}$/.test(clean)) {
+      return {
+        ok: false,
+        code: "malformed",
+        message: "Damaged or invalid Base64 characters in PSBT.",
+      };
     }
     const bytes = decodeBase64(clean);
     if (!bytes) {
       return { ok: false, code: "malformed", message: "Invalid Base64 characters in PSBT." };
     }
     return parsePsbtBytes(bytes, "base64");
+  }
+  if (mentionsPsbt(raw)) {
+    return {
+      ok: false,
+      code: "malformed",
+      message:
+        "Damaged or incomplete PSBT — kept locally in your browser and not sent to the server.",
+    };
   }
   return { ok: false, code: "not_psbt", message: "Not a PSBT." };
 }
@@ -969,8 +1677,14 @@ function parsePsbtInner(bytes: Uint8Array, source: "base64" | "hex" | "file"): P
         "PSBT v2 requires TX_VERSION, INPUT_COUNT, and OUTPUT_COUNT in the global map.",
       );
     }
-    if (v2TxVersion < 2) {
-      throw new BinaryError("malformed", "PSBT v2 requires transaction version >= 2.");
+    // BIP 370 Creator rule: TX_VERSION >= 2 is required when inputs/outputs are modifiable for
+    // collaborative construction, while non-modifiable v2 PSBTs may carry a v1 transaction.
+    if (
+      v2TxVersion < 2 &&
+      modifiable !== null &&
+      (modifiable.inputsModifiable || modifiable.outputsModifiable)
+    ) {
+      throw new BinaryError("malformed", "Modifiable PSBT v2 requires transaction version >= 2.");
     }
     if (v2InputCount > MAX_IO || v2OutputCount > MAX_IO) {
       throw new BinaryError("malformed", "PSBT input or output count exceeds safety limit.");
@@ -1013,8 +1727,8 @@ function parsePsbtInner(bytes: Uint8Array, source: "base64" | "hex" | "file"): P
     let tapInternalKeyHex: string | null = null;
     let tapMerkleRootHex: string | null = null;
     const musig2ParticipantPubkeys: { aggPubkey: string; participants: string[] }[] = [];
-    let musig2PubNonces = 0;
-    let musig2PartialSigs = 0;
+    const musig2NonceEntries: Musig2Nonce[] = [];
+    const musig2PartialSigEntries: Musig2PartialSig[] = [];
     const proprietary: ProprietaryField[] = [];
     const unknown: UnknownField[] = [];
 
@@ -1267,11 +1981,11 @@ function parsePsbtInner(bytes: Uint8Array, source: "base64" | "hex" | "file"): P
           break;
         }
         case 0x1b: {
-          musig2PubNonces++;
+          musig2NonceEntries.push(parseMusig2PubNonce(e.keyData, e.value));
           break;
         }
         case 0x1c: {
-          musig2PartialSigs++;
+          musig2PartialSigEntries.push(parseMusig2PartialSig(e.keyData, e.value));
           break;
         }
         case 0xfc: {
@@ -1312,14 +2026,53 @@ function parsePsbtInner(bytes: Uint8Array, source: "base64" | "hex" | "file"): P
       (witnessUtxo.value !== nonWitnessOut.value ||
         witnessUtxo.scriptHex !== nonWitnessOut.scriptHex);
 
-    const utxo = witnessUtxo ?? nonWitnessOut;
-    const isTaproot = utxo !== null && classify(utxo.scriptHex).kind === "p2tr";
+    // Prefer the txid-verified NON_WITNESS_UTXO over claimed WITNESS_UTXO. If NON_WITNESS_UTXO
+    // failed verification (wrong txid or OOB vout), do not fall back to an unverified WITNESS_UTXO.
+    let utxo: TxOutputData | null;
+    let embeddedUtxoKind: PsbtInput["embeddedUtxoKind"];
+    if (nonWitnessTxidMismatch || nonWitnessVoutOob) {
+      utxo = null;
+      embeddedUtxoKind = "none";
+    } else if (nonWitnessOut !== null) {
+      utxo = nonWitnessOut;
+      embeddedUtxoKind = "non_witness_utxo";
+    } else if (witnessUtxo === null) {
+      utxo = null;
+      embeddedUtxoKind = "none";
+    } else {
+      utxo = witnessUtxo;
+      embeddedUtxoKind = "witness_utxo";
+    }
+
+    const isTaproot =
+      (utxo !== null && classify(utxo.scriptHex).kind === "p2tr") ||
+      (utxo === null &&
+        (tapKeySig !== null ||
+          tapScriptSigs.length > 0 ||
+          tapLeafScripts.length > 0 ||
+          tapInternalKeyHex !== null ||
+          tapMerkleRootHex !== null));
     const resolvedSighashName =
       sighashType === null ? null : sighashName(sighashType, isTaproot).name;
 
-    const ms =
-      (witnessScript ? parseMultisig(witnessScript) : null) ??
-      (redeemScript ? parseMultisig(redeemScript) : null);
+    const commitments = verifyScriptCommitments(utxo?.script ?? null, redeemScript, witnessScript);
+    const msParsed =
+      (commitments.verifiedWitnessScript
+        ? parseBareMultisig(commitments.verifiedWitnessScript)
+        : null) ??
+      (commitments.verifiedRedeemScript
+        ? parseBareMultisig(commitments.verifiedRedeemScript)
+        : null) ??
+      (utxo === null && witnessScript ? parseBareMultisig(witnessScript) : null) ??
+      (utxo === null && redeemScript ? parseBareMultisig(redeemScript) : null);
+    const ms: readonly [number, number] | null = msParsed ? [msParsed.m, msParsed.n] : null;
+
+    const hasFinalField = finalScriptSig !== null || finalScriptWitness !== null;
+    const finalCheck = hasFinalField
+      ? inspectFinalizedInput(finalScriptSig, finalScriptWitness, utxo)
+      : null;
+    const finalized = finalCheck !== null && finalCheck.valid;
+    const finalizedInvalid = finalCheck !== null && !finalCheck.valid;
 
     inputs.push({
       index: i,
@@ -1327,6 +2080,7 @@ function parsePsbtInner(bytes: Uint8Array, source: "base64" | "hex" | "file"): P
       vout: resolvedVout,
       sequence,
       utxo,
+      embeddedUtxoKind,
       hasWitnessUtxo: witnessUtxo !== null,
       hasNonWitnessUtxo: nonWitnessTx !== null,
       nonWitnessTxidMismatch,
@@ -1340,7 +2094,9 @@ function parsePsbtInner(bytes: Uint8Array, source: "base64" | "hex" | "file"): P
       bip32Derivations,
       finalScriptSigHex: finalScriptSig ? toHex(finalScriptSig) : null,
       finalScriptWitness: finalScriptWitness ? finalScriptWitness.map((w) => toHex(w)) : null,
-      finalized: finalScriptSig !== null || finalScriptWitness !== null,
+      finalized,
+      finalizedInvalid,
+      finalizedInvalidReason: finalCheck?.incompleteReason ?? null,
       preimages,
       requiredTimeLocktime,
       requiredHeightLocktime,
@@ -1350,8 +2106,10 @@ function parsePsbtInner(bytes: Uint8Array, source: "base64" | "hex" | "file"): P
       tapInternalKeyHex,
       tapMerkleRootHex,
       musig2ParticipantPubkeys,
-      musig2PubNonces,
-      musig2PartialSigs,
+      musig2PubNonces: musig2NonceEntries.length,
+      musig2PartialSigs: musig2PartialSigEntries.length,
+      musig2NonceEntries,
+      musig2PartialSigEntries,
       multisig: ms,
       proprietary,
       unknown,
@@ -1536,7 +2294,11 @@ function parsePsbtInner(bytes: Uint8Array, source: "base64" | "hex" | "file"): P
     );
 
   let finalizedTx: FinalizedTx | null = null;
-  if (inputs.length > 0 && !locktimeConflict && inputs.every((inp) => inp.finalized)) {
+  if (
+    inputs.length > 0 &&
+    !locktimeConflict &&
+    inputs.every((inp) => inp.finalized && !inp.finalizedInvalid)
+  ) {
     const hasWitness = rawFinalWitnesses.some((w) => w !== null && w.length > 0);
     const finVin = inputs.map((inp, idx) => ({
       prevTxidRaw: rawInputPrevTxids[idx] ?? new Uint8Array(32),
@@ -1622,9 +2384,18 @@ export interface PsbtWarning {
     | "utxo_txid_mismatch"
     | "utxo_vout_oob"
     | "utxo_mismatch"
+    | "legacy_witness_utxo_only"
+    | "script_commitment_mismatch"
+    | "incomplete_final_input"
+    | "invalid_signature_encoding"
+    | "sighash_mismatch"
+    | "uninspected_final_sighash"
+    | "duplicate_outpoint"
+    | "value_overflow"
     | "locktime_conflict"
     | "outputs_exceed_inputs"
     | "dangerous_sighash"
+    | "derivation_mismatch"
     | "high_fee_rate"
     | "high_fee_share"
     | "op_return_burn"
@@ -1636,14 +2407,22 @@ export interface PsbtWarning {
 export interface PsbtInputSummary {
   index: number;
   utxo: TxOutputData | null;
-  utxoSource: "embedded" | "fetched" | "missing";
+  utxoSource: "non_witness_utxo" | "witness_utxo" | "fetched" | "missing";
   scriptKind: string;
   scriptLabel: string;
   address: string | null;
+  /** Number of signatures matching the committed spend key/script (or valid finalization). */
   sigCount: number;
+  /** Total signature records present on the input (including unmatched or threshold-unknown). */
+  presentSigCount: number;
+  /** Required signature threshold when known for the committed spend type, else null. */
   sigTarget: number | null;
+  /** True only when MuSig2 partial sigs are tracked (require aggregation into tapKeySig). */
+  musig2Tracking: boolean;
+  /** True when the input is finalized or satisfies a known committed threshold. */
   signed: boolean;
   finalized: boolean;
+  finalizedInvalid: boolean;
   rbf: boolean;
   dangerousSighashes: readonly string[];
 }
@@ -1654,7 +2433,10 @@ export interface PsbtOutputSummary {
   scriptKind: string;
   scriptLabel: string;
   address: string | null;
-  isOwnWallet: boolean;
+  /** True when untrusted BIP 32 / Taproot / MuSig2 metadata is attached (unverified without wallet). */
+  hasDerivationMetadata: boolean;
+  /** True when attached derivation pubkeys provably do not match the output's locking script. */
+  derivationMismatch: boolean;
 }
 
 export interface PsbtAnalysis {
@@ -1663,127 +2445,360 @@ export interface PsbtAnalysis {
   finalizedInputs: number;
   missingUtxoInputs: number;
   totalIn: number | null;
-  totalOut: number;
-  /** Sum of outputs carrying wallet derivation metadata, when any output has it. */
-  walletChangeOut: number;
-  externalOut: number;
-  hasWalletChangeInfo: boolean;
+  totalOut: number | null;
+  totalsInvalid: boolean;
   fee: number | null;
-  /** Exact finalized vsize when finalized, else estimated finalized vsize. */
-  vsize: number;
+  /** Exact finalized vsize, estimated finalized vsize, or null when spend paths are unknown. */
+  vsize: number | null;
   vsizeEstimated: boolean;
   feeRate: number | null;
   rbfSignaled: boolean;
+  /** True only when every prevout is present, verified/consistent, and totals are valid. */
+  canRunPrivacy: boolean;
   warnings: readonly PsbtWarning[];
   inputs: readonly PsbtInputSummary[];
   outputs: readonly PsbtOutputSummary[];
-  /** Reconstructed Esplora-shaped Transaction for `checkPrivacy` (valid even with missing prevouts). */
+  /** Reconstructed Esplora-shaped Transaction for `checkPrivacy` (only read when `canRunPrivacy`). */
   esploraTx: Transaction;
 }
 
-/** Counts signature witness/scriptsig items needed for one input to estimate finalized weight (WU). */
-function estimateInputWeight(inp: PsbtInput, utxo: TxOutputData | null): number {
-  const baseOverhead = 41 * 4; // 32 txid + 4 vout + 1 scriptSigLen + 4 sequence = 41 non-witness bytes
-  if (inp.finalized) {
+/** Recognizes simple Tapscript single-key or k-of-n OP_CHECKSIG/OP_CHECKSIGADD leaves for sizing. */
+function parseSimpleTapscriptThreshold(script: Uint8Array): { m: number; n: number } | null {
+  // Single key: <32-byte x-only pubkey> OP_CHECKSIG
+  if (script.length === 34 && script[0] === 0x20 && script[33] === 0xac) {
+    return { m: 1, n: 1 };
+  }
+  // k-of-n CHECKSIGADD: <32> OP_CHECKSIG (<32> OP_CHECKSIGADD)* OP_m (OP_NUMEQUAL | OP_GREATERTHANOREQUAL)
+  if (script.length < 36 || script[0] !== 0x20 || script[33] !== 0xac) return null;
+  let off = 34;
+  let n = 1;
+  while (off + 34 <= script.length - 2 && script[off] === 0x20 && script[off + 33] === 0xba) {
+    off += 34;
+    n++;
+  }
+  if (off !== script.length - 2) return null;
+  const opM = script[off] ?? 0;
+  const opCmp = script[off + 1] ?? 0;
+  if (opCmp !== 0x9c && opCmp !== 0xa2) return null; // OP_NUMEQUAL / OP_GREATERTHANOREQUAL
+  const m = opM >= 0x51 && opM <= 0x60 ? opM - 0x50 : -1;
+  return m >= 1 && m <= n ? { m, n } : null;
+}
+
+interface InputWeightEstimate {
+  /** Non-witness bytes * 4. */
+  baseWu: number;
+  /** Witness bytes (0 for non-SegWit inputs; caller adds 1 byte for empty witness if tx is SegWit). */
+  witnessBytes: number;
+  isSegwit: boolean;
+}
+
+/** Estimates base WU and witness bytes for one input, or returns null when spend path is unknown. */
+function estimateInputWeight(
+  inp: PsbtInput,
+  utxo: TxOutputData | null,
+  verifiedRedeem: Uint8Array | null,
+  verifiedWitness: Uint8Array | null,
+): InputWeightEstimate | null {
+  const emptyBaseWu = 41 * 4; // 32 txid + 4 vout + 1 scriptSigLen + 4 sequence
+  if (inp.finalized && !inp.finalizedInvalid) {
     const scriptSigBytes = inp.finalScriptSigHex ? inp.finalScriptSigHex.length / 2 : 0;
-    const base = (32 + 4 + compactSizeLen(scriptSigBytes) + scriptSigBytes + 4) * 4;
-    if (!inp.finalScriptWitness || inp.finalScriptWitness.length === 0) return base;
+    const baseWu = (32 + 4 + compactSizeLen(scriptSigBytes) + scriptSigBytes + 4) * 4;
+    if (!inp.finalScriptWitness || inp.finalScriptWitness.length === 0) {
+      return { baseWu, witnessBytes: 0, isSegwit: false };
+    }
     let witnessBytes = compactSizeLen(inp.finalScriptWitness.length);
     for (const itemHex of inp.finalScriptWitness) {
       const len = itemHex.length / 2;
       witnessBytes += compactSizeLen(len) + len;
     }
-    return base + witnessBytes;
+    return { baseWu, witnessBytes, isSegwit: true };
   }
-  const kind = utxo ? classify(utxo.scriptHex).kind : "nonstandard";
+
+  if (utxo === null) return null;
+  const kind = classify(utxo.scriptHex).kind;
+
   if (kind === "p2tr") {
-    // Key-path spend: 1 witness item of 64-byte Schnorr sig -> 1 + 1 + 64 = 66 witness bytes.
-    return baseOverhead + 66;
+    if (inp.tapKeySig !== null) {
+      const sigLen = inp.tapKeySig.sigHex.length / 2;
+      return {
+        baseWu: emptyBaseWu,
+        witnessBytes: 1 + compactSizeLen(sigLen) + sigLen,
+        isSegwit: true,
+      };
+    }
+    if (inp.tapLeafScripts.length > 0 || inp.tapScriptSigs.length > 0) {
+      if (inp.tapLeafScripts.length !== 1) return null;
+      const leaf = inp.tapLeafScripts[0];
+      if (!leaf) return null;
+      const leafBytes = fromHex(leaf.scriptHex);
+      if (!leafBytes) return null;
+      const thresh = parseSimpleTapscriptThreshold(leafBytes);
+      if (!thresh) return null;
+      const cbLen = leaf.controlBlockHex.length / 2;
+      const stackItems = thresh.n + 2;
+      const witnessBytes =
+        compactSizeLen(stackItems) +
+        thresh.m * 65 +
+        (thresh.n - thresh.m) * 1 +
+        compactSizeLen(leafBytes.length) +
+        leafBytes.length +
+        compactSizeLen(cbLen) +
+        cbLen;
+      return { baseWu: emptyBaseWu, witnessBytes, isSegwit: true };
+    }
+    // Standard key-path spend: 1 witness item of 64-byte Schnorr sig -> 1 + 1 + 64 = 66 witness bytes.
+    return { baseWu: emptyBaseWu, witnessBytes: 66, isSegwit: true };
   }
+
   if (kind === "p2wpkh") {
-    // Witness: 2 items (72-byte DER sig + 33-byte pubkey) -> 1 + 73 + 34 = 108 witness bytes.
-    return baseOverhead + 108;
+    // 2 items (72-byte DER sig + 33-byte pubkey) -> 1 + 73 + 34 = 108 witness bytes.
+    return { baseWu: emptyBaseWu, witnessBytes: 108, isSegwit: true };
   }
+
   if (kind === "p2wsh") {
-    const wsLen = inp.witnessScriptHex ? inp.witnessScriptHex.length / 2 : 71;
-    const m = inp.multisig ? inp.multisig[0] : 1;
-    // Witness: dummy OP_0 (1) + m * (1 + 72) + compactSize(wsLen) + wsLen + itemCount(1)
-    const witnessBytes = 1 + 1 + m * 73 + compactSizeLen(wsLen) + wsLen;
-    return baseOverhead + witnessBytes;
+    if (!verifiedWitness) return null;
+    const ms = parseBareMultisig(verifiedWitness);
+    if (!ms) return null;
+    const wsLen = verifiedWitness.length;
+    const witnessBytes = compactSizeLen(ms.m + 2) + 1 + ms.m * 73 + compactSizeLen(wsLen) + wsLen;
+    return { baseWu: emptyBaseWu, witnessBytes, isSegwit: true };
   }
+
   if (kind === "p2sh") {
-    const rsBytes = inp.redeemScriptHex ? fromHex(inp.redeemScriptHex) : null;
-    const rsKind = rsBytes ? classify(inp.redeemScriptHex ?? "").kind : null;
+    if (!verifiedRedeem) return null;
+    const rsKind = classify(toHex(verifiedRedeem)).kind;
     if (rsKind === "p2wpkh") {
-      // Nested P2SH-P2WPKH: 23-byte scriptSig (22-byte push + 1 len) + 108 witness bytes = 364 WU.
-      return (32 + 4 + 1 + 23 + 4) * 4 + 108;
+      // Nested P2SH-P2WPKH: 23-byte scriptSig + 108 witness bytes.
+      return { baseWu: (32 + 4 + 1 + 23 + 4) * 4, witnessBytes: 108, isSegwit: true };
     }
     if (rsKind === "p2wsh") {
-      const wsLen = inp.witnessScriptHex ? inp.witnessScriptHex.length / 2 : 71;
-      const m = inp.multisig ? inp.multisig[0] : 1;
-      const witnessBytes = 1 + 1 + m * 73 + compactSizeLen(wsLen) + wsLen;
-      return (32 + 4 + 1 + 35 + 4) * 4 + witnessBytes;
+      if (!verifiedWitness) return null;
+      const ms = parseBareMultisig(verifiedWitness);
+      if (!ms) return null;
+      const wsLen = verifiedWitness.length;
+      const witnessBytes = compactSizeLen(ms.m + 2) + 1 + ms.m * 73 + compactSizeLen(wsLen) + wsLen;
+      return { baseWu: (32 + 4 + 1 + 35 + 4) * 4, witnessBytes, isSegwit: true };
     }
-    const rsLen = rsBytes ? rsBytes.length : 71;
-    const m = inp.multisig ? inp.multisig[0] : 1;
-    const scriptSigLen = 1 + m * 73 + (rsLen < 76 ? 1 : 2) + rsLen;
-    return (32 + 4 + compactSizeLen(scriptSigLen) + scriptSigLen + 4) * 4;
+    const ms = parseBareMultisig(verifiedRedeem);
+    if (!ms) return null;
+    const rsLen = verifiedRedeem.length;
+    const pushPrefix = rsLen < 76 ? 1 : rsLen <= 0xff ? 2 : 3;
+    const scriptSigLen = 1 + ms.m * 73 + pushPrefix + rsLen;
+    return {
+      baseWu: (32 + 4 + compactSizeLen(scriptSigLen) + scriptSigLen + 4) * 4,
+      witnessBytes: 0,
+      isSegwit: false,
+    };
   }
+
   if (kind === "p2pkh") {
     // Legacy P2PKH: ~107-byte scriptSig (72 sig + 33 pubkey + pushes) -> 592 WU.
-    return (32 + 4 + 1 + 107 + 4) * 4;
+    return { baseWu: (32 + 4 + 1 + 107 + 4) * 4, witnessBytes: 0, isSegwit: false };
   }
+
   if (kind === "anchor") {
-    return baseOverhead + 1;
+    return { baseWu: emptyBaseWu, witnessBytes: 0, isSegwit: true };
   }
-  // Conservative default (P2WPKH-equivalent) when prevout script is unknown.
-  return baseOverhead + 108;
+
+  return null;
 }
 
 function estimatePsbtVsize(
   psbt: ParsedPsbt,
   resolvedUtxos: readonly (TxOutputData | null)[],
-): { vsize: number; estimated: boolean } {
+  verifiedRedeems: readonly (Uint8Array | null)[],
+  verifiedWitnesses: readonly (Uint8Array | null)[],
+): { vsize: number | null; estimated: boolean } {
   if (psbt.finalizedTx) {
     return { vsize: psbt.finalizedTx.vsize, estimated: false };
   }
-  let anySegwit = false;
-  let weight =
-    (4 + 4 + compactSizeLen(psbt.inputs.length) + compactSizeLen(psbt.outputs.length)) * 4;
+  const estimates: InputWeightEstimate[] = [];
   for (let i = 0; i < psbt.inputs.length; i++) {
     const inp = psbt.inputs[i];
-    const utxo = resolvedUtxos[i] ?? null;
     if (!inp) continue;
-    const kind = utxo ? classify(utxo.scriptHex).kind : null;
-    if (
-      kind === "p2wpkh" ||
-      kind === "p2wsh" ||
-      kind === "p2tr" ||
-      kind === "anchor" ||
-      inp.hasWitnessUtxo ||
-      inp.witnessScriptHex !== null ||
-      inp.finalScriptWitness !== null ||
-      inp.tapInternalKeyHex !== null ||
-      inp.tapKeySig !== null ||
-      (kind === "p2sh" &&
-        inp.redeemScriptHex !== null &&
-        (classify(inp.redeemScriptHex).kind === "p2wpkh" ||
-          classify(inp.redeemScriptHex).kind === "p2wsh"))
-    ) {
-      anySegwit = true;
-    }
-    weight += estimateInputWeight(inp, utxo);
+    const est = estimateInputWeight(
+      inp,
+      resolvedUtxos[i] ?? null,
+      verifiedRedeems[i] ?? null,
+      verifiedWitnesses[i] ?? null,
+    );
+    if (est === null) return { vsize: null, estimated: true };
+    estimates.push(est);
   }
+
+  const anySegwit = estimates.some((e) => e.isSegwit);
+  let weight =
+    (4 + 4 + compactSizeLen(psbt.inputs.length) + compactSizeLen(psbt.outputs.length)) * 4;
   if (anySegwit) weight += 2; // SegWit marker + flag (2 witness bytes = 2 WU)
+
+  for (const est of estimates) {
+    weight += est.baseWu;
+    if (anySegwit) {
+      // Every input in a SegWit tx serializes a witness stack; non-witness inputs emit 1 byte `0x00`.
+      weight += est.witnessBytes > 0 ? est.witnessBytes : 1;
+    }
+  }
   for (const o of psbt.outputs) {
     weight += (8 + compactSizeLen(o.script.length) + o.script.length) * 4;
   }
   return { vsize: Math.ceil(weight / 4), estimated: true };
 }
 
+/** Checks whether any derivation pubkey binds to a verifiable output script (without EC math). */
+function checkOutputDerivationMatch(
+  out: PsbtOutput,
+  verifiedRedeem: Uint8Array | null,
+  verifiedWitness: Uint8Array | null,
+): boolean {
+  if (out.bip32Derivations.length === 0) return false;
+  const spk = out.script;
+  const kind = classify(out.scriptHex).kind;
+
+  const hasHash160Match = (expected20: Uint8Array): boolean =>
+    out.bip32Derivations.some((d) => {
+      const pk = fromHex(d.pubkey);
+      return (
+        pk !== null && (pk.length === 33 || pk.length === 65) && bytesEqual(hash160(pk), expected20)
+      );
+    });
+
+  const scriptContainsKey = (script: Uint8Array): boolean => {
+    const scriptHex = toHex(script);
+    return out.bip32Derivations.some((d) => scriptHex.includes(d.pubkey));
+  };
+
+  if (kind === "p2pkh") return !hasHash160Match(spk.subarray(3, 23));
+  if (kind === "p2wpkh") return !hasHash160Match(spk.subarray(2, 22));
+  if (kind === "p2wsh" && verifiedWitness !== null) {
+    return !scriptContainsKey(verifiedWitness);
+  }
+  if (kind === "p2sh" && verifiedRedeem !== null) {
+    const rKind = classify(toHex(verifiedRedeem)).kind;
+    if (rKind === "p2wpkh") return !hasHash160Match(verifiedRedeem.subarray(2, 22));
+    if (rKind === "p2wsh" && verifiedWitness !== null) return !scriptContainsKey(verifiedWitness);
+    if (rKind !== "p2wsh") return !scriptContainsKey(verifiedRedeem);
+  }
+  if (kind === "p2tr") {
+    // Plain non-Taproot BIP32_DERIVATION (33/65-byte keys) on a P2TR output without matching internal key
+    // or a TAP_BIP32_DERIVATION with no leaf hashes that disagrees with TAP_INTERNAL_KEY is a mismatch.
+    if (out.tapInternalKeyHex !== null) {
+      const anyKeyPathMatch = out.bip32Derivations.some((d) => {
+        if (d.leafHashes && d.leafHashes.length > 0) return true;
+        return d.pubkey === out.tapInternalKeyHex;
+      });
+      if (!anyKeyPathMatch) return true;
+    } else if (out.bip32Derivations.every((d) => d.pubkey.length !== 64)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function evaluateInputSigning(
+  inp: PsbtInput,
+  utxo: TxOutputData | null,
+  scriptKind: string,
+  commitments: ScriptCommitmentResult,
+  isFinalValid: boolean,
+  presentSigCount: number,
+): { sigCount: number; sigTarget: number | null; musig2Tracking: boolean; satisfied: boolean } {
+  if (isFinalValid) {
+    return { sigCount: 1, sigTarget: 1, musig2Tracking: false, satisfied: true };
+  }
+  if (scriptKind === "anchor") {
+    return { sigCount: 0, sigTarget: 0, musig2Tracking: false, satisfied: true };
+  }
+  if (utxo === null) {
+    return { sigCount: presentSigCount, sigTarget: null, musig2Tracking: false, satisfied: false };
+  }
+  const spk = utxo.script;
+  const verifiedMs =
+    (commitments.verifiedWitnessScript
+      ? parseBareMultisig(commitments.verifiedWitnessScript)
+      : null) ??
+    (commitments.verifiedRedeemScript ? parseBareMultisig(commitments.verifiedRedeemScript) : null);
+  const redeemKind = commitments.verifiedRedeemScript
+    ? classify(toHex(commitments.verifiedRedeemScript)).kind
+    : null;
+
+  if (scriptKind === "p2pkh" || scriptKind === "p2wpkh") {
+    const expected20 = scriptKind === "p2pkh" ? spk.subarray(3, 23) : spk.subarray(2, 22);
+    const matched = inp.partialSigs.filter((s) => {
+      const pk = fromHex(s.pubkey);
+      return pk !== null && bytesEqual(hash160(pk), expected20);
+    }).length;
+    return { sigCount: matched, sigTarget: 1, musig2Tracking: false, satisfied: matched >= 1 };
+  }
+  if (scriptKind === "p2sh" && redeemKind === "p2wpkh" && commitments.verifiedRedeemScript) {
+    const expected20 = commitments.verifiedRedeemScript.subarray(2, 22);
+    const matched = inp.partialSigs.filter((s) => {
+      const pk = fromHex(s.pubkey);
+      return pk !== null && bytesEqual(hash160(pk), expected20);
+    }).length;
+    return { sigCount: matched, sigTarget: 1, musig2Tracking: false, satisfied: matched >= 1 };
+  }
+  if (verifiedMs !== null) {
+    const allowedKeys = new Set(verifiedMs.pubkeys.map((pk) => toHex(pk)));
+    const matched = inp.partialSigs.filter((s) => allowedKeys.has(s.pubkey)).length;
+    return {
+      sigCount: matched,
+      sigTarget: verifiedMs.m,
+      musig2Tracking: false,
+      satisfied: matched >= verifiedMs.m,
+    };
+  }
+  if (scriptKind === "p2tr") {
+    const rawTapKey = inp.tapKeySig ? fromHex(inp.tapKeySig.sigHex) : null;
+    if (rawTapKey !== null && parseSchnorrSig(rawTapKey).valid) {
+      return { sigCount: 1, sigTarget: 1, musig2Tracking: false, satisfied: true };
+    }
+    if (inp.musig2ParticipantPubkeys.length > 0) {
+      const matchedAgg = inp.musig2ParticipantPubkeys.find(
+        (m) => inp.tapInternalKeyHex === null || m.aggPubkey.slice(2) === inp.tapInternalKeyHex,
+      );
+      if (matchedAgg) {
+        const participantSet = new Set(matchedAgg.participants);
+        const matchedParticipants = new Set(
+          inp.musig2PartialSigEntries
+            .filter(
+              (ps) =>
+                ps.aggPubkey === matchedAgg.aggPubkey &&
+                ps.leafHash === null &&
+                participantSet.has(ps.participantPubkey),
+            )
+            .map((ps) => ps.participantPubkey),
+        );
+        // MuSig2 partial sigs still need aggregation into tapKeySig before finalization.
+        return {
+          sigCount: matchedParticipants.size,
+          sigTarget: matchedAgg.participants.length,
+          musig2Tracking: true,
+          satisfied: false,
+        };
+      }
+      return {
+        sigCount: presentSigCount,
+        sigTarget: null,
+        musig2Tracking: false,
+        satisfied: false,
+      };
+    }
+    if (inp.tapLeafScripts.length > 0 || inp.tapScriptSigs.length > 0) {
+      return {
+        sigCount: inp.tapScriptSigs.length,
+        sigTarget: null,
+        musig2Tracking: false,
+        satisfied: false,
+      };
+    }
+    return { sigCount: 0, sigTarget: 1, musig2Tracking: false, satisfied: false };
+  }
+  return { sigCount: presentSigCount, sigTarget: null, musig2Tracking: false, satisfied: false };
+}
+
 /**
- * Computes signing progress, fee/vsize estimates, safety warnings, wallet-change breakdown, and an
- * Esplora-shaped Transaction for the privacy check. `fetchedPrevouts` holds optional user-requested
+ * Computes signing progress, fee/vsize estimates, safety warnings, and an Esplora-shaped
+ * Transaction for the local privacy check. `fetchedPrevouts` holds optional user-requested
  * prevouts keyed by input index.
  */
 export function analyzePsbt(
@@ -1793,34 +2808,85 @@ export function analyzePsbt(
 ): PsbtAnalysis {
   const warnings: PsbtWarning[] = [];
   const resolvedUtxos: (TxOutputData | null)[] = [];
+  const verifiedRedeems: (Uint8Array | null)[] = [];
+  const verifiedWitnesses: (Uint8Array | null)[] = [];
   const inputSummaries: PsbtInputSummary[] = [];
+
   let signedInputs = 0;
   let finalizedInputs = 0;
   let missingUtxoInputs = 0;
-  let sumIn = 0;
+  let sumInBig = 0n;
   let rbfSignaled = false;
+  let anySignaturePresent = false;
+  let anyUtxoContradictory = false;
+  let anyUtxoInvalid = false;
+  let anyCommitmentError = false;
+  let anyFinalizedInvalid = false;
+  let anyInvalidFetchedValue = false;
+
+  const seenOutpoints = new Set<string>();
+  let hasDuplicateOutpoint = false;
 
   const seenDangerousSighashes = new Set<string>();
   let anySegwitMissingNonWitness = false;
+  let anyUninspectedFinalSighash = false;
 
   for (const inp of psbt.inputs) {
-    const fetched = fetchedPrevouts.get(inp.index) ?? null;
+    const outpointKey = `${inp.txid}:${inp.vout}`;
+    if (seenOutpoints.has(outpointKey)) hasDuplicateOutpoint = true;
+    seenOutpoints.add(outpointKey);
+
+    const fetchedRaw = fetchedPrevouts.get(inp.index) ?? null;
+    const fetched =
+      fetchedRaw !== null &&
+      Number.isSafeInteger(fetchedRaw.value) &&
+      fetchedRaw.value >= 0 &&
+      BigInt(fetchedRaw.value) <= MAX_SATS
+        ? fetchedRaw
+        : null;
+    if (fetchedRaw !== null && fetched === null) anyInvalidFetchedValue = true;
+
     const utxo = inp.utxo ?? fetched;
-    const utxoSource: PsbtInputSummary["utxoSource"] = inp.utxo
-      ? "embedded"
-      : fetched
-        ? "fetched"
-        : "missing";
+    const utxoSource: PsbtInputSummary["utxoSource"] =
+      inp.utxo === null
+        ? fetched === null
+          ? "missing"
+          : "fetched"
+        : inp.embeddedUtxoKind === "non_witness_utxo"
+          ? "non_witness_utxo"
+          : "witness_utxo";
     resolvedUtxos.push(utxo);
 
     if (utxo === null) missingUtxoInputs++;
-    else sumIn += utxo.value;
+    else sumInBig += BigInt(utxo.value);
 
     const sc = utxo ? classify(utxo.scriptHex) : { kind: "nonstandard" as const, label: "Unknown" };
     const address = utxo ? scriptToAddress(utxo.script, network) : null;
-    const isTaproot = sc.kind === "p2tr";
+    const isTaproot =
+      sc.kind === "p2tr" ||
+      (utxo === null &&
+        (inp.tapKeySig !== null ||
+          inp.tapScriptSigs.length > 0 ||
+          inp.tapLeafScripts.length > 0 ||
+          inp.tapInternalKeyHex !== null ||
+          inp.tapMerkleRootHex !== null));
+
+    const redeemBytes = inp.redeemScriptHex ? fromHex(inp.redeemScriptHex) : null;
+    const witnessBytes = inp.witnessScriptHex ? fromHex(inp.witnessScriptHex) : null;
+    const commitments = verifyScriptCommitments(utxo?.script ?? null, redeemBytes, witnessBytes);
+    verifiedRedeems.push(commitments.verifiedRedeemScript);
+    verifiedWitnesses.push(commitments.verifiedWitnessScript);
+    for (const err of commitments.errors) {
+      anyCommitmentError = true;
+      warnings.push({
+        severity: "danger",
+        code: "script_commitment_mismatch",
+        message: `Input #${inp.index}: ${err}.`,
+      });
+    }
 
     if (inp.nonWitnessTxidMismatch) {
+      anyUtxoContradictory = true;
       warnings.push({
         severity: "danger",
         code: "utxo_txid_mismatch",
@@ -1828,6 +2894,7 @@ export function analyzePsbt(
       });
     }
     if (inp.nonWitnessVoutOob) {
+      anyUtxoContradictory = true;
       warnings.push({
         severity: "danger",
         code: "utxo_vout_oob",
@@ -1835,63 +2902,162 @@ export function analyzePsbt(
       });
     }
     if (inp.utxoMismatch) {
+      anyUtxoContradictory = true;
       warnings.push({
         severity: "danger",
         code: "utxo_mismatch",
-        message: `Input #${inp.index}'s WITNESS_UTXO and NON_WITNESS_UTXO disagree on amount or script.`,
+        message: `Input #${inp.index}'s WITNESS_UTXO disagrees with its txid-verified NON_WITNESS_UTXO.`,
       });
     }
 
+    // Check BIP 174 UTXO verification rules for WITNESS_UTXO-only inputs.
+    if (utxo !== null && utxoSource === "witness_utxo") {
+      const redeemKind = commitments.verifiedRedeemScript
+        ? classify(toHex(commitments.verifiedRedeemScript)).kind
+        : null;
+      const isNativeSegwitV0 = sc.kind === "p2wpkh" || sc.kind === "p2wsh";
+      const isNestedSegwitV0 =
+        sc.kind === "p2sh" && (redeemKind === "p2wpkh" || redeemKind === "p2wsh");
+      const isSegwitV1Plus =
+        sc.kind === "p2tr" || sc.kind === "anchor" || sc.kind === "witness-unknown";
+
+      if (isNativeSegwitV0 || isNestedSegwitV0) {
+        if (!inp.finalized) anySegwitMissingNonWitness = true;
+      } else if (!isSegwitV1Plus) {
+        anyUtxoInvalid = true;
+        warnings.push({
+          severity: "danger",
+          code: "legacy_witness_utxo_only",
+          message: `Input #${inp.index} spends a non-SegWit (or unverified P2SH) output with only WITNESS_UTXO and no previous transaction — its amount is unverified and can be forged.`,
+        });
+      }
+    }
+
+    // Re-check finalized input once fetched prevout is known.
+    const hasFinalField = inp.finalScriptSigHex !== null || inp.finalScriptWitness !== null;
+    const finSigBytes = inp.finalScriptSigHex ? fromHex(inp.finalScriptSigHex) : null;
+    const finWitBytes = inp.finalScriptWitness
+      ? inp.finalScriptWitness.map((h) => fromHex(h) ?? new Uint8Array(0))
+      : null;
+    const finalCheck = hasFinalField ? inspectFinalizedInput(finSigBytes, finWitBytes, utxo) : null;
+    const isFinalValid = finalCheck !== null && finalCheck.valid;
+    const isFinalInvalid = finalCheck !== null && !finalCheck.valid;
+    if (isFinalInvalid) {
+      anyFinalizedInvalid = true;
+      warnings.push({
+        severity: "danger",
+        code: "incomplete_final_input",
+        message: `Input #${inp.index} has incomplete or invalid finalized data: ${finalCheck.incompleteReason ?? "unrecognized spend layout"}`,
+      });
+    }
+    if (finalCheck?.uninspected) anyUninspectedFinalSighash = true;
+
+    // Inspect sighashes across declared sighashType, partial sigs, Taproot sigs, and finalized inputs.
     const dangerous: string[] = [];
-    if (inp.sighashType !== null && isDangerousSighash(inp.sighashType, isTaproot)) {
-      const name = inp.sighashName ?? `0x${inp.sighashType.toString(16)}`;
-      dangerous.push(name);
-      seenDangerousSighashes.add(name);
+    const recordSighash = (flag: number, taprootFlag: boolean) => {
+      const sh = sighashName(flag, taprootFlag);
+      if (isDangerousSighash(flag, taprootFlag) || sh.nonStandard) {
+        dangerous.push(sh.name);
+        seenDangerousSighashes.add(sh.name);
+      }
+    };
+
+    if (inp.sighashType !== null) {
+      recordSighash(inp.sighashType, isTaproot);
     }
     for (const s of inp.partialSigs) {
-      if (isDangerousSighash(s.sighashByte, false)) {
-        dangerous.push(s.sighashName);
-        seenDangerousSighashes.add(s.sighashName);
+      const rawSig = fromHex(s.sigHex);
+      if (!rawSig || !parseDerSig(rawSig).valid) {
+        warnings.push({
+          severity: "danger",
+          code: "invalid_signature_encoding",
+          message: `Input #${inp.index} contains a partial ECDSA signature with invalid DER encoding.`,
+        });
+      }
+      recordSighash(s.sighashByte, false);
+      if (inp.sighashType !== null && s.sighashByte !== inp.sighashType) {
+        warnings.push({
+          severity: "danger",
+          code: "sighash_mismatch",
+          message: `Input #${inp.index} partial signature sighash (${s.sighashName}) disagrees with declared PSBT_IN_SIGHASH_TYPE (${inp.sighashName ?? inp.sighashType}).`,
+        });
       }
     }
-    if (inp.tapKeySig && isDangerousSighash(inp.tapKeySig.sighashByte, true)) {
-      dangerous.push(inp.tapKeySig.sighashName);
-      seenDangerousSighashes.add(inp.tapKeySig.sighashName);
+    if (inp.tapKeySig) {
+      const rawSig = fromHex(inp.tapKeySig.sigHex);
+      const schnorr = rawSig
+        ? parseSchnorrSig(rawSig)
+        : { valid: false, sighashByte: 0, invalidReason: "Invalid hex" };
+      if (!schnorr.valid) {
+        warnings.push({
+          severity: "danger",
+          code: "invalid_signature_encoding",
+          message: `Input #${inp.index} Taproot key-path signature is invalid: ${schnorr.invalidReason ?? "invalid encoding"}.`,
+        });
+      }
+      recordSighash(inp.tapKeySig.sighashByte, true);
+      if (inp.sighashType !== null && inp.tapKeySig.sighashByte !== inp.sighashType) {
+        warnings.push({
+          severity: "danger",
+          code: "sighash_mismatch",
+          message: `Input #${inp.index} Taproot key-path sighash disagrees with declared PSBT_IN_SIGHASH_TYPE.`,
+        });
+      }
     }
     for (const s of inp.tapScriptSigs) {
-      if (isDangerousSighash(s.sighashByte, true)) {
-        dangerous.push(s.sighashName);
-        seenDangerousSighashes.add(s.sighashName);
+      const rawSig = fromHex(s.sigHex);
+      const schnorr = rawSig
+        ? parseSchnorrSig(rawSig)
+        : { valid: false, sighashByte: 0, invalidReason: "Invalid hex" };
+      if (!schnorr.valid) {
+        warnings.push({
+          severity: "danger",
+          code: "invalid_signature_encoding",
+          message: `Input #${inp.index} Taproot script-path signature is invalid: ${schnorr.invalidReason ?? "invalid encoding"}.`,
+        });
+      }
+      recordSighash(s.sighashByte, true);
+      if (inp.sighashType !== null && s.sighashByte !== inp.sighashType) {
+        warnings.push({
+          severity: "danger",
+          code: "sighash_mismatch",
+          message: `Input #${inp.index} Taproot script-path sighash disagrees with declared PSBT_IN_SIGHASH_TYPE.`,
+        });
+      }
+    }
+    if (finalCheck !== null) {
+      for (const reason of finalCheck.invalidSigReasons) {
+        warnings.push({
+          severity: "danger",
+          code: "invalid_signature_encoding",
+          message: `Input #${inp.index}: ${reason}`,
+        });
+      }
+      for (const obs of finalCheck.observedSighashes) {
+        recordSighash(obs.flag, obs.taproot);
       }
     }
 
-    if (
-      !inp.finalized &&
-      inp.hasWitnessUtxo &&
-      !inp.hasNonWitnessUtxo &&
-      (sc.kind === "p2wpkh" || sc.kind === "p2wsh")
-    ) {
-      anySegwitMissingNonWitness = true;
-    }
-
-    const sigCount =
+    // Separate present signatures from satisfiable spend-path threshold counts.
+    const presentSigCount =
       inp.partialSigs.length +
       (inp.tapKeySig ? 1 : 0) +
       inp.tapScriptSigs.length +
       inp.musig2PartialSigs;
-    const sigTarget = inp.multisig
-      ? inp.multisig[0]
-      : inp.musig2ParticipantPubkeys[0]
-        ? inp.musig2ParticipantPubkeys[0].participants.length
-        : inp.tapLeafScripts.length > 0 && inp.tapKeySig === null
-          ? null
-          : 1;
-    const signed =
-      inp.finalized ||
-      inp.tapKeySig !== null ||
-      (sigTarget === null ? sigCount > 0 : sigCount >= sigTarget);
-    if (signed) signedInputs++;
-    if (inp.finalized) finalizedInputs++;
+
+    if (presentSigCount > 0 || isFinalValid) anySignaturePresent = true;
+
+    const { sigCount, sigTarget, musig2Tracking, satisfied } = evaluateInputSigning(
+      inp,
+      utxo,
+      sc.kind,
+      commitments,
+      isFinalValid,
+      presentSigCount,
+    );
+
+    if (satisfied) signedInputs++;
+    if (isFinalValid) finalizedInputs++;
     const rbf = inp.sequence < 0xffff_fffe;
     if (rbf) rbfSignaled = true;
 
@@ -1903,49 +3069,96 @@ export function analyzePsbt(
       scriptLabel: sc.label,
       address,
       sigCount,
+      presentSigCount,
       sigTarget,
-      signed,
-      finalized: inp.finalized,
+      musig2Tracking,
+      signed: satisfied,
+      finalized: isFinalValid,
+      finalizedInvalid: isFinalInvalid,
       rbf,
       dangerousSighashes: [...new Set(dangerous)],
     });
   }
 
-  let totalOut = 0;
-  let walletChangeOut = 0;
-  let externalOut = 0;
-  let hasWalletChangeInfo = false;
-  let opReturnBurn = 0;
+  let sumOutBig = 0n;
+  let opReturnBurnBig = 0n;
   const outputSummaries: PsbtOutputSummary[] = [];
 
   for (const out of psbt.outputs) {
-    totalOut += out.value;
+    sumOutBig += BigInt(out.value);
     const sc = classify(out.scriptHex);
     const address = scriptToAddress(out.script, network);
-    const isOwnWallet =
+
+    const outRedeem = out.redeemScriptHex ? fromHex(out.redeemScriptHex) : null;
+    const outWitness = out.witnessScriptHex ? fromHex(out.witnessScriptHex) : null;
+    const outCommitments = verifyScriptCommitments(out.script, outRedeem, outWitness);
+    for (const err of outCommitments.errors) {
+      anyCommitmentError = true;
+      warnings.push({
+        severity: "danger",
+        code: "script_commitment_mismatch",
+        message: `Output #${out.index}: ${err}.`,
+      });
+    }
+
+    const hasDerivationMetadata =
       out.bip32Derivations.length > 0 ||
       out.tapInternalKeyHex !== null ||
       out.musig2ParticipantPubkeys.length > 0;
-    if (isOwnWallet) {
-      hasWalletChangeInfo = true;
-      walletChangeOut += out.value;
-    } else {
-      externalOut += out.value;
+    const derivationMismatch = checkOutputDerivationMatch(
+      out,
+      outCommitments.verifiedRedeemScript,
+      outCommitments.verifiedWitnessScript,
+    );
+    if (derivationMismatch) {
+      warnings.push({
+        severity: "caution",
+        code: "derivation_mismatch",
+        message: `Output #${out.index} carries derivation metadata that does not match its locking script — do not treat it as your change.`,
+      });
     }
-    if (sc.kind === "op_return" && out.value > 0) opReturnBurn += out.value;
+    if (sc.kind === "op_return" && out.value > 0) opReturnBurnBig += BigInt(out.value);
     outputSummaries.push({
       index: out.index,
       value: out.value,
       scriptKind: sc.kind,
       scriptLabel: sc.label,
       address,
-      isOwnWallet,
+      hasDerivationMetadata,
+      derivationMismatch,
     });
   }
 
-  const totalIn = missingUtxoInputs === 0 && psbt.inputs.length > 0 ? sumIn : null;
+  let totalsInvalid = false;
+  if (hasDuplicateOutpoint) {
+    totalsInvalid = true;
+    warnings.push({
+      severity: "danger",
+      code: "duplicate_outpoint",
+      message:
+        "Duplicate input outpoint detected — this transaction spends the same coin twice and cannot be mined.",
+    });
+  }
+  if (sumInBig > MAX_SATS || sumOutBig > MAX_SATS || anyInvalidFetchedValue) {
+    totalsInvalid = true;
+    warnings.push({
+      severity: "danger",
+      code: "value_overflow",
+      message: "Input or output totals exceed the 21 million BTC money supply limit.",
+    });
+  }
+
+  const totalOut = sumOutBig <= MAX_SATS ? Number(sumOutBig) : null;
+  const inputsTrustedForFee =
+    missingUtxoInputs === 0 &&
+    psbt.inputs.length > 0 &&
+    !totalsInvalid &&
+    !anyUtxoContradictory &&
+    !anyUtxoInvalid;
+  const totalIn = inputsTrustedForFee ? Number(sumInBig) : null;
+
   let fee: number | null = null;
-  if (totalIn !== null) {
+  if (totalIn !== null && totalOut !== null) {
     if (totalIn < totalOut) {
       warnings.push({
         severity: "danger",
@@ -1958,8 +3171,13 @@ export function analyzePsbt(
     }
   }
 
-  const { vsize, estimated: vsizeEstimated } = estimatePsbtVsize(psbt, resolvedUtxos);
-  const feeRate = fee !== null && vsize > 0 ? fee / vsize : null;
+  const { vsize, estimated: vsizeEstimated } = estimatePsbtVsize(
+    psbt,
+    resolvedUtxos,
+    verifiedRedeems,
+    verifiedWitnesses,
+  );
+  const feeRate = fee !== null && vsize !== null && vsize > 0 ? fee / vsize : null;
 
   if (psbt.locktimeConflict) {
     warnings.push({
@@ -1976,6 +3194,14 @@ export function analyzePsbt(
       message: `Non-standard or partial sighash flag present (${[...seenDangerousSighashes].join(", ")}): verify carefully before signing.`,
     });
   }
+  if (anyUninspectedFinalSighash) {
+    warnings.push({
+      severity: "caution",
+      code: "uninspected_final_sighash",
+      message:
+        "One or more finalized inputs use a custom script or lack UTXO context; sighash flags could not be fully verified.",
+    });
+  }
   if (feeRate !== null && feeRate > 100) {
     warnings.push({
       severity: "caution",
@@ -1983,18 +3209,18 @@ export function analyzePsbt(
       message: `High ${vsizeEstimated ? "estimated " : ""}fee rate (${formatFeeRate(feeRate)} sat/vB). Double-check amounts before signing.`,
     });
   }
-  if (fee !== null && totalOut > 0 && fee > totalOut * 0.1 && fee >= 10_000) {
+  if (fee !== null && totalOut !== null && totalOut > 0 && fee > totalOut * 0.1 && fee >= 10_000) {
     warnings.push({
       severity: "caution",
       code: "high_fee_share",
       message: `Fee is ${((fee / totalOut) * 100).toFixed(1)}% of total output value.`,
     });
   }
-  if (opReturnBurn > 0) {
+  if (opReturnBurnBig > 0n) {
     warnings.push({
       severity: "caution",
       code: "op_return_burn",
-      message: `An OP_RETURN output burns ${groupDigits(opReturnBurn)} sats permanently.`,
+      message: `An OP_RETURN output burns ${opReturnBurnBig <= MAX_SATS ? groupDigits(Number(opReturnBurnBig)) : opReturnBurnBig.toString()} sats permanently.`,
     });
   }
   if (anySegwitMissingNonWitness) {
@@ -2002,30 +3228,56 @@ export function analyzePsbt(
       severity: "caution",
       code: "segwit_missing_non_witness_utxo",
       message:
-        "SegWit v0 input carries only WITNESS_UTXO without NON_WITNESS_UTXO; some hardware wallets require the full previous transaction to verify input amounts.",
+        "SegWit v0 (native or nested P2SH) input carries only WITNESS_UTXO without NON_WITNESS_UTXO; some hardware wallets require the full previous transaction to verify input amounts.",
     });
   }
-  if (psbt.txVersion === 3 && vsize > 10_000) {
-    warnings.push({
-      severity: "caution",
-      code: "truc_vsize",
-      message:
-        "Version 3 (TRUC) transactions are limited to 10 000 vB (1 000 vB if spending an unconfirmed v3 parent).",
-    });
+  if (psbt.txVersion === 3 && vsize !== null) {
+    if (vsize > 10_000) {
+      warnings.push({
+        severity: "danger",
+        code: "truc_vsize",
+        message: "Version 3 (TRUC) transactions cannot exceed 10 000 vB.",
+      });
+    } else if (vsize > 1_000) {
+      warnings.push({
+        severity: "caution",
+        code: "truc_vsize",
+        message:
+          "Over 1 000 vB: allowed for a v3 (TRUC) parent, but exceeds the 1 000 vB limit if spending an unconfirmed v3 output.",
+      });
+    }
   }
 
   let status: PsbtRoleStatus;
-  if (psbt.finalizedTx !== null) {
+  if (
+    psbt.inputs.length > 0 &&
+    finalizedInputs === psbt.inputs.length &&
+    !anyFinalizedInvalid &&
+    psbt.finalizedTx !== null
+  ) {
     status = "finalized";
-  } else if (missingUtxoInputs > 0 && signedInputs === 0) {
-    status = "needs_utxos";
-  } else if (psbt.inputs.length > 0 && signedInputs === psbt.inputs.length) {
+  } else if (
+    psbt.inputs.length > 0 &&
+    signedInputs === psbt.inputs.length &&
+    !anyFinalizedInvalid
+  ) {
     status = "ready_to_finalize";
-  } else if (signedInputs > 0 || finalizedInputs > 0) {
+  } else if (anySignaturePresent) {
     status = "partially_signed";
+  } else if (missingUtxoInputs > 0) {
+    status = "needs_utxos";
   } else {
     status = "unsigned";
   }
+
+  const canRunPrivacy =
+    psbt.inputs.length > 0 &&
+    psbt.outputs.length > 0 &&
+    missingUtxoInputs === 0 &&
+    !totalsInvalid &&
+    !anyUtxoContradictory &&
+    !anyUtxoInvalid &&
+    !anyCommitmentError;
 
   // Reconstruct an Esplora-shaped Transaction so `checkPrivacy` can analyze the PSBT locally.
   const toEsploraOut = (u: TxOutputData): Vout => {
@@ -2053,14 +3305,15 @@ export function analyzePsbt(
   const esploraVout: Vout[] = psbt.outputs.map((o) =>
     toEsploraOut({ value: o.value, script: o.script, scriptHex: o.scriptHex }),
   );
+  const fallbackSize = vsize ?? 0;
   const esploraTx: Transaction = {
     txid: psbt.finalizedTx?.txid ?? psbt.unsignedTxid,
     version: psbt.txVersion,
     locktime: psbt.locktime,
     vin: esploraVin,
     vout: esploraVout,
-    size: psbt.finalizedTx?.size ?? vsize,
-    weight: psbt.finalizedTx?.weight ?? vsize * 4,
+    size: psbt.finalizedTx?.size ?? fallbackSize,
+    weight: psbt.finalizedTx?.weight ?? fallbackSize * 4,
     ...(fee === null ? {} : { fee }),
     status: { confirmed: false },
   };
@@ -2072,14 +3325,13 @@ export function analyzePsbt(
     missingUtxoInputs,
     totalIn,
     totalOut,
-    walletChangeOut,
-    externalOut,
-    hasWalletChangeInfo,
+    totalsInvalid,
     fee,
     vsize,
     vsizeEstimated,
     feeRate,
     rbfSignaled,
+    canRunPrivacy,
     warnings,
     inputs: inputSummaries,
     outputs: outputSummaries,

@@ -6,7 +6,7 @@ import { fromHex, reversed, toHex } from "../timestamp/hashes";
 import DecodePage from "./DecodePage";
 
 let sent: { url: string; method: string | undefined; body: unknown }[];
-let services: Record<string, () => Response>;
+let services: Record<string, (init?: RequestInit) => Response | Promise<Response>>;
 
 beforeEach(() => {
   clearApiCache();
@@ -15,7 +15,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     sent.push({ url, method: init?.method, body: init?.body });
     const handler = services[url];
-    return handler ? handler() : Response.json({ error: "unexpected" }, { status: 500 });
+    return handler ? handler(init) : Response.json({ error: "unexpected" }, { status: 500 });
   });
 });
 
@@ -39,7 +39,13 @@ const cat = (...parts: Uint8Array[]): Uint8Array => {
   return out;
 };
 
-const cs = (n: number): Uint8Array => new Uint8Array([n]);
+const cs = (n: number): Uint8Array => {
+  if (n < 0xfd) return new Uint8Array([n]);
+  const b = new Uint8Array(3);
+  b[0] = 0xfd;
+  new DataView(b.buffer).setUint16(1, n, true);
+  return b;
+};
 const u32 = (n: number): Uint8Array => {
   const b = new Uint8Array(4);
   new DataView(b.buffer).setUint32(0, n >>> 0, true);
@@ -68,14 +74,37 @@ const P2WPKH_2 = hex("0014aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 const P2TR = hex("512079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
 const PREV_TXID = "11".repeat(32);
 
-function makeSamplePsbt(opts: { withUtxo?: boolean; finalized?: boolean } = {}): Uint8Array {
+function makeSamplePsbt(
+  opts: { withUtxo?: boolean; finalized?: boolean; inputs?: number } = {},
+): Uint8Array {
+  const count = opts.inputs ?? 1;
+  const vinParts: Uint8Array[] = [];
+  const inMaps: Uint8Array[] = [];
+  for (let i = 0; i < count; i++) {
+    const txidBytes = new Uint8Array(32).fill(0x11);
+    txidBytes[0] = i & 0xff;
+    txidBytes[1] = (i >> 8) & 0xff;
+    vinParts.push(
+      count === 1 ? reversed(hex(PREV_TXID)) : txidBytes,
+      u32(i),
+      cs(0),
+      u32(0xffff_fffd),
+    );
+    const entries: Uint8Array[] = [];
+    if (opts.withUtxo !== false) {
+      const utxo = cat(u64(100_000), cs(P2TR.length), P2TR);
+      entries.push(kv(0x01, new Uint8Array(0), utxo));
+    }
+    if (opts.finalized) {
+      const sig = new Uint8Array(64).fill(0xcd);
+      entries.push(kv(0x08, new Uint8Array(0), cat(cs(1), cs(sig.length), sig)));
+    }
+    inMaps.push(map(...entries));
+  }
   const unsigned = cat(
     u32(2),
-    cs(1),
-    reversed(hex(PREV_TXID)),
-    u32(0),
-    cs(0),
-    u32(0xffff_fffd),
+    cs(count),
+    ...vinParts,
     cs(2),
     u64(80_000),
     cs(P2WPKH_1.length),
@@ -85,19 +114,10 @@ function makeSamplePsbt(opts: { withUtxo?: boolean; finalized?: boolean } = {}):
     P2WPKH_2,
     u32(0),
   );
-  const inEntries: Uint8Array[] = [];
-  if (opts.withUtxo !== false) {
-    const utxo = cat(u64(100_000), cs(P2TR.length), P2TR);
-    inEntries.push(kv(0x01, new Uint8Array(0), utxo));
-  }
-  if (opts.finalized) {
-    const sig = new Uint8Array(64).fill(0xcd);
-    inEntries.push(kv(0x08, new Uint8Array(0), cat(cs(1), cs(sig.length), sig)));
-  }
   return cat(
     hex("70736274ff"),
     map(kv(0x00, new Uint8Array(0), unsigned)),
-    map(...inEntries),
+    ...inMaps,
     map(),
     map(),
   );
@@ -105,15 +125,27 @@ function makeSamplePsbt(opts: { withUtxo?: boolean; finalized?: boolean } = {}):
 
 const text = (el: HTMLElement) => (el.textContent ?? "").replaceAll("\u202F", " ");
 
+function submitBox(el: HTMLElement, value: string) {
+  const ta = el.querySelector<HTMLTextAreaElement>("textarea");
+  const btn = el.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (!ta || !btn) throw new Error("missing form");
+  ta.value = value;
+  ta.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  btn.click();
+  flush();
+}
+
 describe("PSBT decoding on /decode", () => {
-  it("decodes Base64 and Hex PSBTs locally with zero network requests and switches address networks", () => {
+  it("decodes Base64 and Hex PSBTs locally with zero network requests, no URL hash, and switches networks", async () => {
     const raw = makeSamplePsbt({ withUtxo: true });
     for (const encoded of [toBase64(raw), toHex(raw)]) {
       sent = [];
-      const el = mount(() => <DecodePage />, `/decode#${encodeURIComponent(encoded)}`);
-      flush();
+      const el = mount(() => <DecodePage />, "/decode");
+      submitBox(el, encoded);
+      await vi.waitFor(() => expect(text(el)).toContain("PSBT v0"));
       expect(sent).toStrictEqual([]);
-      expect(text(el)).toContain("PSBT v0");
+      expect(window.location.hash).toBe("");
       expect(text(el)).toContain("Decoded locally in your browser");
       expect(text(el)).toContain("500 sats");
       expect(text(el)).toContain("bc1qw508d6qe");
@@ -127,6 +159,30 @@ describe("PSBT decoding on /decode", () => {
       flush();
       expect(text(el)).toContain("bcrt1qw508d6qe");
       expect(sent).toStrictEqual([]);
+    }
+  });
+
+  it("never sends damaged or wrapped PSBTs to /app/decode or /app/tx/check (S-2, F-1, F-6)", async () => {
+    const validB64 = toBase64(makeSamplePsbt({ withUtxo: true }));
+    const cases = [
+      `"${validB64}"`,
+      `${validB64},`,
+      `{"psbt": "${validB64}"}`,
+      `psbt:${validB64}`,
+      "70736274ff0",
+      "70736274ffZZ",
+      "cHNidP8%2BAAA=",
+      "cHNidP8=foo",
+    ];
+    for (const sample of cases) {
+      sent = [];
+      const el = mount(() => <DecodePage />, "/decode");
+      submitBox(el, sample);
+      await vi.waitFor(() =>
+        expect(el.querySelector(".psbt") !== null || text(el).includes("PSBT")).toBe(true),
+      );
+      expect(sent).toStrictEqual([]);
+      expect(window.location.hash).toBe("");
     }
   });
 
@@ -147,11 +203,11 @@ describe("PSBT decoding on /decode", () => {
         },
       ]);
 
-    const el = mount(() => <DecodePage />, `/decode#${encodeURIComponent(toBase64(raw))}`);
-    flush();
+    const el = mount(() => <DecodePage />, "/decode");
+    submitBox(el, toBase64(raw));
+    await vi.waitFor(() => expect(text(el)).toContain("Look up missing inputs"));
     expect(sent).toStrictEqual([]);
     expect(text(el)).toContain("Missing input amounts");
-    expect(text(el)).toContain("Look up missing inputs");
 
     const btn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
       b.textContent?.includes("Look up missing inputs"),
@@ -165,15 +221,81 @@ describe("PSBT decoding on /decode", () => {
     expect(prevoutReq?.body).toBe(JSON.stringify([{ txid: PREV_TXID, vout: 0 }]));
   });
 
+  it("asks the user to pick the exact chain when multiple testnet chains are served and never falls back to mainnet (S-4, F-7)", async () => {
+    const raw = makeSamplePsbt({ withUtxo: true, finalized: true });
+    services["/app/config"] = () =>
+      Response.json({
+        networks: ["mainnet", "signet", "testnet4"],
+        version: "0.5.0",
+        broadcast: true,
+      });
+
+    const el = mount(() => <DecodePage />, "/decode");
+    submitBox(el, toBase64(raw));
+    await vi.waitFor(() => expect(text(el)).toContain("Open in Broadcast"));
+
+    // Switch to Testnet / Signet
+    const testBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__net-btn")].find(
+      (b) => b.textContent === "Testnet / Signet",
+    );
+    testBtn?.click();
+    flush();
+
+    const broadcastBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find(
+      (b) => b.textContent?.includes("Open in Broadcast"),
+    );
+    broadcastBtn?.click();
+    await vi.waitFor(() => expect(text(el)).toContain("Pick chain for Broadcast"));
+    expect(text(el)).toContain("Signet");
+    expect(text(el)).toContain("Testnet4");
+
+    // Switch to Regtest (not served) -> must refuse, NEVER fall back to mainnet!
+    const regBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__net-btn")].find(
+      (b) => b.textContent === "Regtest",
+    );
+    regBtn?.click();
+    flush();
+    broadcastBtn?.click();
+    await vi.waitFor(() => expect(text(el)).toContain("No matching network is enabled"));
+  });
+
+  it("advances past 100 missing inputs even when the first 100 return null and offers a separate retry (S-10)", async () => {
+    const raw = makeSamplePsbt({ withUtxo: false, inputs: 105 });
+    let call = 0;
+    services["/app/config"] = () =>
+      Response.json({ networks: ["mainnet"], version: "0.5.0", broadcast: false });
+    services["/api/v1/prevouts"] = () => {
+      call++;
+      if (call === 1) return Response.json(Array.from({ length: 100 }, () => null));
+      return Response.json(Array.from({ length: 5 }, () => null));
+    };
+
+    const el = mount(() => <DecodePage />, "/decode");
+    submitBox(el, toBase64(raw));
+    await vi.waitFor(() => expect(text(el)).toContain("Look up missing inputs"));
+
+    const lookupBtn = () =>
+      [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
+        b.textContent?.includes("Look up"),
+      );
+    lookupBtn()?.click();
+    await vi.waitFor(() => expect(text(el)).toContain("Look up next 5 inputs"));
+    expect(text(el)).toContain("Retry 100 not found");
+
+    lookupBtn()?.click();
+    await vi.waitFor(() => expect(text(el)).toContain("Found 0 inputs of 5 on Mainnet"));
+    expect(call).toBe(2);
+  });
+
   it("extracts a finalized PSBT locally and checks broadcast config only on click", async () => {
     const raw = makeSamplePsbt({ withUtxo: true, finalized: true });
     services["/app/config"] = () =>
       Response.json({ networks: ["mainnet"], version: "0.5.0", broadcast: false });
 
-    const el = mount(() => <DecodePage />, `/decode#${encodeURIComponent(toBase64(raw))}`);
-    flush();
+    const el = mount(() => <DecodePage />, "/decode");
+    submitBox(el, toBase64(raw));
+    await vi.waitFor(() => expect(text(el)).toContain("Finalized transaction"));
     expect(sent).toStrictEqual([]);
-    expect(text(el)).toContain("Finalized transaction");
     expect(text(el)).toContain("Open in Broadcast");
 
     const btn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>

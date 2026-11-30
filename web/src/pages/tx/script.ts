@@ -242,18 +242,27 @@ export function classify(hex: string): ScriptClass {
   return { kind: "nonstandard", label: n === 0 ? "Empty script" : "Non-standard" };
 }
 
-/** `OP_m <pubkey>… OP_n OP_CHECKMULTISIG` with n keys: returns [m, n]. */
-function bareMultisig(b: Uint8Array): [number, number] | null {
+/** `OP_m <pubkey>… OP_n OP_CHECKMULTISIG` with n keys: returns m, n, and each pubkey slice. */
+export function parseBareMultisig(
+  b: Uint8Array,
+): { m: number; n: number; pubkeys: Uint8Array[] } | null {
   const m = (b[0] ?? 0) - 0x50;
   if (m < 1 || m > 16 || b.at(-1) !== 0xae) return null;
   let i = 1;
-  let keys = 0;
+  const pubkeys: Uint8Array[] = [];
   while (i < b.length - 2 && isPubkeyPush(b, i)) {
-    i += (b[i] ?? 0) + 1;
-    keys++;
+    const len = b[i] ?? 0;
+    pubkeys.push(b.subarray(i + 1, i + 1 + len));
+    i += len + 1;
   }
   const n = (b[i] ?? 0) - 0x50;
-  return i === b.length - 2 && n === keys && m <= n ? [m, n] : null;
+  return i === b.length - 2 && n === pubkeys.length && m <= n ? { m, n, pubkeys } : null;
+}
+
+/** `OP_m <pubkey>… OP_n OP_CHECKMULTISIG` with n keys: returns [m, n]. */
+function bareMultisig(b: Uint8Array): [number, number] | null {
+  const ms = parseBareMultisig(b);
+  return ms ? [ms.m, ms.n] : null;
 }
 
 /** The bytes an OP_RETURN output carries: every push after OP_RETURN, joined. */

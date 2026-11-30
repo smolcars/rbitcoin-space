@@ -1,6 +1,7 @@
 // What a search query is, from its form alone. Pure: nothing here fetches, and a pasted link is
 // only read for its path, never followed.
 import { type Recognised, recognise } from "../lib/address";
+import { mentionsPsbt } from "../pages/decode/psbt-detect";
 
 /** Longer input is not anything search can find; the field holds no more than this. */
 export const MAX_QUERY = 512;
@@ -47,16 +48,11 @@ const PAYMENT_FORMS: [RegExp, PaymentLabel][] = [
  * without a dotted domain are not payment strings.
  */
 export function payment(input: string): Query | null {
-  if (input.length > MAX_PAYMENT) return null;
   const text = input.trim();
-  const compact = text.replaceAll(/\s+/g, "");
-  if (
-    compact.length >= 10 &&
-    ((/^70736274ff[0-9a-f]*$/i.test(compact) && compact.length % 2 === 0) ||
-      /^cHNidP[89+/\-_][A-Za-z0-9+/\-_]*={0,2}$/.test(compact))
-  ) {
-    return { kind: "payment", label: "PSBT", text: compact };
-  }
+  // Fail closed on any PSBT-like text (even malformed or > MAX_PAYMENT) so it routes locally to
+  // /decode via history state and never reaches Lightning search or a URL query/fragment.
+  if (mentionsPsbt(text)) return { kind: "payment", label: "PSBT", text };
+  if (input.length > MAX_PAYMENT) return null;
   const bare = text.replace(/^lightning:(?:\/\/)?/i, "");
   // BOLT 12 may split a string with `+` and whitespace; the server joins it again.
   const joined = bare.replaceAll(/\+\s*/g, "");
@@ -98,7 +94,9 @@ const WRAPPING = /^[\s"'`<([{\u{2018}\u{201C}]+|[\s"'`>)\]}\u{2019}\u{201D}.,;]+
 
 /** Classifies a query, or null when it has no form search can find. */
 export function classify(input: string): Query | null {
-  const paid = payment(input.replaceAll(INVISIBLE, "").replaceAll(WRAPPING, ""));
+  const cleaned = input.replaceAll(INVISIBLE, "").trim();
+  if (mentionsPsbt(cleaned)) return { kind: "payment", label: "PSBT", text: cleaned };
+  const paid = payment(cleaned.replaceAll(WRAPPING, ""));
   if (paid) return paid;
   if (input.length > MAX_QUERY) return null;
   const q = input.replaceAll(INVISIBLE, "").replaceAll(WRAPPING, "");

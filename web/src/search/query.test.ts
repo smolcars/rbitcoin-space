@@ -390,7 +390,18 @@ describe("classify: payment strings go to the decoder", () => {
     expect(classify("7073 6274 ff01 0000")).toStrictEqual({
       kind: "payment",
       label: "PSBT",
-      text: "70736274ff010000",
+      text: "7073 6274 ff01 0000",
+    });
+    // Damaged / wrapped PSBTs still route locally to /decode rather than Lightning search
+    expect(classify("cHNidP8=foo")).toStrictEqual({
+      kind: "payment",
+      label: "PSBT",
+      text: "cHNidP8=foo",
+    });
+    expect(classify('{"psbt":"cHNidP8BAAoCAAAAAAAAAAAAAA=="}')).toStrictEqual({
+      kind: "payment",
+      label: "PSBT",
+      text: '{"psbt":"cHNidP8BAAoCAAAAAAAAAAAAAA=="}',
     });
   });
 

@@ -3,7 +3,16 @@
 // the string's claim: drawn as text, and a URL is never a link. A raw transaction is checked on the
 // server's first network (`POST /app/tx/check`) and drawn as the broadcast page draws it.
 import { useLocation, useNavigate } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  For,
+  Match,
+  onCleanup,
+  onSettled,
+  Show,
+  Switch,
+} from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Amount } from "../../components/Amount";
 import { CopyButton } from "../../components/CopyButton";
@@ -39,51 +48,92 @@ import {
   sats,
   splitHost,
 } from "./decode";
-import {
-  looksLikePsbt,
-  MAX_PSBT_BYTES,
-  parsePsbtBytes,
-  parsePsbtText,
-  type PsbtParseResult,
-} from "./psbt";
-import { PsbtResult } from "./PsbtResult";
+import type { PsbtParseResult } from "./psbt";
+import type { PsbtResult as PsbtResultComponent } from "./PsbtResult";
+import { mentionsPsbt } from "./psbt-detect";
 import { type Answer, ask, AskError, plan, read, TAG_NAMES } from "./service";
 import "./Decode.css";
 
-interface LoadedPsbtFile {
+/** Largest raw PSBT accepted (1 MB); text encodings up to 2 MB are checked before decoding. */
+const MAX_PSBT_FILE_BYTES = 2_000_016;
+
+interface LoadedPsbt {
   name: string;
   result: PsbtParseResult;
+  View?: typeof PsbtResultComponent;
 }
 
 export default function DecodePage() {
   usePageTitle(() => "Decode");
-  const location = useLocation();
+  const location = useLocation<{ psbt?: unknown }>();
   const navigate = useNavigate();
   const pasted = () => readFragment(location.hash).trim();
   const [text, setText] = createSignal(pasted());
-  const [psbtFile, setPsbtFile] = createSignal<LoadedPsbtFile | null>(null);
+  const [localPsbt, setLocalPsbt] = createSignal<LoadedPsbt | null>(null);
+  const [psbtLoading, setPsbtLoading] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
+  let formEl: HTMLFormElement | undefined;
+  let psbtReqGen = 0;
 
-  // Arriving again from search (or Back) puts that string in the box and clears any file view.
-  createEffect(pasted, (p) => {
-    setText(p);
-    if (p !== "") setPsbtFile(null);
+  onCleanup(() => {
+    psbtReqGen++;
   });
 
-  // Client-side PSBT decoding runs strictly in the browser (never hits `/app/tx/check` or `/app/decode`).
-  const localPsbt = createMemo<LoadedPsbtFile | null>(() => {
-    const file = psbtFile();
-    if (file !== null) return file;
-    const s = pasted();
-    if (s === "" || !looksLikePsbt(s)) return null;
-    return { name: "", result: parsePsbtText(s) };
+  const decodePsbtTextLocally = async (raw: string) => {
+    const mine = ++psbtReqGen;
+    setPsbtLoading(true);
+    setLocalPsbt(null);
+    try {
+      const mod = await import("./psbt");
+      if (mine !== psbtReqGen) return;
+      const result = mod.parsePsbtText(raw);
+      if (result.ok) {
+        const viewMod = await import("./PsbtResult");
+        if (mine !== psbtReqGen) return;
+        setLocalPsbt({ name: "", result, View: viewMod.PsbtResult });
+      } else {
+        setLocalPsbt({ name: "", result });
+      }
+    } catch {
+      if (mine !== psbtReqGen) return;
+      setLocalPsbt({
+        name: "",
+        result: { ok: false, code: "malformed", message: "Could not load the local PSBT decoder." },
+      });
+    } finally {
+      if (mine === psbtReqGen) setPsbtLoading(false);
+    }
+  };
+
+  // Arriving from global search hands PSBTs via history state (never the URL fragment).
+  createEffect(
+    () => location.state?.psbt,
+    (handed) => {
+      if (typeof handed !== "string" || handed.trim() === "") return;
+      const trimmed = handed.trim();
+      setText(trimmed);
+      void decodePsbtTextLocally(trimmed);
+    },
+  );
+
+  // Arriving via URL fragment (for invoices/offers/addresses, or a bookmarked `#psbt` link).
+  createEffect(pasted, (p) => {
+    if (p === "") return;
+    setText(p);
+    if (mentionsPsbt(p)) {
+      void decodePsbtTextLocally(p);
+    } else {
+      psbtReqGen++;
+      setPsbtLoading(false);
+      setLocalPsbt(null);
+    }
   });
 
   const [answer, { refetch }] = createRequest(
     () => {
-      if (psbtFile() !== null) return false;
+      if (localPsbt() !== null || psbtLoading()) return false;
       const s = pasted();
-      if (s === "" || looksLikePsbt(s)) return false;
+      if (s === "" || mentionsPsbt(s)) return false;
       return s;
     },
     async (s, signal): Promise<Decoded | TxAnswer> => {
@@ -106,9 +156,13 @@ export default function DecodePage() {
   );
 
   const openFile = async (file: File) => {
+    const mine = ++psbtReqGen;
+    setText("");
+    if (location.hash !== "") navigate(onNetwork("mainnet", paths.decode()), { replace: true });
     // Allow raw binary `.psbt` files (up to 1 MB) and Base64/Hex text `.psbt` files (up to 2 MB).
-    if (file.size > MAX_PSBT_BYTES * 2 + 16) {
-      setPsbtFile({
+    if (file.size > MAX_PSBT_FILE_BYTES) {
+      setPsbtLoading(false);
+      setLocalPsbt({
         name: file.name,
         result: {
           ok: false,
@@ -118,32 +172,95 @@ export default function DecodePage() {
       });
       return;
     }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const isBinaryMagic =
-      bytes.length >= 5 &&
-      bytes[0] === 0x70 &&
-      bytes[1] === 0x73 &&
-      bytes[2] === 0x62 &&
-      bytes[3] === 0x74 &&
-      bytes[4] === 0xff;
-    let result: PsbtParseResult;
-    if (isBinaryMagic) {
-      result = parsePsbtBytes(bytes, "file");
-    } else {
-      const asText = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-      result = looksLikePsbt(asText) ? parsePsbtText(asText) : parsePsbtBytes(bytes, "file");
+    setPsbtLoading(true);
+    setLocalPsbt(null);
+    try {
+      const [buf, mod] = await Promise.all([file.arrayBuffer(), import("./psbt")]);
+      if (mine !== psbtReqGen) return;
+      const bytes = new Uint8Array(buf);
+      const isBinaryMagic =
+        bytes.length >= 5 &&
+        bytes[0] === 0x70 &&
+        bytes[1] === 0x73 &&
+        bytes[2] === 0x62 &&
+        bytes[3] === 0x74 &&
+        bytes[4] === 0xff;
+      let result: PsbtParseResult;
+      if (isBinaryMagic) {
+        result = mod.parsePsbtBytes(bytes, "file");
+      } else {
+        const asText = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+        result = mentionsPsbt(asText)
+          ? mod.parsePsbtText(asText)
+          : mod.parsePsbtBytes(bytes, "file");
+      }
+      if (result.ok) {
+        const viewMod = await import("./PsbtResult");
+        if (mine !== psbtReqGen) return;
+        setLocalPsbt({ name: file.name, result, View: viewMod.PsbtResult });
+      } else {
+        setLocalPsbt({ name: file.name, result });
+      }
+    } catch {
+      if (mine !== psbtReqGen) return;
+      setLocalPsbt({
+        name: file.name,
+        result: {
+          ok: false,
+          code: "malformed",
+          message: "Could not read this file.",
+        },
+      });
+    } finally {
+      if (mine === psbtReqGen) setPsbtLoading(false);
     }
-    setPsbtFile({ name: file.name, result });
-    setText("");
-    if (location.hash !== "") navigate(onNetwork("mainnet", paths.decode()), { replace: true });
   };
+
+  // Handle `.psbt` file drops anywhere on the form (preventing browser tab navigation) and always
+  // clear drag highlighting even when plain text is dropped instead of a file.
+  onSettled(() => {
+    const el = formEl;
+    if (!el) return undefined;
+    const onDragOver = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) {
+        e.preventDefault();
+        setDragging(true);
+      }
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (!el.contains(e.relatedTarget as Node | null)) setDragging(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      setDragging(false);
+      const f = e.dataTransfer?.files[0];
+      if (!f) return;
+      e.preventDefault();
+      void openFile(f);
+    };
+    el.addEventListener("dragover", onDragOver);
+    el.addEventListener("dragleave", onDragLeave);
+    el.addEventListener("drop", onDrop);
+    return () => {
+      el.removeEventListener("dragover", onDragOver);
+      el.removeEventListener("dragleave", onDragLeave);
+      el.removeEventListener("drop", onDrop);
+    };
+  });
 
   const go = () => {
     const s = text().trim();
     if (s === "") return;
-    setPsbtFile(null);
+    if (mentionsPsbt(s)) {
+      // Never write PSBTs into the URL fragment (browser history sync) or send to the server.
+      if (location.hash !== "") navigate(onNetwork("mainnet", paths.decode()), { replace: true });
+      void decodePsbtTextLocally(s);
+      return;
+    }
+    psbtReqGen++;
+    setPsbtLoading(false);
+    setLocalPsbt(null);
     if (s === pasted()) {
-      if (!looksLikePsbt(s)) refetch();
+      refetch();
     } else {
       // On no network: `onNetwork` leaves the decoder's path as it is, under the base path.
       navigate(onNetwork("mainnet", paths.decode(s)));
@@ -154,6 +271,7 @@ export default function DecodePage() {
     <div class="wrap dec">
       <h1>Decode</h1>
       <form
+        ref={(el) => (formEl = el)}
         class={["panel dec__form", { "is-dragging": dragging() }]}
         novalidate
         onSubmit={(e) => {
@@ -172,18 +290,6 @@ export default function DecodePage() {
           autocapitalize="off"
           value={text()}
           onInput={(e) => setText(e.currentTarget.value)}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(e) => {
-            const f = e.dataTransfer?.files[0];
-            if (!f) return;
-            e.preventDefault();
-            setDragging(false);
-            void openFile(f);
-          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
@@ -211,7 +317,7 @@ export default function DecodePage() {
         </div>
       </form>
       <Show
-        when={pasted() !== "" || psbtFile() !== null}
+        when={pasted() !== "" || localPsbt() !== null || psbtLoading()}
         fallback={
           <p class="dec__line">
             Raw transactions, PSBTs (Base64, hex or .psbt file), BOLT 11 and 12, LNURL, Lightning
@@ -220,6 +326,9 @@ export default function DecodePage() {
         }
       >
         <Switch>
+          <Match when={psbtLoading()}>
+            <Loading label="Decoding PSBT locally" />
+          </Match>
           <Match when={localPsbt()}>
             {(loaded) => (
               <Show
@@ -234,12 +343,15 @@ export default function DecodePage() {
                   />
                 }
               >
-                {(ok) => (
-                  <PsbtResult
-                    psbt={ok() as Extract<PsbtParseResult, { ok: true }>}
-                    fileName={loaded().name || undefined}
-                  />
-                )}
+                {(ok) => {
+                  const View = loaded().View;
+                  return View ? (
+                    <View
+                      psbt={ok() as Extract<PsbtParseResult, { ok: true }>}
+                      fileName={loaded().name || undefined}
+                    />
+                  ) : null;
+                }}
               </Show>
             )}
           </Match>

@@ -48,7 +48,7 @@ export function describe(raw: string, network: Network, lightning = false): Read
 }
 
 export type Outcome =
-  | { kind: "go"; path: string }
+  | { kind: "go"; path: string; state?: unknown }
   | { kind: "missing"; query: Query | null }
   | { kind: "failed"; error: unknown };
 
@@ -75,7 +75,11 @@ export function probeOrder(hash: string, as: HashKind | null): [HashKind, HashKi
  */
 export async function resolve(query: Query | null, probe: Probe): Promise<Outcome> {
   if (query === null) return { kind: "missing", query };
-  if (query.kind === "payment") return { kind: "go", path: paths.decode(query.text) };
+  if (query.kind === "payment") {
+    return query.label === "PSBT"
+      ? { kind: "go", path: paths.decode(), state: { psbt: query.text } }
+      : { kind: "go", path: paths.decode(query.text) };
+  }
   if (query.kind === "height") return { kind: "go", path: paths.block(query.height) };
   if (query.kind === "address") return { kind: "go", path: paths.address(query.address.address) };
   if (query.kind === "node") return { kind: "go", path: paths.lightningNode(query.key) };

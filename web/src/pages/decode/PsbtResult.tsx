@@ -20,6 +20,7 @@ import {
   type Bip32Origin,
   type ParsedPsbt,
   type ProprietaryField,
+  type PsbtInputSummary,
   type PsbtRoleStatus,
   type TxOutputData,
   type UnknownField,
@@ -29,6 +30,10 @@ import "./Psbt.css";
 
 /** Server's cap on `POST /api/v1/prevouts` (`crates/server/src/transactions.rs`). */
 const MAX_PREVOUT_LOOKUP = 100;
+/** Initial and incremental card count per column so huge PSBTs stay responsive. */
+const PAGE_SIZE = 25;
+/** Maximum detail items rendered eagerly inside a `<More>` sublist. */
+const MAX_SUBLIST = 50;
 
 const ADDRESS_NETWORKS: readonly { id: AddressNetwork; label: string }[] = [
   { id: "mainnet", label: "Mainnet" },
@@ -53,13 +58,11 @@ function formatLocktime(locktime: number): string {
   return `Time ${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
-function matchServerNetwork(
-  wanted: AddressNetwork,
-  served: readonly Network[],
-): Network | undefined {
-  if (wanted === "mainnet") return served.includes("mainnet") ? "mainnet" : undefined;
-  if (wanted === "regtest") return served.includes("regtest") ? "regtest" : undefined;
-  return served.find((n) => n === "signet" || n === "testnet4" || n === "testnet5");
+/** Returns every served network that shares `wanted`'s address encoding family. */
+function matchingServerNetworks(wanted: AddressNetwork, served: readonly Network[]): Network[] {
+  if (wanted === "mainnet") return served.filter((n) => n === "mainnet");
+  if (wanted === "regtest") return served.filter((n) => n === "regtest");
+  return served.filter((n) => n === "signet" || n === "testnet4" || n === "testnet5");
 }
 
 function parsePrevoutReply(body: unknown): (TxOutputData | null)[] | null {
@@ -79,6 +82,7 @@ function parsePrevoutReply(body: unknown): (TxOutputData | null)[] | null {
       typeof val !== "number" ||
       !Number.isSafeInteger(val) ||
       val < 0 ||
+      val > 2_100_000_000_000_000 ||
       typeof spk !== "string"
     ) {
       return null;
@@ -90,6 +94,41 @@ function parsePrevoutReply(body: unknown): (TxOutputData | null)[] | null {
   return out;
 }
 
+function inputSigPill(s: PsbtInputSummary | undefined): {
+  label: string;
+  tone: "ok" | "partial" | "danger" | "idle";
+} {
+  if (!s) return { label: "Unsigned", tone: "idle" };
+  if (s.finalizedInvalid) return { label: "Invalid final data", tone: "danger" };
+  if (s.finalized) return { label: "Finalized", tone: "ok" };
+  if (s.musig2Tracking && s.sigTarget !== null) {
+    return {
+      label: `${s.sigCount} of ${s.sigTarget} MuSig2 partial sigs`,
+      tone: s.sigCount > 0 ? "partial" : "idle",
+    };
+  }
+  if (s.sigTarget !== null && s.sigTarget > 1) {
+    return {
+      label: `${s.sigCount} of ${s.sigTarget} sigs`,
+      tone: s.signed ? "ok" : s.sigCount > 0 ? "partial" : "idle",
+    };
+  }
+  if (s.signed) return { label: "Signed", tone: "ok" };
+  if (s.sigTarget === null && s.presentSigCount > 0) {
+    return {
+      label: `${plural(s.presentSigCount, "sig")} (threshold unknown)`,
+      tone: "partial",
+    };
+  }
+  if (s.presentSigCount > 0) {
+    return {
+      label: `${plural(s.presentSigCount, "sig")} (unmatched)`,
+      tone: "partial",
+    };
+  }
+  return { label: "Unsigned", tone: "idle" };
+}
+
 export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefined }) {
   const navigate = useNavigate();
   const [netChoice, setNetChoice] = createSignal<AddressNetwork | undefined>();
@@ -97,49 +136,125 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
 
   // Opt-in prevout lookup state (strictly user-initiated; never runs on mount).
   const [fetchedPrevouts, setFetchedPrevouts] = createSignal<Map<number, TxOutputData>>(new Map());
+  const [attemptedPrevouts, setAttemptedPrevouts] = createSignal<Set<number>>(new Set());
+  const [lookupChain, setLookupChain] = createSignal<Network | undefined>();
+  const [lookupChoices, setLookupChoices] = createSignal<readonly Network[]>([]);
   const [lookupBusy, setLookupBusy] = createSignal(false);
   const [lookupError, setLookupError] = createSignal<string | undefined>();
   const [lookupNote, setLookupNote] = createSignal<string | undefined>();
+
+  // Opt-in broadcast handoff state (strictly user-initiated; never runs on mount).
   const [broadcastNote, setBroadcastNote] = createSignal<string | undefined>();
+  const [broadcastChoices, setBroadcastChoices] = createSignal<readonly Network[]>([]);
+
+  // Card pagination so huge PSBTs (thousands of inputs/outputs) stay responsive.
+  const [inShown, setInShown] = createSignal(PAGE_SIZE);
+  const [outShown, setOutShown] = createSignal(PAGE_SIZE);
 
   let lookupAbort: AbortController | undefined;
-  onCleanup(() => lookupAbort?.abort());
+  let broadcastGen = 0;
+  onCleanup(() => {
+    lookupAbort?.abort();
+    broadcastGen++;
+  });
+
+  const resetLookupAndBroadcast = () => {
+    lookupAbort?.abort();
+    broadcastGen++;
+    setFetchedPrevouts(new Map<number, TxOutputData>());
+    setAttemptedPrevouts(new Set<number>());
+    setLookupChain(undefined);
+    setLookupChoices([]);
+    setLookupBusy(false);
+    setLookupError(undefined);
+    setLookupNote(undefined);
+    setBroadcastNote(undefined);
+    setBroadcastChoices([]);
+  };
 
   // Reset per-PSBT state whenever a new PSBT is decoded.
   createEffect(
     () => props.psbt,
     () => {
-      lookupAbort?.abort();
       setNetChoice(undefined);
-      setFetchedPrevouts(new Map());
-      setLookupBusy(false);
-      setLookupError(undefined);
-      setLookupNote(undefined);
-      setBroadcastNote(undefined);
+      setInShown(PAGE_SIZE);
+      setOutShown(PAGE_SIZE);
+      resetLookupAndBroadcast();
     },
   );
 
   const selectNetwork = (next: AddressNetwork) => {
     if (next === addressNet()) return;
-    lookupAbort?.abort();
     setNetChoice(next);
-    setFetchedPrevouts(new Map());
-    setLookupBusy(false);
-    setLookupError(undefined);
-    setLookupNote(undefined);
-    setBroadcastNote(undefined);
+    resetLookupAndBroadcast();
   };
 
   const analysis = createMemo(() => analyzePsbt(props.psbt, addressNet(), fetchedPrevouts()));
   const privacy = createMemo(() =>
-    analysis().missingUtxoInputs === 0 &&
-    props.psbt.inputs.length > 0 &&
-    props.psbt.outputs.length > 0
-      ? checkPrivacy(analysis().esploraTx)
-      : null,
+    analysis().canRunPrivacy ? checkPrivacy(analysis().esploraTx) : null,
   );
 
-  const lookupMissingPrevouts = async () => {
+  const missingInputs = createMemo(() =>
+    props.psbt.inputs.filter((inp) => inp.utxo === null && !fetchedPrevouts().has(inp.index)),
+  );
+  const unattemptedMissing = createMemo(() =>
+    missingInputs().filter((inp) => !attemptedPrevouts().has(inp.index)),
+  );
+  const missedInputs = createMemo(() =>
+    missingInputs().filter((inp) => attemptedPrevouts().has(inp.index)),
+  );
+
+  const runPrevoutBatch = async (
+    target: Network,
+    batchSource: readonly { index: number; txid: string; vout: number }[],
+    ctrl: AbortController,
+  ) => {
+    const batch = batchSource.slice(0, MAX_PREVOUT_LOOKUP);
+    if (batch.length === 0) return;
+
+    const res = await fetch(`${apiBase(target)}/v1/prevouts`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(batch.map((i) => ({ txid: i.txid, vout: i.vout }))),
+      signal: ctrl.signal,
+    });
+    if (ctrl.signal.aborted) return;
+    if (!res.ok) {
+      setLookupError(`Lookup failed (HTTP ${res.status}) on ${NETWORK_NAMES[target]}.`);
+      return;
+    }
+    const parsed = parsePrevoutReply(await res.json());
+    if (ctrl.signal.aborted) return;
+    if (!parsed || parsed.length !== batch.length) {
+      setLookupError("The server returned an unexpected prevout response.");
+      return;
+    }
+    const nextFetched = new Map(fetchedPrevouts());
+    const nextAttempted = new Set(attemptedPrevouts());
+    let found = 0;
+    for (let k = 0; k < batch.length; k++) {
+      const inp = batch[k];
+      const u = parsed[k];
+      if (inp) {
+        nextAttempted.add(inp.index);
+        if (u) {
+          nextFetched.set(inp.index, u);
+          found++;
+        }
+      }
+    }
+    setLookupChain(target);
+    setFetchedPrevouts(nextFetched);
+    setAttemptedPrevouts(nextAttempted);
+    const remainingUnchecked = Math.max(0, batchSource.length - batch.length);
+    const moreNote =
+      remainingUnchecked > 0 ? ` (${groupDigits(remainingUnchecked)} unchecked remaining)` : "";
+    setLookupNote(
+      `Found ${plural(found, "input")} of ${groupDigits(batch.length)} on ${NETWORK_NAMES[target]}${moreNote}.`,
+    );
+  };
+
+  const lookupMissingPrevouts = async (explicitChain?: Network, retryMisses = false) => {
     lookupAbort?.abort();
     const ctrl = new AbortController();
     lookupAbort = ctrl;
@@ -147,54 +262,28 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
     setLookupError(undefined);
     setLookupNote(undefined);
     try {
-      const config = await fetchConfig();
-      if (ctrl.signal.aborted) return;
-      const target = config ? matchServerNetwork(addressNet(), config.networks) : undefined;
+      let target = explicitChain ?? lookupChain();
       if (!target) {
-        setLookupError(
-          `This server does not index ${ADDRESS_NETWORKS.find((n) => n.id === addressNet())?.label ?? addressNet()}. Switch network above if this PSBT belongs to another chain.`,
-        );
-        return;
-      }
-      const missing = props.psbt.inputs.filter(
-        (inp) => inp.utxo === null && !fetchedPrevouts().has(inp.index),
-      );
-      const batch = missing.slice(0, MAX_PREVOUT_LOOKUP);
-      if (batch.length === 0) return;
-
-      const res = await fetch(`${apiBase(target)}/v1/prevouts`, {
-        method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify(batch.map((i) => ({ txid: i.txid, vout: i.vout }))),
-        signal: ctrl.signal,
-      });
-      if (ctrl.signal.aborted) return;
-      if (!res.ok) {
-        setLookupError(`Lookup failed (HTTP ${res.status}) on ${NETWORK_NAMES[target]}.`);
-        return;
-      }
-      const parsed = parsePrevoutReply(await res.json());
-      if (ctrl.signal.aborted) return;
-      if (!parsed || parsed.length !== batch.length) {
-        setLookupError("The server returned an unexpected prevout response.");
-        return;
-      }
-      const next = new Map(fetchedPrevouts());
-      let found = 0;
-      for (let k = 0; k < batch.length; k++) {
-        const inp = batch[k];
-        const u = parsed[k];
-        if (inp && u) {
-          next.set(inp.index, u);
-          found++;
+        const config = await fetchConfig();
+        if (ctrl.signal.aborted) return;
+        const matches = config ? matchingServerNetworks(addressNet(), config.networks) : [];
+        if (matches.length === 0) {
+          setLookupChoices([]);
+          setLookupError(
+            `This server does not index ${ADDRESS_NETWORKS.find((n) => n.id === addressNet())?.label ?? addressNet()}. Switch network above if this PSBT belongs to another chain.`,
+          );
+          return;
         }
+        if (matches.length > 1) {
+          setLookupChoices(matches);
+          return;
+        }
+        target = matches[0];
       }
-      setFetchedPrevouts(next);
-      const truncatedNote =
-        missing.length > batch.length ? ` (first ${MAX_PREVOUT_LOOKUP} checked)` : "";
-      setLookupNote(
-        `Found ${plural(found, "input")} of ${groupDigits(batch.length)} on ${NETWORK_NAMES[target]}${truncatedNote}.`,
-      );
+      setLookupChoices([]);
+      if (!target) return;
+      const source = retryMisses ? missedInputs() : unattemptedMissing();
+      await runPrevoutBatch(target, source, ctrl);
     } catch (e) {
       if (ctrl.signal.aborted) return;
       setLookupError(e instanceof Error ? e.message : "Could not reach the server.");
@@ -203,27 +292,47 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
     }
   };
 
-  const openInBroadcast = async () => {
+  const openInBroadcast = async (explicitChain?: Network) => {
     const fin = props.psbt.finalizedTx;
     if (!fin) return;
+    const mine = ++broadcastGen;
     setBroadcastNote(undefined);
+
     const config = await fetchConfig();
+    if (mine !== broadcastGen) return;
     if (!config) {
+      setBroadcastChoices([]);
       setBroadcastNote("Could not read this server's configuration.");
       return;
     }
     if (!config.broadcast) {
+      setBroadcastChoices([]);
       setBroadcastNote("This server has broadcasting disabled; copy the raw hex instead.");
       return;
     }
-    const target = matchServerNetwork(addressNet(), config.networks) ?? config.networks[0];
-    if (!target) {
+    const matches = matchingServerNetworks(addressNet(), config.networks);
+    if (explicitChain !== undefined) {
+      if (!matches.includes(explicitChain)) {
+        setBroadcastNote("That network is no longer enabled on this server.");
+        return;
+      }
+      setBroadcastChoices([]);
+      navigate(onNetwork(explicitChain, paths.push()), { state: { hex: fin.hex } });
+      return;
+    }
+    if (matches.length === 0) {
+      setBroadcastChoices([]);
       setBroadcastNote("No matching network is enabled on this server.");
       return;
     }
-    navigate(onNetwork(target, paths.push()), {
-      state: JSON.stringify({ hex: fin.hex }),
-    });
+    if (matches.length > 1) {
+      setBroadcastChoices(matches);
+      return;
+    }
+    const target = matches[0];
+    if (!target) return;
+    setBroadcastChoices([]);
+    navigate(onNetwork(target, paths.push()), { state: { hex: fin.hex } });
   };
 
   const signingLine = () => {
@@ -238,6 +347,19 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
     if (props.psbt.locktime > 0) parts.push(formatLocktime(props.psbt.locktime));
     return parts.join(" · ");
   };
+
+  const feeMissingReason = () => {
+    const a = analysis();
+    if (props.psbt.inputs.length === 0) return "No inputs";
+    if (a.missingUtxoInputs > 0) return `${plural(a.missingUtxoInputs, "input")} missing amount`;
+    if (a.totalsInvalid) return "Invalid totals or duplicate input";
+    if (a.totalIn === null) return "Unverified or contradictory UTXO";
+    return "Outputs exceed inputs";
+  };
+
+  const outputsWithMetaCount = createMemo(
+    () => analysis().outputs.filter((o) => o.hasDerivationMetadata).length,
+  );
 
   return (
     <article class="dec-result psbt" aria-label="Decoded PSBT">
@@ -273,25 +395,31 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
           <dt>{analysis().vsizeEstimated ? "Fee (est.)" : "Fee"}</dt>
           <dd>
             <Show
-              when={analysis().fee !== null && analysis().feeRate !== null}
+              when={analysis().fee !== null}
               fallback={
                 <>
                   <span class="tx-summary__value">{MISSING}</span>
-                  <span class="tx-summary__sub">
-                    {analysis().missingUtxoInputs > 0
-                      ? `${plural(analysis().missingUtxoInputs, "input")} missing amount`
-                      : "Outputs exceed inputs"}
-                  </span>
+                  <span class="tx-summary__sub">{feeMissingReason()}</span>
                 </>
               }
             >
               <>
                 <span class="tx-summary__value">
-                  {analysis().vsizeEstimated ? "~" : ""}
-                  <FeeRate rate={analysis().feeRate ?? 0} />
+                  <Show
+                    when={analysis().feeRate !== null}
+                    fallback={<Sats sats={analysis().fee ?? 0} />}
+                  >
+                    {analysis().vsizeEstimated ? "~" : ""}
+                    <FeeRate rate={analysis().feeRate ?? 0} />
+                  </Show>
                 </span>
                 <span class="tx-summary__sub">
-                  <Sats sats={analysis().fee ?? 0} />
+                  <Show
+                    when={analysis().feeRate !== null}
+                    fallback="Fee rate unavailable (custom spend path)"
+                  >
+                    <Sats sats={analysis().fee ?? 0} />
+                  </Show>
                 </span>
               </>
             </Show>
@@ -302,15 +430,14 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
           <dt>Outputs</dt>
           <dd>
             <span class="tx-summary__value">
-              <Amount sats={analysis().totalOut} wrap />
+              <Show when={analysis().totalOut !== null} fallback={MISSING}>
+                <Amount sats={analysis().totalOut ?? 0} />
+              </Show>
             </span>
             <span class="tx-summary__sub">
-              <Show
-                when={analysis().hasWalletChangeInfo}
-                fallback={plural(props.psbt.outputs.length, "output")}
-              >
-                <Amount sats={analysis().externalOut} /> external ·{" "}
-                <Amount sats={analysis().walletChangeOut} /> wallet
+              {plural(props.psbt.outputs.length, "output")}
+              <Show when={outputsWithMetaCount() > 0}>
+                {` · ${groupDigits(outputsWithMetaCount())} with derivation metadata (unverified)`}
               </Show>
             </span>
           </dd>
@@ -320,23 +447,32 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
           <dt>{analysis().vsizeEstimated ? "Size (est.)" : "Size"}</dt>
           <dd>
             <span class="tx-summary__value num">
-              {analysis().vsizeEstimated ? "~" : ""}
-              {formatSize(analysis().vsize)}
+              <Show when={analysis().vsize !== null} fallback={MISSING}>
+                {analysis().vsizeEstimated ? "~" : ""}
+                {groupDigits(analysis().vsize ?? 0)} vB
+              </Show>
             </span>
-            <span class="tx-summary__sub num">{groupDigits(props.psbt.rawBytes)} B PSBT</span>
+            <span class="tx-summary__sub">
+              <Show
+                when={analysis().vsize !== null}
+                fallback={`Size estimate unavailable · ${formatSize(props.psbt.rawBytes)} PSBT`}
+              >
+                {formatSize(props.psbt.rawBytes)} PSBT
+              </Show>
+            </span>
           </dd>
         </div>
 
         <div class="tx-summary__item">
           <dt>Signing</dt>
           <dd>
-            <span class="tx-summary__value num">{signingLine()}</span>
+            <span class="tx-summary__value">{signingLine()}</span>
             <span class="tx-summary__sub">{txMetaSub()}</span>
           </dd>
         </div>
       </dl>
 
-      {/* Safety & integrity warnings */}
+      {/* Pre-sign warnings */}
       <Show when={analysis().warnings.length > 0}>
         <ul class="psbt__warnings" aria-label="PSBT warnings">
           <For each={analysis().warnings}>
@@ -352,12 +488,18 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                   />
                   <path
                     d="M8 6.4v3.4M8 11.6v.2"
+                    fill="none"
                     stroke="currentColor"
                     stroke-width="1.5"
                     stroke-linecap="round"
                   />
                 </svg>
-                <span>{w.message}</span>
+                <span>
+                  <strong class="psbt-warn__sev">
+                    {w.severity === "danger" ? "Danger:" : "Caution:"}
+                  </strong>{" "}
+                  {w.message}
+                </span>
               </li>
             )}
           </For>
@@ -372,19 +514,63 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
             {analysis().missingUtxoInputs === 1 ? "lacks" : "lack"} embedded UTXO data, so the fee
             and addresses cannot be verified offline. You can ask this server for those outpoints on{" "}
             <strong>
-              {ADDRESS_NETWORKS.find((n) => n.id === addressNet())?.label ?? addressNet()}
+              {(() => {
+                const chain = lookupChain();
+                return chain
+                  ? NETWORK_NAMES[chain]
+                  : (ADDRESS_NETWORKS.find((n) => n.id === addressNet())?.label ?? addressNet());
+              })()}
             </strong>
             .
           </p>
           <div class="psbt__optin-actions">
-            <button
-              type="button"
-              class="btn psbt__action-btn"
-              disabled={lookupBusy()}
-              onClick={() => void lookupMissingPrevouts()}
-            >
-              {lookupBusy() ? "Looking up…" : "Look up missing inputs"}
-            </button>
+            <Show when={unattemptedMissing().length > 0}>
+              <button
+                type="button"
+                class="btn psbt__action-btn"
+                disabled={lookupBusy()}
+                onClick={() => void lookupMissingPrevouts(undefined, false)}
+              >
+                {lookupBusy()
+                  ? "Looking up…"
+                  : attemptedPrevouts().size > 0
+                    ? `Look up next ${groupDigits(Math.min(MAX_PREVOUT_LOOKUP, unattemptedMissing().length))} inputs`
+                    : "Look up missing inputs"}
+              </button>
+            </Show>
+            <Show when={missedInputs().length > 0}>
+              <button
+                type="button"
+                class="btn psbt__action-btn"
+                disabled={lookupBusy()}
+                onClick={() => void lookupMissingPrevouts(undefined, true)}
+              >
+                {lookupBusy()
+                  ? "Looking up…"
+                  : `Retry ${groupDigits(Math.min(MAX_PREVOUT_LOOKUP, missedInputs().length))} not found`}
+              </button>
+            </Show>
+            <Show when={lookupChoices().length > 1}>
+              <div
+                class="psbt__chain-pick"
+                role="group"
+                aria-label="Choose chain for prevout lookup"
+              >
+                <span class="psbt__note">Pick chain:</span>
+                <For each={lookupChoices()}>
+                  {(net) => (
+                    <button
+                      type="button"
+                      class="btn psbt__action-btn"
+                      disabled={lookupBusy()}
+                      onClick={() => void lookupMissingPrevouts(net, false)}
+                    >
+                      {NETWORK_NAMES[net]}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
             <Show when={lookupNote()}>
               {(note) => (
                 <span class="psbt__note" role="status">
@@ -417,6 +603,9 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
             <div class="psbt__final-top">
               <div class="psbt__final-meta">
                 <h3>Finalized transaction</h3>
+                <p class="psbt__note">
+                  Extracted locally — script signatures are not verified against consensus rules.
+                </p>
                 <div class="psbt__final-id">
                   <span class="psbt__label">Txid</span>
                   <Hash value={fin().txid} copyLabel="Copy the transaction ID" />
@@ -433,14 +622,34 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                 </button>
               </div>
             </div>
+            <Show when={broadcastChoices().length > 1}>
+              <div class="psbt__chain-pick" role="group" aria-label="Choose chain to broadcast on">
+                <span class="psbt__note">Pick chain for Broadcast:</span>
+                <For each={broadcastChoices()}>
+                  {(net) => (
+                    <button
+                      type="button"
+                      class="btn psbt__action-btn"
+                      onClick={() => void openInBroadcast(net)}
+                    >
+                      {NETWORK_NAMES[net]}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
             <Show when={broadcastNote()}>
-              {(msg) => <p class="psbt__note psbt__note--err">{msg()}</p>}
+              {(msg) => (
+                <p class="psbt__note psbt__note--err" role="alert">
+                  {msg()}
+                </p>
+              )}
             </Show>
           </div>
         )}
       </Show>
 
-      {/* Pre-sign privacy analysis (runs 100% locally whenever all prevouts are known) */}
+      {/* Pre-sign privacy analysis (runs 100% locally whenever prevouts are verified & consistent) */}
       <Show when={privacy()}>
         {(report) => (
           <div class="psbt__privacy">
@@ -456,19 +665,16 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
             Inputs <span class="num">({groupDigits(props.psbt.inputs.length)})</span>
           </h3>
           <ol class="psbt__list">
-            <For each={props.psbt.inputs}>
+            <For each={props.psbt.inputs.slice(0, inShown())}>
               {(inp) => {
                 const sum = () => analysis().inputs[inp.index];
-                const sigPill = () => {
-                  const s = sum();
-                  if (!s) return "Unsigned";
-                  if (s.finalized) return "Finalized";
-                  if (s.sigTarget !== null && s.sigTarget > 1) {
-                    return `${s.sigCount} of ${s.sigTarget} sigs`;
-                  }
-                  if (s.signed) return "Signed";
-                  if (s.sigCount > 0) return plural(s.sigCount, "sig");
-                  return "Unsigned";
+                const pill = () => inputSigPill(sum());
+                const sourceLabel = () => {
+                  const src = sum()?.utxoSource;
+                  if (src === "non_witness_utxo") return "Verified (prev tx)";
+                  if (src === "witness_utxo") return "Claimed (WITNESS_UTXO)";
+                  if (src === "fetched") return "Fetched from node";
+                  return null;
                 };
                 return (
                   <li class="panel psbt-card">
@@ -479,13 +685,13 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                         class={[
                           "psbt-pill",
                           {
-                            "psbt-pill--ok": sum()?.finalized === true || sum()?.signed === true,
-                            "psbt-pill--partial":
-                              sum()?.signed !== true && (sum()?.sigCount ?? 0) > 0,
+                            "psbt-pill--ok": pill().tone === "ok",
+                            "psbt-pill--partial": pill().tone === "partial",
+                            "psbt-pill--danger": pill().tone === "danger",
                           },
                         ]}
                       >
-                        {sigPill()}
+                        {pill().label}
                       </span>
                       <For each={sum()?.dangerousSighashes ?? []}>
                         {(sh) => <span class="psbt-pill psbt-pill--danger">{sh}</span>}
@@ -527,9 +733,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                       <Show when={sum()?.rbf}>
                         <span>RBF</span>
                       </Show>
-                      <Show when={sum()?.utxoSource === "fetched"}>
-                        <span>Fetched from node</span>
-                      </Show>
+                      <Show when={sourceLabel()}>{(lbl) => <span>{lbl()}</span>}</Show>
                       <Show when={inp.bip32Derivations.length > 0}>
                         <span class="mono">
                           [{inp.bip32Derivations[0]?.fingerprint}]{" "}
@@ -586,13 +790,18 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                             <dt>Partial sigs</dt>
                             <dd>
                               <ul class="psbt-sublist">
-                                <For each={inp.partialSigs}>
+                                <For each={inp.partialSigs.slice(0, MAX_SUBLIST)}>
                                   {(s) => (
                                     <li class="mono">
                                       {truncateMiddle(s.pubkey, 8, 8)} · {s.sighashName}
                                     </li>
                                   )}
                                 </For>
+                                <Show when={inp.partialSigs.length > MAX_SUBLIST}>
+                                  <li class="psbt-sublist__more">
+                                    …and {groupDigits(inp.partialSigs.length - MAX_SUBLIST)} more
+                                  </li>
+                                </Show>
                               </ul>
                             </dd>
                           </div>
@@ -612,13 +821,18 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                             <dt>Taproot script sigs</dt>
                             <dd>
                               <ul class="psbt-sublist">
-                                <For each={inp.tapScriptSigs}>
+                                <For each={inp.tapScriptSigs.slice(0, MAX_SUBLIST)}>
                                   {(s) => (
                                     <li class="mono">
                                       {truncateMiddle(s.xonlyPubkey, 8, 8)} · {s.sighashName}
                                     </li>
                                   )}
                                 </For>
+                                <Show when={inp.tapScriptSigs.length > MAX_SUBLIST}>
+                                  <li class="psbt-sublist__more">
+                                    …and {groupDigits(inp.tapScriptSigs.length - MAX_SUBLIST)} more
+                                  </li>
+                                </Show>
                               </ul>
                             </dd>
                           </div>
@@ -664,7 +878,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                             <dt>Tap leaf scripts</dt>
                             <dd>
                               <ul class="psbt-sublist">
-                                <For each={inp.tapLeafScripts}>
+                                <For each={inp.tapLeafScripts.slice(0, MAX_SUBLIST)}>
                                   {(leaf) => (
                                     <li class="mono psbt-asm">
                                       v0x{leaf.leafVersion.toString(16)}:{" "}
@@ -672,6 +886,11 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                                     </li>
                                   )}
                                 </For>
+                                <Show when={inp.tapLeafScripts.length > MAX_SUBLIST}>
+                                  <li class="psbt-sublist__more">
+                                    …and {groupDigits(inp.tapLeafScripts.length - MAX_SUBLIST)} more
+                                  </li>
+                                </Show>
                               </ul>
                             </dd>
                           </div>
@@ -722,6 +941,16 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
               }}
             </For>
           </ol>
+          <Show when={props.psbt.inputs.length > inShown()}>
+            <button
+              type="button"
+              class="btn psbt__more-btn"
+              onClick={() => setInShown((n) => n + PAGE_SIZE)}
+            >
+              Show {groupDigits(Math.min(PAGE_SIZE, props.psbt.inputs.length - inShown()))} more
+              inputs ({groupDigits(props.psbt.inputs.length - inShown())} remaining)
+            </button>
+          </Show>
         </section>
 
         <section class="psbt__col" aria-labelledby="psbt-out-heading">
@@ -729,7 +958,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
             Outputs <span class="num">({groupDigits(props.psbt.outputs.length)})</span>
           </h3>
           <ol class="psbt__list">
-            <For each={props.psbt.outputs}>
+            <For each={props.psbt.outputs.slice(0, outShown())}>
               {(out) => {
                 const sum = () => analysis().outputs[out.index];
                 const opReturnNote = () => {
@@ -745,8 +974,16 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                     <div class="psbt-card__top">
                       <span class="psbt-card__idx num">#{out.index}</span>
                       <span class="psbt-card__kind">{sum()?.scriptLabel ?? "Unknown"}</span>
-                      <Show when={sum()?.isOwnWallet}>
-                        <span class="psbt-pill psbt-pill--own">Own wallet</span>
+                      <Show when={sum()?.derivationMismatch}>
+                        <span class="psbt-pill psbt-pill--danger">Derivation mismatch</span>
+                      </Show>
+                      <Show when={sum()?.hasDerivationMetadata && !sum()?.derivationMismatch}>
+                        <span
+                          class="psbt-pill psbt-pill--meta"
+                          title="Supplied in the PSBT; only your signing device can verify ownership"
+                        >
+                          Derivation metadata (unverified)
+                        </span>
                       </Show>
                       <span class="psbt-card__amt">
                         <Amount sats={out.value} />
@@ -779,6 +1016,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                           [{out.bip32Derivations[0]?.fingerprint}]{" "}
                           {out.bip32Derivations[0]?.pathText}
                         </span>
+                        <span>Unverified — confirm change on your signing device</span>
                       </div>
                     </Show>
 
@@ -836,6 +1074,16 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
               }}
             </For>
           </ol>
+          <Show when={props.psbt.outputs.length > outShown()}>
+            <button
+              type="button"
+              class="btn psbt__more-btn"
+              onClick={() => setOutShown((n) => n + PAGE_SIZE)}
+            >
+              Show {groupDigits(Math.min(PAGE_SIZE, props.psbt.outputs.length - outShown()))} more
+              outputs ({groupDigits(props.psbt.outputs.length - outShown())} remaining)
+            </button>
+          </Show>
         </section>
       </div>
 
@@ -874,7 +1122,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                 <dt>Global xpubs</dt>
                 <dd>
                   <ul class="psbt-sublist">
-                    <For each={props.psbt.xpubs}>
+                    <For each={props.psbt.xpubs.slice(0, MAX_SUBLIST)}>
                       {(x) => (
                         <li class="mono psbt-xpub">
                           <span>
@@ -884,6 +1132,11 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
                         </li>
                       )}
                     </For>
+                    <Show when={props.psbt.xpubs.length > MAX_SUBLIST}>
+                      <li class="psbt-sublist__more">
+                        …and {groupDigits(props.psbt.xpubs.length - MAX_SUBLIST)} more
+                      </li>
+                    </Show>
                   </ul>
                 </dd>
               </div>
@@ -902,7 +1155,7 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
 function DerivationList(props: { items: readonly Bip32Origin[] }) {
   return (
     <ul class="psbt-sublist">
-      <For each={props.items}>
+      <For each={props.items.slice(0, MAX_SUBLIST)}>
         {(d) => (
           <li class="mono">
             [{d.fingerprint}] {d.pathText} ({truncateMiddle(d.pubkey, 8, 6)})
@@ -913,6 +1166,11 @@ function DerivationList(props: { items: readonly Bip32Origin[] }) {
           </li>
         )}
       </For>
+      <Show when={props.items.length > MAX_SUBLIST}>
+        <li class="psbt-sublist__more">
+          …and {groupDigits(props.items.length - MAX_SUBLIST)} more
+        </li>
+      </Show>
     </ul>
   );
 }
@@ -928,7 +1186,7 @@ function ExtraFields(props: {
           <dt>Proprietary</dt>
           <dd>
             <ul class="psbt-sublist">
-              <For each={props.proprietary}>
+              <For each={props.proprietary.slice(0, MAX_SUBLIST)}>
                 {(p) => (
                   <li class="mono">
                     {p.identifierText ?? p.identifierHex} subtype {p.subtype} (
@@ -936,6 +1194,11 @@ function ExtraFields(props: {
                   </li>
                 )}
               </For>
+              <Show when={props.proprietary.length > MAX_SUBLIST}>
+                <li class="psbt-sublist__more">
+                  …and {groupDigits(props.proprietary.length - MAX_SUBLIST)} more
+                </li>
+              </Show>
             </ul>
           </dd>
         </div>
@@ -945,13 +1208,18 @@ function ExtraFields(props: {
           <dt>Unknown keys</dt>
           <dd>
             <ul class="psbt-sublist">
-              <For each={props.unknown}>
+              <For each={props.unknown.slice(0, MAX_SUBLIST)}>
                 {(u) => (
                   <li class="mono">
                     0x{u.type.toString(16).padStart(2, "0")} ({groupDigits(u.valueBytes)} B)
                   </li>
                 )}
               </For>
+              <Show when={props.unknown.length > MAX_SUBLIST}>
+                <li class="psbt-sublist__more">
+                  …and {groupDigits(props.unknown.length - MAX_SUBLIST)} more
+                </li>
+              </Show>
             </ul>
           </dd>
         </div>
