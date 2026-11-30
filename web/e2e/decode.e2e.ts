@@ -391,6 +391,7 @@ test.describe("PSBT decoding", () => {
       `{"psbt": "${psbtWithUtxo.toString("base64")}"}`,
       `{"result": "${psbtWithUtxo.toString("base64")}", "error": null, "id": 1}`,
       `cHN\u200BidP8BAAoCAAAAAAAAAAAAAA==`,
+      `cHN%E2%80%8BidP8BAAoCAAAAAAAAAAAAAA==%`,
       encodeURIComponent(`{"psbt":"${psbtWithUtxo.toString("base64")}"}`),
       "70736274ff0",
       "cHNidP8%2BAAA=",
@@ -404,7 +405,8 @@ test.describe("PSBT decoding", () => {
     }
     expect(apiHits).toStrictEqual([]);
 
-    // Back navigation to a fresh empty /decode history entry clears any stale PSBT (S-12).
+    // Back navigation to a fresh empty /decode history entry clears any stale PSBT (S-12),
+    // including after opening a PSBT via search and replacing it with an uploaded .psbt file.
     await page.goto("/regtest/blocks");
     await page.goto("/decode");
     const psbtA = buildSamplePsbt("22".repeat(32), true).toString("base64");
@@ -418,6 +420,22 @@ test.describe("PSBT decoding", () => {
     await expect(result).toContainText("33333333");
     await page.goBack();
     await expect(result).toContainText("22222222");
+    await page.goBack();
+    await expect(result).toHaveCount(0);
+    await expect(
+      page.getByRole("textbox", { name: "Transaction, PSBT, invoice, offer, LNURL or address" }),
+    ).toHaveValue("");
+
+    // Empty /decode -> search PSBT -> upload file -> Back returns to empty /decode with file cleared.
+    await headerSearch.fill(psbtA);
+    await headerSearch.press("Enter");
+    await expect(result).toContainText("22222222");
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "back-clear.psbt",
+      mimeType: "application/octet-stream",
+      buffer: psbtWithUtxo,
+    });
+    await expect(result).toContainText("back-clear.psbt");
     await page.goBack();
     await expect(result).toHaveCount(0);
     await expect(

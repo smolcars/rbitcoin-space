@@ -65,18 +65,21 @@ interface LoadedPsbt {
 
 export default function DecodePage() {
   usePageTitle(() => "Decode");
-  const location = useLocation<{ psbt?: unknown }>();
+  const location = useLocation<{ psbt?: unknown; psbtFile?: unknown }>();
   const navigate = useNavigate();
   const pasted = () => readFragment(location.hash).trim();
   const statePsbt = () =>
     typeof location.state?.psbt === "string" ? location.state.psbt.trim() : "";
+  const stateFile = () =>
+    typeof location.state?.psbtFile === "number" ? location.state.psbtFile : 0;
   const [text, setText] = createSignal(statePsbt() || pasted());
   const [localPsbt, setLocalPsbt] = createSignal<LoadedPsbt | null>(null);
   const [psbtLoading, setPsbtLoading] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   let formEl: HTMLFormElement | undefined;
   let psbtReqGen = 0;
-  let keepFileOnEmptyRoute = false;
+  let activeFileToken = 0;
+  let nextFileToken = 0;
 
   onCleanup(() => {
     psbtReqGen++;
@@ -111,14 +114,16 @@ export default function DecodePage() {
   // Synchronise textarea and local PSBT view with every route entry (history state, fragment, or
   // Back navigation to an empty `/decode` entry).
   createEffect(
-    () => ({ h: pasted(), s: statePsbt() }),
-    ({ h, s }) => {
+    () => ({ h: pasted(), s: statePsbt(), f: stateFile() }),
+    ({ h, s, f }) => {
       if (s !== "") {
+        activeFileToken = 0;
         setText(s);
         void decodePsbtTextLocally(s);
         return;
       }
       if (h !== "") {
+        activeFileToken = 0;
         setText(h);
         if (mentionsPsbt(h)) {
           void decodePsbtTextLocally(h);
@@ -129,10 +134,10 @@ export default function DecodePage() {
         }
         return;
       }
-      if (keepFileOnEmptyRoute) {
-        keepFileOnEmptyRoute = false;
+      if (f !== 0 && f === activeFileToken) {
         return;
       }
+      activeFileToken = 0;
       psbtReqGen++;
       setText("");
       setPsbtLoading(false);
@@ -168,11 +173,12 @@ export default function DecodePage() {
 
   const openFile = async (file: File) => {
     const mine = ++psbtReqGen;
+    const token = ++nextFileToken;
+    activeFileToken = token;
     setText("");
-    if (location.hash !== "" || statePsbt() !== "") {
-      keepFileOnEmptyRoute = true;
-      navigate(onNetwork("mainnet", paths.decode()), { replace: true });
-    }
+    // Tag the current history entry with an opaque token (never PSBT bytes) so Back to an earlier
+    // empty `/decode` entry always produces a state change that clears the uploaded file view.
+    navigate(onNetwork("mainnet", paths.decode()), { replace: true, state: { psbtFile: token } });
     // Allow raw binary `.psbt` files (up to 1 MB) and Base64/Hex text `.psbt` files (up to 2 MB).
     if (file.size > MAX_PSBT_FILE_BYTES) {
       setPsbtLoading(false);
@@ -265,6 +271,7 @@ export default function DecodePage() {
     const s = text().trim();
     if (s === "") return;
     if (mentionsPsbt(s)) {
+      activeFileToken = 0;
       // Never write PSBTs into the URL fragment (browser history sync) or send to the server.
       if (s === statePsbt() && location.hash === "") {
         void decodePsbtTextLocally(s);
@@ -273,6 +280,7 @@ export default function DecodePage() {
       }
       return;
     }
+    activeFileToken = 0;
     psbtReqGen++;
     setPsbtLoading(false);
     setLocalPsbt(null);
@@ -349,7 +357,7 @@ export default function DecodePage() {
           <Match when={localPsbt()}>
             {(loaded) => (
               <Show
-                when={loaded().result.ok && loaded().result}
+                when={loaded().result.ok ? loaded() : null}
                 fallback={
                   <Empty
                     title={
@@ -360,15 +368,17 @@ export default function DecodePage() {
                   />
                 }
               >
-                {(ok) => {
-                  const View = loaded().View;
-                  return View ? (
-                    <View
-                      psbt={ok() as Extract<PsbtParseResult, { ok: true }>}
-                      fileName={loaded().name || undefined}
-                    />
-                  ) : null;
-                }}
+                {(okLoaded) => (
+                  <>
+                    {(() => {
+                      const entry = okLoaded();
+                      const View = entry.View;
+                      return View && entry.result.ok ? (
+                        <View psbt={entry.result} fileName={entry.name || undefined} />
+                      ) : null;
+                    })()}
+                  </>
+                )}
               </Show>
             )}
           </Match>

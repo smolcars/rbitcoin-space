@@ -2,8 +2,8 @@
 // that neither valid nor damaged/wrapped PSBTs can ever be sent to `/app/decode`, `/app/tx/check`,
 // Lightning search/suggestions, or a URL fragment.
 
-/** Zero-width, BOM, and bidi control characters that may wrap or split pasted text. */
-const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
+/** Invisible format/control characters (Unicode Cf, CGJ, MVS) that may wrap or split pasted text. */
+const INVISIBLE = /[\p{Cf}\u034F\u180E]/gu;
 
 /** Standard Base64 (or URL-safe Base64) prefix for the 5-byte magic `psbt\xff` (`70736274ff`). */
 const B64_STRICT = /^cHNidP[89+/\-_][A-Za-z0-9+/\-_]*={0,2}$/;
@@ -12,23 +12,26 @@ const HEX_STRICT = /^70736274ff[0-9a-f]*$/i;
 /** Magic detectors that fail closed anywhere in a string without matching normal raw tx hex. */
 const B64_MAGIC = "cHNidP";
 const HEX_MAGIC_BOUNDARY = /(?:^|[^0-9a-f])70736274ff/i;
+const HEX_COLON_MAGIC = /(?:^|[^0-9a-f])70:73:62:74:ff/i;
 const PSBT_SCHEME_OR_PARAM = /(?:^|[?&\s"'`{(<])psbt\s*[:=]/i;
 
 /** Extracts a Base64 or Hex PSBT run from wrappers like `PSBT ...`, `psbt=...`, `0x...`, `<...>`. */
 const B64_EXTRACT = /cHNidP[89+/\-_][A-Za-z0-9+/\-_=%\s]*/;
 const HEX_EXTRACT = /(?:^|[^0-9a-f])(70736274ff[0-9a-f\s]*)/i;
 
-/** Decodes valid `%XX` escape runs without throwing on stray `%` characters. */
+/** Decodes valid `%XX` escape runs individually so a stray `%` cannot defeat UTF-8 decoding. */
 function safeDecodePercent(s: string): string {
   if (!s.includes("%")) return s;
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    return s.replaceAll(/%[0-9a-f]{2}/gi, (m) => {
-      const code = Number.parseInt(m.slice(1), 16);
-      return code >= 0x20 && code <= 0x7e ? String.fromCodePoint(code) : m;
-    });
-  }
+  return s.replaceAll(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run.replaceAll(/%[0-9a-f]{2}/gi, (m) => {
+        const code = Number.parseInt(m.slice(1), 16);
+        return code >= 0x20 && code <= 0x7e ? String.fromCodePoint(code) : m;
+      });
+    }
+  });
 }
 
 function unwrapJsonPsbt(s: string): string | null {
@@ -60,6 +63,19 @@ export function unwrapPsbtText(input: string): string {
   let s = input.replaceAll(INVISIBLE, "").trim();
   if (s === "") return "";
 
+  if (s.includes("%")) {
+    const decoded = safeDecodePercent(s).replaceAll(INVISIBLE, "").trim();
+    if (
+      decoded !== s &&
+      (decoded.startsWith("{") ||
+        decoded.includes(B64_MAGIC) ||
+        HEX_MAGIC_BOUNDARY.test(decoded) ||
+        PSBT_SCHEME_OR_PARAM.test(decoded))
+    ) {
+      s = decoded;
+    }
+  }
+
   const fromJson = unwrapJsonPsbt(s);
   if (fromJson !== null) s = fromJson;
 
@@ -84,7 +100,7 @@ export function unwrapPsbtText(input: string): string {
 /**
  * Fail-closed privacy gate: returns true if `input` looks like a PSBT — including damaged,
  * truncated, quoted, JSON-wrapped, JSON-RPC, percent-encoded, zero-width-split, `psbt:`/`psbt=`,
- * `0x`-prefixed, or odd-length hex pastes.
+ * `0x`-prefixed, colon-separated, or odd-length hex pastes.
  * Anything returning true must NEVER be sent to `/app/decode`, `/app/tx/check`, search APIs, or
  * placed into a URL fragment or query string.
  */
@@ -92,15 +108,24 @@ export function mentionsPsbt(input: string): boolean {
   const norm = input.replaceAll(INVISIBLE, "").trim();
   if (norm === "") return false;
   const candidates = [norm];
-  if (norm.includes("%")) {
-    const decoded = safeDecodePercent(norm).replaceAll(INVISIBLE, "").trim();
-    if (decoded !== norm) candidates.push(decoded);
+  let cur = norm;
+  for (let pass = 0; pass < 2 && cur.includes("%"); pass++) {
+    const decoded = safeDecodePercent(cur).replaceAll(INVISIBLE, "").trim();
+    if (decoded === cur) break;
+    candidates.push(decoded);
+    cur = decoded;
   }
   for (const c of candidates) {
     if (PSBT_SCHEME_OR_PARAM.test(c)) return true;
-    if (c.includes(B64_MAGIC) || HEX_MAGIC_BOUNDARY.test(c)) return true;
+    if (c.includes(B64_MAGIC) || HEX_MAGIC_BOUNDARY.test(c) || HEX_COLON_MAGIC.test(c)) return true;
     const compact = c.replaceAll(/\s+/g, "");
-    if (compact.includes(B64_MAGIC) || HEX_MAGIC_BOUNDARY.test(compact)) return true;
+    if (
+      compact.includes(B64_MAGIC) ||
+      HEX_MAGIC_BOUNDARY.test(compact) ||
+      HEX_COLON_MAGIC.test(compact)
+    ) {
+      return true;
+    }
   }
   return false;
 }

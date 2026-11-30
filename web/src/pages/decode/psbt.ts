@@ -783,14 +783,30 @@ function modPow(base: bigint, exp: bigint, mod: bigint): bigint {
   return result;
 }
 
+const COMPRESSED_PUBKEY_CACHE = new Map<string, boolean>();
+const MAX_PUBKEY_CACHE_SIZE = 4_096;
+
 /** Validates a 33-byte compressed secp256k1 point (prefix 0x02/0x03, 0 < x < p, x^3 + 7 quadratic residue). */
 function isCompressedPubkey(b: Uint8Array): boolean {
   if (b.length !== 33 || (b[0] !== 0x02 && b[0] !== 0x03)) return false;
+  const key = toHex(b);
+  const cached = COMPRESSED_PUBKEY_CACHE.get(key);
+  if (cached !== undefined) return cached;
   let x = 0n;
   for (let i = 1; i < 33; i++) x = (x << 8n) | BigInt(b[i] ?? 0);
-  if (x === 0n || x >= SECP256K1_P) return false;
-  const rhs = (((((x * x) % SECP256K1_P) * x) % SECP256K1_P) + 7n) % SECP256K1_P;
-  return modPow(rhs, SECP256K1_EXP, SECP256K1_P) === 1n;
+  const valid =
+    x > 0n &&
+    x < SECP256K1_P &&
+    modPow(
+      (((((x * x) % SECP256K1_P) * x) % SECP256K1_P) + 7n) % SECP256K1_P,
+      SECP256K1_EXP,
+      SECP256K1_P,
+    ) === 1n;
+  if (COMPRESSED_PUBKEY_CACHE.size >= MAX_PUBKEY_CACHE_SIZE) {
+    COMPRESSED_PUBKEY_CACHE.clear();
+  }
+  COMPRESSED_PUBKEY_CACHE.set(key, valid);
+  return valid;
 }
 
 function parseMusig2Participants(
@@ -1154,10 +1170,22 @@ function inspectFinalizedInput(
     ) {
       return done(false, "Final P2TR script-path control block has invalid length.", true);
     }
-    let validSchnorrCount = 0;
-    for (let i = 0; i < stack.length - 2; i++) {
-      const item = stack[i];
-      if (item && (item.length === 64 || item.length === 65)) {
+    const tapscript = stack.at(-2) ?? new Uint8Array(0);
+    const simple = parseSimpleTapscriptThreshold(tapscript);
+    const args = stack.slice(0, -2);
+    if (simple !== null) {
+      if (args.length !== simple.n) {
+        return done(
+          false,
+          `Final P2TR script-path witness must carry ${simple.n} signature slot${simple.n === 1 ? "" : "s"} (found ${args.length}).`,
+          false,
+        );
+      }
+      let validSchnorrCount = 0;
+      for (const item of args) {
+        // BIP 342: an empty stack item skips an unsigned key in OP_CHECKSIGADD; any non-empty
+        // item must be a structurally valid 64- or 65-byte Schnorr signature.
+        if (item.length === 0) continue;
         const schnorr = parseSchnorrSig(item);
         if (schnorr.valid) {
           validSchnorrCount++;
@@ -1166,18 +1194,27 @@ function inspectFinalizedInput(
           invalidSigReasons.push(schnorr.invalidReason ?? "Invalid Taproot script-path signature.");
         }
       }
-    }
-    const tapscript = stack.at(-2) ?? new Uint8Array(0);
-    const simple = parseSimpleTapscriptThreshold(tapscript);
-    if (simple !== null) {
-      if (validSchnorrCount < simple.m) {
+      const thresholdOk = simple.exact
+        ? validSchnorrCount === simple.m
+        : validSchnorrCount >= simple.m;
+      if (!thresholdOk) {
         return done(
           false,
-          `Final P2TR script-path witness carries fewer than ${simple.m} valid signature${simple.m === 1 ? "" : "s"}.`,
+          simple.exact
+            ? `Final P2TR script-path witness requires exactly ${simple.m} valid signature${simple.m === 1 ? "" : "s"} (found ${validSchnorrCount}).`
+            : `Final P2TR script-path witness carries fewer than ${simple.m} valid signature${simple.m === 1 ? "" : "s"}.`,
           false,
         );
       }
       return done(true, null, false);
+    }
+    // Custom (non-simple) Tapscript: stack items may be arbitrary preimages or data pushes, so
+    // only record structurally valid Schnorr-shaped sighashes without rejecting non-signature data.
+    for (const item of args) {
+      if (item.length === 64 || item.length === 65) {
+        const schnorr = parseSchnorrSig(item);
+        if (schnorr.valid) observedSighashes.push({ flag: schnorr.sighashByte, taproot: true });
+      }
     }
     return done(true, null, true);
   }
@@ -2391,11 +2428,13 @@ export interface PsbtAnalysis {
   esploraTx: Transaction;
 }
 
-/** Recognizes simple Tapscript single-key or k-of-n OP_CHECKSIG/OP_CHECKSIGADD leaves for sizing. */
-function parseSimpleTapscriptThreshold(script: Uint8Array): { m: number; n: number } | null {
+/** Recognizes simple Tapscript single-key or k-of-n OP_CHECKSIG/OP_CHECKSIGADD leaves. */
+function parseSimpleTapscriptThreshold(
+  script: Uint8Array,
+): { m: number; n: number; exact: boolean } | null {
   // Single key: <32-byte x-only pubkey> OP_CHECKSIG
   if (script.length === 34 && script[0] === 0x20 && script[33] === 0xac) {
-    return { m: 1, n: 1 };
+    return { m: 1, n: 1, exact: true };
   }
   // k-of-n CHECKSIGADD: <32> OP_CHECKSIG (<32> OP_CHECKSIGADD)* OP_m (OP_NUMEQUAL | OP_GREATERTHANOREQUAL)
   if (script.length < 36 || script[0] !== 0x20 || script[33] !== 0xac) return null;
@@ -2410,7 +2449,7 @@ function parseSimpleTapscriptThreshold(script: Uint8Array): { m: number; n: numb
   const opCmp = script[off + 1] ?? 0;
   if (opCmp !== 0x9c && opCmp !== 0xa2) return null; // OP_NUMEQUAL / OP_GREATERTHANOREQUAL
   const m = opM >= 0x51 && opM <= 0x60 ? opM - 0x50 : -1;
-  return m >= 1 && m <= n ? { m, n } : null;
+  return m >= 1 && m <= n ? { m, n, exact: opCmp === 0x9c } : null;
 }
 
 interface InputWeightEstimate {
@@ -2456,7 +2495,7 @@ function estimateInputWeight(
       };
     }
     // Explicit non-DEFAULT sighash adds 1 byte to each 64-byte Schnorr signature (65 bytes).
-    const sigByteLen = inp.sighashType !== null && inp.sighashType !== 0x00 ? 65 : 64;
+    const defaultSigLen = inp.sighashType !== null && inp.sighashType !== 0x00 ? 65 : 64;
     if (inp.tapLeafScripts.length > 0 || inp.tapScriptSigs.length > 0) {
       if (inp.tapLeafScripts.length !== 1) return null;
       const leaf = inp.tapLeafScripts[0];
@@ -2467,9 +2506,25 @@ function estimateInputWeight(
       if (!thresh) return null;
       const cbLen = leaf.controlBlockHex.length / 2;
       const stackItems = thresh.n + 2;
+      // Use actual attached script-path signature lengths (64 or 65 bytes) before falling back to
+      // defaultSigLen for remaining unsigned slots.
+      const attachedLens = inp.tapScriptSigs
+        .filter((s) => {
+          const raw = fromHex(s.sigHex);
+          return raw !== null && parseSchnorrSig(raw).valid;
+        })
+        .map((s) => s.sigHex.length / 2);
+      const used = Math.min(thresh.m, attachedLens.length);
+      let sigWitnessBytes = 0;
+      for (let i = 0; i < used; i++) {
+        sigWitnessBytes += 1 + (attachedLens[i] ?? defaultSigLen);
+      }
+      if (used < thresh.m) {
+        sigWitnessBytes += (thresh.m - used) * (1 + defaultSigLen);
+      }
       const witnessBytes =
         compactSizeLen(stackItems) +
-        thresh.m * (1 + sigByteLen) +
+        sigWitnessBytes +
         (thresh.n - thresh.m) * 1 +
         compactSizeLen(leafBytes.length) +
         leafBytes.length +
@@ -2478,7 +2533,7 @@ function estimateInputWeight(
       return { baseWu: emptyBaseWu, witnessBytes, isSegwit: true };
     }
     // Key-path spend: 1 witness item of 64-byte (or 65-byte explicit sighash) Schnorr signature.
-    return { baseWu: emptyBaseWu, witnessBytes: 1 + 1 + sigByteLen, isSegwit: true };
+    return { baseWu: emptyBaseWu, witnessBytes: 1 + 1 + defaultSigLen, isSegwit: true };
   }
 
   if (kind === "p2wpkh") {
@@ -2614,8 +2669,8 @@ function checkOutputDerivationMatch(
     return null;
   };
 
-  if (kind === "p2pkh") return !hasHash160Match(spk.subarray(3, 23));
-  if (kind === "p2wpkh") return !hasHash160Match(spk.subarray(2, 22));
+  const direct = matchesRecognizedScript(spk);
+  if (direct !== null) return !direct;
   if (kind === "p2wsh" && verifiedWitness !== null) {
     const res = matchesRecognizedScript(verifiedWitness);
     return res === false;
@@ -3001,14 +3056,28 @@ export function analyzePsbt(
       }
     }
 
-    // Separate present signatures from satisfiable spend-path threshold counts.
+    // Separate present signatures from structurally valid signatures and satisfiable thresholds.
     const presentSigCount =
       inp.partialSigs.length +
       (inp.tapKeySig ? 1 : 0) +
       inp.tapScriptSigs.length +
       inp.musig2PartialSigs;
+    const validSigCount =
+      inp.partialSigs.filter((s) => isStructurallyValidPartialSig(s.sigHex)).length +
+      (inp.tapKeySig &&
+      (() => {
+        const raw = fromHex(inp.tapKeySig.sigHex);
+        return raw !== null && parseSchnorrSig(raw).valid;
+      })()
+        ? 1
+        : 0) +
+      inp.tapScriptSigs.filter((s) => {
+        const raw = fromHex(s.sigHex);
+        return raw !== null && parseSchnorrSig(raw).valid;
+      }).length +
+      inp.musig2PartialSigs;
 
-    if (presentSigCount > 0 || isFinalValid) anySignaturePresent = true;
+    if (validSigCount > 0 || isFinalValid) anySignaturePresent = true;
 
     const { sigCount, sigTarget, musig2Tracking, satisfied } = evaluateInputSigning(
       inp,

@@ -1,4 +1,5 @@
-import { flush } from "solid-js";
+import { useLocation } from "@solidjs/router";
+import { createEffect, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
@@ -357,6 +358,79 @@ describe("PSBT decoding on /decode", () => {
     lookupBtn?.click();
     await vi.waitFor(() => expect(text(el)).toContain("Invalid final data"));
     expect(text(el)).not.toContain("Open in Broadcast");
+  });
+
+  it("cancels an in-flight Broadcast handoff if a prevout lookup invalidates the finalized witness (F-19 race)", async () => {
+    const raw = makeSamplePsbt({ withUtxo: false, finalized: true });
+    let configCalls = 0;
+    let resolveBroadcastConfig!: (res: Response) => void;
+    let resolvePrevouts!: (res: Response) => void;
+    services["/app/config"] = () => {
+      configCalls++;
+      if (configCalls === 1) {
+        return Response.json({ networks: ["mainnet"], version: "0.5.0", broadcast: true });
+      }
+      return new Promise<Response>((resolve) => {
+        resolveBroadcastConfig = resolve;
+      });
+    };
+    services["/api/v1/prevouts"] = () =>
+      new Promise<Response>((resolve) => {
+        resolvePrevouts = resolve;
+      });
+
+    let currentPath = "";
+    const TrackedDecode = () => {
+      const loc = useLocation();
+      createEffect(
+        () => loc.pathname,
+        (p) => {
+          currentPath = p;
+        },
+      );
+      return <DecodePage />;
+    };
+    const el = mount(() => <TrackedDecode />, "/decode");
+    submitBox(el, toBase64(raw));
+    await vi.waitFor(() => expect(text(el)).toContain("Finalized transaction"));
+
+    const lookupBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
+      b.textContent?.includes("Look up missing inputs"),
+    );
+    const broadcastBtn = [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find(
+      (b) => b.textContent?.includes("Open in Broadcast"),
+    );
+    lookupBtn?.click();
+    await vi.waitFor(() => expect(sent.some((r) => r.url === "/api/v1/prevouts")).toBe(true));
+
+    // Start Broadcast handoff while prevouts lookup is still in flight
+    broadcastBtn?.click();
+    await vi.waitFor(() => expect(configCalls).toBe(2));
+
+    // Lookup returns a contradicting P2WPKH prevout before Broadcast's config request finishes
+    resolvePrevouts(
+      Response.json([
+        {
+          prevout: {
+            scriptpubkey: toHex(P2WPKH_1),
+            scriptpubkey_asm: "",
+            scriptpubkey_type: "v0_p2wpkh",
+            value: 100_000,
+          },
+          unconfirmed: false,
+        },
+      ]),
+    );
+    await vi.waitFor(() => expect(text(el)).toContain("Invalid final data"));
+
+    // Broadcast's delayed config now resolves: it MUST NOT navigate to /tx/push
+    resolveBroadcastConfig(
+      Response.json({ networks: ["mainnet"], version: "0.5.0", broadcast: true }),
+    );
+    await Promise.resolve();
+    flush();
+    expect(currentPath).toBe("/decode");
+    expect(text(el)).toContain("Invalid final data");
   });
 
   it("extracts a finalized PSBT locally and checks broadcast config only on click", async () => {

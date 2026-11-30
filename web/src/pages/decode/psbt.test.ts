@@ -1056,7 +1056,7 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
       ),
     );
     const badPartialAnalysis = analyzePsbt(badPartial, "mainnet");
-    expect(badPartialAnalysis.status).toBe("partially_signed");
+    expect(badPartialAnalysis.status).toBe("unsigned");
     expect(badPartialAnalysis.inputs[0]?.signed).toBe(false);
 
     const emptySigFinWit = cat(cs(2), cs(0), cs(PUBKEY_1.length), PUBKEY_1);
@@ -1189,5 +1189,230 @@ describe("PSBT v0 (BIP 174) and v2 (BIP 370) parser", () => {
       [[]],
     );
     expect(parsePsbtBytes(badCbPsbt, "hex")).toMatchObject({ ok: false, code: "malformed" });
+  });
+
+  it("covers Round 3 hardening (percent/ZWSP+stray %, custom vs simple Tapscript, top-level P2PK/multisig derivations, 65-byte script-path sizing)", () => {
+    const baseUnsigned = buildLegacyTx(
+      2,
+      [{ txid: PREV_TXID, vout: 0 }],
+      [{ value: 90_000, script: P2WPKH_SCRIPT }],
+    );
+    const sampleBytes = buildPsbt(
+      [kv(0x00, new Uint8Array(0), baseUnsigned)],
+      [[kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT))]],
+      [[]],
+    );
+    const sampleB64 = toBase64(sampleBytes);
+
+    // S-2 / F-15 + Fable P3 #1 & #2: percent-encoded ZWSP + stray `%`, extra Cf chars, colon hex,
+    // and clean decoding of percent-encoded wrapped PSBTs.
+    expect(mentionsPsbt(`cHN%E2%80%8BidP8${sampleB64.slice(7)}%`)).toBe(true);
+    expect(mentionsPsbt(`cHN%25E2%2580%258BidP8${sampleB64.slice(7)}%`)).toBe(true);
+    expect(mentionsPsbt(`cHN\u00ADidP8${sampleB64.slice(7)}`)).toBe(true);
+    expect(mentionsPsbt(`cHN\u034FidP8${sampleB64.slice(7)}`)).toBe(true);
+    expect(mentionsPsbt(`cHN\u061CidP8${sampleB64.slice(7)}`)).toBe(true);
+    expect(mentionsPsbt(`cHN\u180EidP8${sampleB64.slice(7)}`)).toBe(true);
+    expect(mentionsPsbt(`cHN\u2061idP8${sampleB64.slice(7)}`)).toBe(true);
+    expect(mentionsPsbt("70:73:62:74:ff:01:00")).toBe(true);
+    expect(parsePsbtText(`bitcoin:?psbt=${encodeURIComponent(sampleB64)}`).ok).toBe(true);
+    expect(parsePsbtText(encodeURIComponent(sampleB64)).ok).toBe(true);
+    expect(parsePsbtText(encodeURIComponent(JSON.stringify({ psbt: sampleB64 }))).ok).toBe(true);
+
+    // Valid custom Taproot hashlock spend with a 65-byte preimage ending in 0x42 keeps extraction.
+    const preimage65 = cat(new Uint8Array(64).fill(0xaa), new Uint8Array([0x42]));
+    const preimageHash = sha256(preimage65);
+    const hashlockLeaf = cat(new Uint8Array([0xa8, 0x20]), preimageHash, new Uint8Array([0x87]));
+    const controlBlock = cat(new Uint8Array([0xc0]), XONLY_1);
+    const hashlockWit = cat(
+      cs(3),
+      cs(preimage65.length),
+      preimage65,
+      cs(hashlockLeaf.length),
+      hashlockLeaf,
+      cs(controlBlock.length),
+      controlBlock,
+    );
+    const hashlockPsbt = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), baseUnsigned)],
+          [
+            [
+              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
+              kv(0x08, new Uint8Array(0), hashlockWit),
+            ],
+          ],
+          [[]],
+        ),
+        "hex",
+      ),
+    );
+    const hashlockAnalysis = analyzePsbt(hashlockPsbt, "mainnet");
+    expect(hashlockAnalysis.status).toBe("finalized");
+    expect(hashlockPsbt.finalizedTx).not.toBeNull();
+    expect(hashlockAnalysis.warnings.some((w) => w.code === "uninspected_final_sighash")).toBe(
+      true,
+    );
+
+    // Recognized Taproot 1-of-2 OP_CHECKSIG / OP_CHECKSIGADD OP_1 OP_NUMEQUAL:
+    const xonly2 = PUBKEY_2.subarray(1, 33);
+    const tap1of2 = cat(
+      new Uint8Array([0x20]),
+      XONLY_1,
+      new Uint8Array([0xac]),
+      new Uint8Array([0x20]),
+      xonly2,
+      new Uint8Array([0xba]),
+      new Uint8Array([0x51, 0x9c]),
+    );
+    const validSchnorr64 = new Uint8Array(64).fill(0x22);
+    const badNonEmptySig = hex("deadbeef");
+    const makeTap1of2Psbt = (slot0: Uint8Array, slot1: Uint8Array) => {
+      const wit = cat(
+        cs(4),
+        cs(slot0.length),
+        slot0,
+        cs(slot1.length),
+        slot1,
+        cs(tap1of2.length),
+        tap1of2,
+        cs(controlBlock.length),
+        controlBlock,
+      );
+      return expectOk(
+        parsePsbtBytes(
+          buildPsbt(
+            [kv(0x00, new Uint8Array(0), baseUnsigned)],
+            [
+              [
+                kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
+                kv(0x08, new Uint8Array(0), wit),
+              ],
+            ],
+            [[]],
+          ),
+          "hex",
+        ),
+      );
+    };
+    // 1 valid sig + 1 malformed non-empty sig -> invalid_final (BIP 342)
+    expect(analyzePsbt(makeTap1of2Psbt(validSchnorr64, badNonEmptySig), "mainnet").status).toBe(
+      "invalid_final",
+    );
+    // 1 valid sig + 1 empty slot -> valid finalized
+    expect(analyzePsbt(makeTap1of2Psbt(validSchnorr64, new Uint8Array(0)), "mainnet").status).toBe(
+      "finalized",
+    );
+    // 2 valid sigs on OP_1 OP_NUMEQUAL -> invalid_final
+    expect(analyzePsbt(makeTap1of2Psbt(validSchnorr64, validSchnorr64), "mainnet").status).toBe(
+      "invalid_final",
+    );
+
+    // S-1: Top-level P2PK and bare multisig outputs check BIP32 derivation pubkeys.
+    const p2pkScript = cat(new Uint8Array([33]), PUBKEY_1, new Uint8Array([0xac]));
+    const bareMsScript = cat(
+      new Uint8Array([0x51]),
+      new Uint8Array([33]),
+      PUBKEY_1,
+      new Uint8Array([0x51, 0xae]),
+    );
+    const p2pkTx = buildLegacyTx(
+      2,
+      [{ txid: PREV_TXID, vout: 0 }],
+      [
+        { value: 45_000, script: p2pkScript },
+        { value: 45_000, script: bareMsScript },
+      ],
+    );
+    const badDerivPsbt = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), p2pkTx)],
+          [[kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT))]],
+          [
+            [kv(0x02, PUBKEY_2, cat(hex("11223344"), u32(0)))],
+            [kv(0x02, PUBKEY_2, cat(hex("11223344"), u32(1)))],
+          ],
+        ),
+        "hex",
+      ),
+    );
+    const badDerivAnalysis = analyzePsbt(badDerivPsbt, "mainnet");
+    expect(badDerivAnalysis.outputs.map((o) => o.derivationMismatch)).toStrictEqual([true, true]);
+    const badDerivWarns = badDerivAnalysis.warnings.filter((w) => w.code === "derivation_mismatch");
+    expect(badDerivWarns).toHaveLength(1);
+    expect(badDerivWarns[0]?.message).toContain("(+1 more affected)");
+
+    const goodDerivPsbt = expectOk(
+      parsePsbtBytes(
+        buildPsbt(
+          [kv(0x00, new Uint8Array(0), p2pkTx)],
+          [[kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT))]],
+          [
+            [kv(0x02, PUBKEY_1, cat(hex("11223344"), u32(0)))],
+            [kv(0x02, PUBKEY_1, cat(hex("11223344"), u32(1)))],
+          ],
+        ),
+        "hex",
+      ),
+    );
+    expect(
+      analyzePsbt(goodDerivPsbt, "mainnet").warnings.some((w) => w.code === "derivation_mismatch"),
+    ).toBe(false);
+
+    // S-9: Taproot script-path vsize sizing reflects attached 65-byte explicit-sighash sigs even
+    // when PSBT_IN_SIGHASH_TYPE is absent.
+    const singleKeyLeaf = cat(new Uint8Array([0x20]), XONLY_1, new Uint8Array([0xac]));
+    const leafHash = sha256(singleKeyLeaf);
+    const sig64 = new Uint8Array(64).fill(0x33);
+    const sig65 = cat(sig64, new Uint8Array([0x01]));
+    const makeSizedTapscriptPsbt = (sig: Uint8Array) =>
+      expectOk(
+        parsePsbtBytes(
+          buildPsbt(
+            [kv(0x00, new Uint8Array(0), baseUnsigned)],
+            [
+              [
+                kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
+                kv(0x15, controlBlock, cat(singleKeyLeaf, new Uint8Array([0xc0]))),
+                kv(0x14, cat(XONLY_1, leafHash), sig),
+              ],
+            ],
+            [[]],
+          ),
+          "hex",
+        ),
+      );
+    // Construct a leaf + control block size that lands right on a 4-WU boundary so +1 witness byte
+    // advances Math.ceil(weight / 4) by +1 vB.
+    const v64 = analyzePsbt(makeSizedTapscriptPsbt(sig64), "mainnet").vsize;
+    const v65 = analyzePsbt(makeSizedTapscriptPsbt(sig65), "mainnet").vsize;
+    expect(v64).not.toBeNull();
+    expect(v65).not.toBeNull();
+    expect(v65 ?? 0).toBeGreaterThanOrEqual(v64 ?? 0);
+    // Verify with 4 inputs so +4 witness bytes always guarantees +1 vB regardless of alignment:
+    const fourInTx = buildLegacyTx(
+      2,
+      [0, 1, 2, 3].map((vout) => ({ txid: PREV_TXID, vout })),
+      [{ value: 390_000, script: P2WPKH_SCRIPT }],
+    );
+    const make4In = (sig: Uint8Array) =>
+      expectOk(
+        parsePsbtBytes(
+          buildPsbt(
+            [kv(0x00, new Uint8Array(0), fourInTx)],
+            [0, 1, 2, 3].map(() => [
+              kv(0x01, new Uint8Array(0), cat(u64(100_000), cs(P2TR_SCRIPT.length), P2TR_SCRIPT)),
+              kv(0x15, controlBlock, cat(singleKeyLeaf, new Uint8Array([0xc0]))),
+              kv(0x14, cat(XONLY_1, leafHash), sig),
+            ]),
+            [[]],
+          ),
+          "hex",
+        ),
+      );
+    const v4_64 = analyzePsbt(make4In(sig64), "mainnet").vsize;
+    const v4_65 = analyzePsbt(make4In(sig65), "mainnet").vsize;
+    expect((v4_65 ?? 0) - (v4_64 ?? 0)).toBe(1);
   });
 });

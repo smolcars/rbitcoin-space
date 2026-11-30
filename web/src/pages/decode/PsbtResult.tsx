@@ -197,6 +197,19 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
     analysis().canRunPrivacy ? checkPrivacy(analysis().esploraTx) : null,
   );
 
+  // Cancel any in-flight Broadcast handoff or network picker if a prevout lookup invalidates the
+  // finalized witness.
+  createEffect(
+    () => analysis().status,
+    (status) => {
+      if (status !== "finalized") {
+        broadcastGen++;
+        setBroadcastChoices([]);
+        setBroadcastNote(undefined);
+      }
+    },
+  );
+
   const missingInputs = createMemo(() =>
     props.psbt.inputs.filter((inp) => inp.utxo === null && !fetchedPrevouts().has(inp.index)),
   );
@@ -304,13 +317,18 @@ export function PsbtResult(props: { psbt: ParsedPsbt; fileName?: string | undefi
   };
 
   const openInBroadcast = async (explicitChain?: Network) => {
-    const fin = props.psbt.finalizedTx;
+    const psbtRef = props.psbt;
+    const fin = analysis().status === "finalized" ? psbtRef.finalizedTx : null;
     if (!fin) return;
     const mine = ++broadcastGen;
     setBroadcastNote(undefined);
 
     const config = await fetchConfig();
     if (mine !== broadcastGen) return;
+    if (props.psbt !== psbtRef || analysis().status !== "finalized" || !props.psbt.finalizedTx) {
+      setBroadcastChoices([]);
+      return;
+    }
     if (!config) {
       setBroadcastChoices([]);
       setBroadcastNote("Could not read this server's configuration.");
