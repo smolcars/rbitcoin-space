@@ -481,6 +481,27 @@ async fn a_status_asked_across_a_new_block_is_read_again_at_the_newer_view() {
 }
 
 #[tokio::test]
+async fn a_status_at_a_block_is_never_probed_and_a_failed_probe_is_passed_on() {
+    let id = "2d8b65963e039a9115207e4f7e73509235ab61dbf622979ba9465bb5f719cb97";
+    let (url, log) = tcp_mock(move |r| match r.path.strip_prefix("/api").unwrap() {
+        p if p.starts_with(&format!("/tx/{id}/status")) => {
+            Reply::new(200, r#"{"confirmed":false}"#).stamped(TIP_A, 975_509)
+        }
+        p if p == format!("/tx/{id}/outspend/0") => Reply::new(503, "chain view moved"),
+        _ => Reply::new(404, "Not Found"),
+    })
+    .await;
+    let c = Esplora::new(&url).unwrap();
+    let at = c.tx_status(txid(id), Some(TIP_A.parse().unwrap())).await;
+    assert!(!at.unwrap().value.confirmed);
+    assert_eq!(log.paths(), [format!("/api/tx/{id}/status?asof={TIP_A}")]);
+    assert_eq!(
+        c.tx_status(txid(id), None).await.unwrap_err(),
+        Error::ChainViewMoved
+    );
+}
+
+#[tokio::test]
 async fn maps_upstream_errors() {
     let (url, _) = tcp_mock(|r| match r.path.as_str() {
         "/api/blocks/tip/height" => Reply::new(503, "scripthash index disabled"),

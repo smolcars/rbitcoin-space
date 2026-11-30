@@ -4,8 +4,8 @@ name: ${REGTEST_PROJECT:?run dev/regtest/regtest.py, or set REGTEST_PROJECT}
 
 services:
   node:
-    # Multi-arch (linux/amd64, linux/arm64) nightly image, the build the explorer requires, pinned
-    # by digest.
+    # Multi-arch (linux/amd64, linux/arm64) release image, the build the explorer is tested against,
+    # pinned by digest.
     image: ${REGTEST_IMAGE:-ghcr.io/rbitcoin-org/rbitcoin:0.10.0@sha256:448c99710b4034113709d85a07746d13e61e386de3d7999a54884a5560cbf5d6}
     command:
       - --network=regtest
