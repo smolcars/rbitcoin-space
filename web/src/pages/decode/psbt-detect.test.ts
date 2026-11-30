@@ -17,6 +17,11 @@ describe("the PSBT gate", () => {
     expect(mentionsPsbt(deep)).toBe(true);
     expect(mentionsPsbt(JSON.stringify(Array.from({ length: 1200 }, () => "x")))).toBe(true);
     expect(mentionsPsbt(JSON.stringify(["a", { b: "c" }]))).toBe(false);
+    // 1 000 numeric fields before a `result` whose magic is escaped: the scan stops, the gate holds.
+    const padded = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`k${i}`, i]));
+    const rpc = `${JSON.stringify(padded).slice(0, -1)},"result":"\\u0063HNidP8BAAoCAAAAAAAAAAAAAA=="}`;
+    expect(rpc).not.toContain("cHNidP");
+    expect(mentionsPsbt(rpc)).toBe(true);
   });
 
   it("unwraps grouped 0x hex inside a JSON field", () => {
