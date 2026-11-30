@@ -1620,6 +1620,22 @@ describe("PSBT final data and transaction-level checks", () => {
     const badSh = shSpend(new Uint8Array([1]));
     expect(badSh.status).toBe("invalid_final");
     expect(badSh.warnings.some((w) => w.message.includes("NULLDUMMY"))).toBe(true);
+
+    // Nested: P2SH wrapping P2WSH, the scriptSig pushing the P2WSH program.
+    const nested = cat(new Uint8Array([0xa9, 20]), hash160(p2wsh), new Uint8Array([0x87]));
+    const nestedSpend = (dummy: Uint8Array) =>
+      analyzePsbt(
+        singleInputPsbt([
+          kv(0x01, new Uint8Array(0), witnessUtxo(nested)),
+          kv(0x07, new Uint8Array(0), pushes([p2wsh])),
+          kv(0x08, new Uint8Array(0), witnessField([dummy, derSig, ws])),
+        ]),
+        "mainnet",
+      );
+    expect(nestedSpend(new Uint8Array(0)).status).toBe("finalized");
+    const badNested = nestedSpend(new Uint8Array([1]));
+    expect(badNested.status).toBe("invalid_final");
+    expect(badNested.warnings.some((w) => w.message.includes("NULLDUMMY"))).toBe(true);
   });
 
   it("requires exactly m signatures in a final multisig stack", () => {

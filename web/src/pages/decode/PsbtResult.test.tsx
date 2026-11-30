@@ -444,6 +444,52 @@ describe("PSBT decoding on /decode", () => {
     expect(seen.pathname).toBe("/decode");
   });
 
+  it("drops a Broadcast handoff when the lookup invalidates the witness before the config returns", async () => {
+    const raw = makeSamplePsbt({ withUtxo: false, finalized: true });
+    let resolveConfig!: (res: Response) => void;
+    let resolvePrevouts!: (res: Response) => void;
+    services["/app/config"] = () =>
+      new Promise<Response>((resolve) => {
+        resolveConfig = resolve;
+      });
+    services["/api/v1/prevouts"] = () =>
+      new Promise<Response>((resolve) => {
+        resolvePrevouts = resolve;
+      });
+    const { el, seen } = mountTracked();
+    submitBox(el, toBase64(raw));
+    await vi.waitFor(() => expect(text(el)).toContain("Finalized transaction"));
+    const button = (label: string) =>
+      [...el.querySelectorAll<HTMLButtonElement>(".psbt__action-btn")].find((b) =>
+        b.textContent?.includes(label),
+      );
+
+    button("Open in Broadcast")?.click();
+    button("Look up missing inputs")?.click();
+    await vi.waitFor(() => expect(sent.some((r) => r.url === "/api/v1/prevouts")).toBe(true));
+
+    // The lookup lands first and shows the witness spends something else.
+    resolvePrevouts(
+      Response.json([
+        {
+          prevout: {
+            scriptpubkey: toHex(P2WPKH_1),
+            scriptpubkey_asm: "",
+            scriptpubkey_type: "v0_p2wpkh",
+            value: 100_000,
+          },
+          unconfirmed: false,
+        },
+      ]),
+    );
+    await vi.waitFor(() => expect(text(el)).toContain("Invalid final data"));
+
+    // Only then does the config return: the handoff must not go ahead.
+    resolveConfig(Response.json({ networks: ["mainnet"], version: "0.5.0", broadcast: true }));
+    await settle();
+    expect(seen.pathname).toBe("/decode");
+  });
+
   it("decodes a PSBT paste too big for history state in place, never putting it in the state", async () => {
     const { el, seen } = mountTracked();
     const huge = `cHNidP8${"A".repeat(300_000)}`;
