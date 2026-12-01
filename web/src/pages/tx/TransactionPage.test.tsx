@@ -1207,7 +1207,7 @@ describe("TransactionPage", () => {
     );
   });
 
-  it("opens a card's inspector in the side panel, over the details it hides until it closes", async () => {
+  it("opens a card's inspector under the flow, above the details, until it closes", async () => {
     serve(payment(confirmed), [{ spent: false }, { spent: false }]);
     const el = page(`/tx/${TXID}`);
     await settle();
@@ -1215,10 +1215,9 @@ describe("TransactionPage", () => {
     const open = el.querySelectorAll<HTMLButtonElement>(".tx-flow__col--out .tx-flow__open")[1];
     open?.click();
     await settle();
-    // In the panel beside the flow, not under it: the details stay, holding the panel's room.
+    // Under the flow, with the details: they stay, under it.
     const inspector = rail.querySelector(".tx-rail__over #tx-inspector");
     expect(text(inspector as Element)).toContain("Output 1");
-    expect(rail.classList).toContain("tx-rail--open");
     expect(rail.querySelector(".tx-rail__details")).not.toBeNull();
     expect(el.querySelector(".tx-main__flow #tx-inspector")).toBeNull();
     expect(open?.getAttribute("aria-expanded")).toBe("true");
@@ -1229,7 +1228,6 @@ describe("TransactionPage", () => {
     el.querySelector<HTMLButtonElement>(".tx-flow__col--in .tx-flow__open")?.click();
     await settle();
     expect(rail.querySelector("#tx-inspector")).toBeNull();
-    expect(rail.classList).not.toContain("tx-rail--open");
   });
 
   it("a card's button pressed again closes its details and keeps the focus, never the page's", async () => {

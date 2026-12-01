@@ -717,9 +717,10 @@
   }
 
   /* ---- The flow beside the side panel ---- */
+  /* The flow across the page, the facts under it (docs/DESIGN.md "Transaction"). */
   .tx-main {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem);
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-5);
   }
   .tx-main__flow {
@@ -733,41 +734,15 @@
     gap: var(--space-5);
     min-width: 0;
   }
-  /* Beside the flow it stays in view; an inspector covers it in the same room, so opening one
-     moves nothing on the page (the details keep the room's height while hidden). */
-  .tx-rail__details,
-  .tx-rail__over > .tx-inspector {
-    position: sticky;
-    top: calc(var(--header-h, 0px) + var(--space-4));
-    max-height: calc(100dvh - var(--header-h, 0px) - var(--space-6));
-    overflow: auto;
-    overscroll-behavior: contain;
-  }
-  .tx-rail--open .tx-rail__details,
-  .tx-rail--open .pv-rail {
-    visibility: hidden;
-  }
-  /* With the muted privacy panel under them, the details scroll with the page: held in view, they
-     would slide over it. With the findings above them they stay held, once the findings scroll by. */
-  .tx-rail__details:has(~ .pv-rail) {
-    position: static;
-    max-height: none;
-    overflow: visible;
-  }
-  .tx-rail__over {
-    position: absolute;
-    inset: 0;
-  }
-  .tx-rail__over > .tx-inspector {
-    max-height: min(100%, calc(100dvh - var(--header-h, 0px) - var(--space-6)));
-    margin-top: 0;
-    padding: var(--panel-pad);
-    box-shadow: var(--shadow-panel);
-  }
+  /* An input's or output's inspector opens above the details, in the page's flow; brought into
+     view, its heading stops under the header by the page's own scroll padding (global.css). */
   .tx-rail__details {
     display: grid;
     align-content: start;
     gap: var(--space-2);
+  }
+  .tx-facts--rail {
+    grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
   }
   .tx-facts--rail .tx-fact {
     display: grid;
@@ -988,7 +963,7 @@
   .tx-flow__open[aria-expanded="true"]::before {
     background: var(--color-accent-soft);
   }
-  /* The chevron points where the inspector opens: down, or right toward the side panel. */
+  /* The chevron points where the inspector opens: down, under the flow. */
   .tx-flow__open svg {
     width: 16px;
     height: 16px;
@@ -1002,10 +977,6 @@
   }
   .tx-flow__open[aria-expanded="true"] svg {
     transform: rotate(270deg);
-  }
-  .tx-main .tx-flow__open svg,
-  .tx-main .tx-flow__open[aria-expanded="true"] svg {
-    transform: none;
   }
   .tx-flow__item--fee,
   .tx-flow__item--more {
@@ -1089,38 +1060,6 @@
     }
   }
 
-  @media (max-width: 65em) {
-    .tx-main {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    /* Under the flow: the inspector opens above the details, in the page's flow, as it always has. */
-    .tx-rail {
-      gap: var(--space-5);
-    }
-    .tx-rail__details,
-    .tx-rail__over > .tx-inspector {
-      position: static;
-      max-height: none;
-      overflow: visible;
-    }
-    .tx-rail--open .tx-rail__details {
-      visibility: visible;
-    }
-    .tx-rail__over {
-      position: static;
-      order: -1;
-    }
-    /* The inspector opens under the flow again, so the chevron points down. */
-    .tx-main .tx-flow__open svg {
-      transform: rotate(90deg);
-    }
-    .tx-main .tx-flow__open[aria-expanded="true"] svg {
-      transform: rotate(270deg);
-    }
-    .tx-facts--rail {
-      grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
-    }
-  }
   @media (max-width: 40em) {
     .tx-page {
       padding-top: var(--space-4);

@@ -236,11 +236,11 @@ export function Flow(props: {
       clearFlash();
       // The number followed is what opened them, even when they were open already.
       setOpener(from ?? null);
-      // Already open (the list stays in view above them on a phone): bring them back and focus them.
+      // Already open (the list stays in view above them): bring them back and focus them.
       if (isSel(side, index)) {
         const heading = document.getElementById("tx-inspector-title");
         const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-        heading?.scrollIntoView({ block: "nearest", behavior: reduce ? "auto" : "smooth" });
+        heading?.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
         heading?.focus({ preventScroll: true });
       } else props.onSelect({ side, index });
       return;

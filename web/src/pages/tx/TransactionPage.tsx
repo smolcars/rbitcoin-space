@@ -844,19 +844,10 @@ function Body(props: {
   // after it loads. A coinbase has no sender to give away and shows nothing.
   const privacy = createMemo(() => checkPrivacy(props.tx));
   const privacyMarks = createMemo(() => cardMarks(shownFindings(privacy(), false)));
-  // Wide, the list is a panel of its own in the side column, first when it has something to say;
-  // narrower, it sits under the flow and the summary carries a line that leads to it
-  // (docs/DESIGN.md "Transaction").
-  // Findings, or only part checked: what the summary's line counts.
-  const reported = () => sayCount(privacy()) !== null;
-  const stackedQuery = matchMedia(`(max-width: ${STACKED})`);
-  const [stacked, setStacked] = createSignal(stackedQuery.matches);
-  const onStacked = (e: MediaQueryListEvent) => setStacked(e.matches);
-  stackedQuery.addEventListener("change", onStacked);
-  onCleanup(() => stackedQuery.removeEventListener("change", onStacked));
+  // The list sits under the flow, in its panel, beside the cards it marks; the summary carries a
+  // line that leads to it (docs/DESIGN.md "Transaction").
 
-  // Wide, the inspector opens in the side panel beside the flow, so nothing moves; narrower, the
-  // panel is under the flow, and what opened is brought into view.
+  // The inspector opens under the flow, above the details, and what opened is brought into view.
   const select = (s: Selection) => {
     const cur = selected();
     if (cur && cur.side === s.side && cur.index === s.index) {
@@ -867,15 +858,13 @@ function Body(props: {
       return;
     }
     setSelected(s);
-    const under = stacked();
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
     requestAnimationFrame(() => {
-      if (under) {
-        inspectorHeading?.scrollIntoView({
-          block: "nearest",
-          behavior: reduce ? "auto" : "smooth",
-        });
-      }
+      // To the top, under the header, so its facts are in view and not only its heading.
+      inspectorHeading?.scrollIntoView({
+        block: "start",
+        behavior: reduce ? "auto" : "smooth",
+      });
       inspectorHeading?.focus({ preventScroll: true });
     });
   };
@@ -1295,9 +1284,8 @@ function Body(props: {
             </Show>
           </dd>
         </div>
-        {/* Narrow, a row of its own under the figures: the list is under the flow, off the first
-            screen. Wide, the list opens the side column, in sight, so no row. */}
-        <Show when={stacked() && !privacy().coinbase && sayCount(privacy())}>
+        {/* A row of its own under the figures: the list is under the flow, off the first screen. */}
+        <Show when={!privacy().coinbase && sayCount(privacy())}>
           {(line) => (
             <div class="tx-answer__cell tx-answer__cell--privacy">
               <dt class="visually-hidden">Privacy</dt>
@@ -1447,16 +1435,29 @@ function Body(props: {
               setSelected(null);
             }}
           />
-          <Show when={stacked() && !privacy().coinbase}>
-            <TxPrivacy report={privacy()} place="under" />
+          <Show when={!privacy().coinbase}>
+            <TxPrivacy report={privacy()} />
           </Show>
         </section>
 
-        {/* The facts that are left; an input's or output's inspector takes their place. */}
-        <div class={["tx-rail", { "tx-rail--open": selected() !== null }]}>
-          {/* With something to report, the list opens the column, beside the marks it explains. */}
-          <Show when={!stacked() && !privacy().coinbase && reported()}>
-            <TxPrivacy report={privacy()} place="rail" />
+        {/* The facts that are left, under the flow; an input's or output's inspector opens above them. */}
+        <div class="tx-rail">
+          {/* Keyed: each selection mounts fresh, so no "Show all" carries over to another item. */}
+          <Show when={selected()} keyed>
+            {(s) => (
+              <div class="tx-rail__over">
+                <Inspector
+                  tx={props.tx}
+                  selected={s}
+                  outspends={props.spends}
+                  onClose={() => setSelected(null)}
+                  lookalike={marks()}
+                  ref={(el) => {
+                    inspectorHeading = el;
+                  }}
+                />
+              </div>
+            )}
           </Show>
           <section class="tx-rail__details" aria-labelledby="tx-details-title">
             <SectionHeader title="Details" id="tx-details-title" />
@@ -1542,27 +1543,6 @@ function Body(props: {
               {(r) => <Group relatives={r()} txid={props.tx.txid} rate={rate() ?? null} />}
             </Show>
           </section>
-          {/* Nothing to report: one muted panel, after the details. */}
-          <Show when={!stacked() && !privacy().coinbase && !reported()}>
-            <TxPrivacy report={privacy()} place="rail" />
-          </Show>
-          {/* Keyed: each selection mounts fresh, so no "Show all" carries over to another item. */}
-          <Show when={selected()} keyed>
-            {(s) => (
-              <div class="tx-rail__over">
-                <Inspector
-                  tx={props.tx}
-                  selected={s}
-                  outspends={props.spends}
-                  onClose={() => setSelected(null)}
-                  lookalike={marks()}
-                  ref={(el) => {
-                    inspectorHeading = el;
-                  }}
-                />
-              </div>
-            )}
-          </Show>
         </div>
       </div>
       <Show
@@ -1585,9 +1565,6 @@ function Body(props: {
     </>
   );
 }
-
-/** Where the side panel moves under the flow (docs/DESIGN.md "Breakpoints"). */
-const STACKED = "65em";
 
 const plural = (n: number, word: string) => `${groupDigits(n)} ${word}${n === 1 ? "" : "s"}`;
 

@@ -80,19 +80,16 @@ test("a transaction with findings: marks on its cards and what an observer can r
   // It came with the first card: it never appears later.
   expect(await arrival(page)).toBe(true);
 
-  // Wide, the summary has no row for it, from the first card on (its other cells load on their
-  // own time and are not this check's).
-  expect(await page.evaluate(() => (window as unknown as { summary?: number }).summary)).toBe(-1);
+  // The summary has its row from the first card on, so nothing moves when it comes (its other
+  // cells load on their own time and are not this check's).
+  expect(
+    await page.evaluate(() => (window as unknown as { summary?: number }).summary),
+  ).toBeGreaterThan(0);
 
-  // Wide, with findings, it opens the side column, above "Details", level with the first cards
-  // and the marks it explains; so the summary carries no line to it.
-  await expect(page.locator(".tx-rail > #pv-list:first-child + .tx-rail__details")).toBeVisible();
-  const [heading, card] = await page.evaluate(() => [
-    document.querySelector("#pv-list h2")?.getBoundingClientRect().bottom ?? Infinity,
-    document.querySelector(".tx-flow__item")?.getBoundingClientRect().bottom ?? 0,
-  ]);
-  expect(heading).toBeLessThan(card ?? 0);
-  await expect(page.locator(".tx-answer__privacy")).toHaveCount(0);
+  // At every width it sits under the flow, in its panel, after the cards it marks; the summary's
+  // row leads to it.
+  await expect(page.locator(".tx-main__flow #pv-list")).toBeVisible();
+  await expect(page.locator(".tx-answer__privacy")).toContainText("an observer can read");
 
   // Every card carries its number, as the sentences name it.
   await expect(inputs.locator(".tx-flow__index")).toHaveText(["#0", "#1"]);
@@ -198,25 +195,10 @@ test("a number far down the flow opens that card's details, never every card bef
   await page.keyboard.press("Enter");
   await expect(far).toBeFocused();
 
-  // Opened from the number at 1280, then narrowed, which replaces the list and the number in it,
-  // and closed at once: the number that opened them is gone, so the focus goes to the new one.
+  // The details open under the list, which stays in view: following the number again while they
+  // are open brings them back and focuses them.
   const heading = page.getByRole("heading", { name: "Output 2999" });
-  const close = page.locator("#tx-inspector").getByRole("button", { name: "Close" });
-  await far.click();
-  await expect(heading).toBeFocused();
-  // Covered by the details at 1280, so found by its target rather than its role, and marked.
-  const numbers = page.locator('a.pv-ref[href="#flow-out-2999"]');
-  await numbers.evaluateAll((as) => {
-    for (const a of as) a.dataset["before"] = "";
-  });
   await page.setViewportSize({ width: 360, height: 780 });
-  await expect(heading).toBeVisible();
-  await expect(page.locator("[data-before]")).toHaveCount(0);
-  await close.click();
-  await expect(far).toBeFocused();
-
-  // Narrow, the details open under the list, which stays in view: following the number again
-  // while they are open brings them back and focuses them.
   await far.click();
   await expect(heading).toBeFocused();
   await page.evaluate(() => window.scrollTo(0, 0));

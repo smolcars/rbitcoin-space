@@ -93,8 +93,7 @@ export function Inspector(props: {
     `${props.selected.side === "in" ? "Input" : "Output"} ${props.selected.index}`;
   // Closed, they give the focus back to what opened them (flash.ts `returnFocus`), so a keyboard
   // reader carries on from where they were. At once, so a later opener is never taken: flushed
-  // first, because wide, the rail's privacy list (where a number may have opened them) is hidden
-  // while they are open, and a hidden link cannot take the focus.
+  // first, so the page is as it will be when the focus lands.
   const close = () => {
     const { side, index } = props.selected;
     props.onClose();
