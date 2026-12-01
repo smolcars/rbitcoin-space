@@ -299,44 +299,6 @@ test("a phone opens it from beside its search as a sheet, with what was typed", 
   expect((shrunk?.y ?? 0) + (shrunk?.height ?? 999)).toBeLessThanOrEqual(320);
 });
 
-// The hint shares the header search's cell: where there is no room for both, the hint gives way,
-// never the search's placeholder; it shows at some width on either side of the 65em break. Lightning and Ark on, so the sections take their most room.
-test("the hint never cuts the header search's placeholder", async ({ page }) => {
-  await page.route(/\/app\/config$/, async (route) => {
-    const response = await route.fetch();
-    const config = (await response.json()) as Record<string, unknown>;
-    await route.fulfill({
-      response,
-      json: { ...config, lightning: ["regtest"], ark: { regtest: ["bark"] } },
-    });
-  });
-  await page.goto("/regtest/blocks");
-  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(5);
-  const cut: string[] = [];
-  for (let width = 641; width <= 1600; width += 23) {
-    await page.setViewportSize({ width, height: 800 });
-    const room = await page.getByRole("combobox", { name: "Search" }).evaluate((el) => {
-      const input = el as HTMLInputElement;
-      const s = getComputedStyle(input);
-      const ctx = document.createElement("canvas").getContext("2d");
-      if (!ctx) return 0;
-      ctx.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
-      const space =
-        input.clientWidth - Number.parseFloat(s.paddingLeft) - Number.parseFloat(s.paddingRight);
-      return space - ctx.measureText(input.placeholder).width;
-    });
-    // Where the hint is hidden the field is as it was before it (at 1,055 px it is 3 px short of
-    // its words with every section on, hint or not): only the hint's own cost is held here.
-    const hinted = await page.locator(".palette-hint").isVisible();
-    if (hinted && room < 0) cut.push(`${width} px: ${Math.round(room)} px short`);
-  }
-  expect(cut).toStrictEqual([]);
-  for (const width of [800, 1280]) {
-    await page.setViewportSize({ width, height: 800 });
-    await expect(page.locator(".palette-hint")).toBeVisible();
-  }
-});
-
 /** Holds the answers to `pattern` until `release` is called; returns how many were asked. */
 async function hold(page: Page, pattern: RegExp, answer?: unknown) {
   let open: () => void = () => undefined;
@@ -743,25 +705,6 @@ test("Tab and Shift+Tab reach every section of the header at 360 px", async ({ p
   await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
 });
 
-test("every width from 320 to 1,600 px has a way in: the hint, or Go to under the search", async ({
-  page,
-}) => {
-  await page.goto("/regtest/blocks");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Blocks");
-  const hint = page.getByRole("button", { name: "Go to", exact: true });
-  const go = page.getByRole("button", { name: "Go to a page, pool or date" });
-  const search = page.getByRole("combobox", { name: "Search" });
-  const none: number[] = [];
-  for (let width = 320; width <= 1600; width += 20) {
-    await page.setViewportSize({ width, height: 800 });
-    if (await hint.isVisible()) continue;
-    await search.focus();
-    if (!(await go.isVisible()) || !(await go.isEnabled())) none.push(width);
-    await search.blur();
-  }
-  expect(none).toStrictEqual([]);
-});
-
 // Round three: the first open after a failed download asks for every file again and opens only
 // with the palette's stylesheet applied (src/palette/loader.ts).
 test.describe("an open after the palette's files failed to download", () => {
@@ -933,22 +876,54 @@ async function everySection(page: Page) {
   });
 }
 
+/** How far the header search's placeholder fits inside its field, in px: below 0, it is cut. */
+const placeholderRoom = (page: Page) =>
+  page.getByRole("combobox", { name: "Search" }).evaluate((el) => {
+    const input = el as HTMLInputElement;
+    const s = getComputedStyle(input);
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) return 0;
+    ctx.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+    const space =
+      input.clientWidth - Number.parseFloat(s.paddingLeft) - Number.parseFloat(s.paddingRight);
+    return space - ctx.measureText(input.placeholder).width;
+  });
+
 test.describe("Go to under the search", () => {
-  test("lies over no header control at any width from 320 to 1,600 px", async ({ page }) => {
+  // Every width has a way in. The hint shares the header search's cell, and where there is no room
+  // for both it gives way, never the placeholder; "Go to" then takes its place under the search,
+  // over no header control. Which of the two shows is a matter of width alone (PaletteKey.css), so
+  // one sweep with every section on, where the header is fullest, holds all three.
+  test("at any width from 320 to 1,600 px, the hint cuts no placeholder, or Go to shows over no header control", async ({
+    page,
+  }) => {
     await everySection(page);
     await page.goto("/regtest/blocks");
     await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(5);
     const hint = page.getByRole("button", { name: "Go to", exact: true });
+    const go = page.getByRole("button", { name: "Go to a page, pool or date" });
     const search = page.getByRole("combobox", { name: "Search" });
     const faults: string[] = [];
     for (let width = 320; width <= 1600; width += 20) {
       await page.setViewportSize({ width, height: 800 });
-      if (await hint.isVisible()) continue;
+      if (await hint.isVisible()) {
+        // Where the hint is hidden the field is as it was before it (at 1,055 px it is 3 px short
+        // of its words with every section on, hint or not): only the hint's own cost is held here.
+        const room = await placeholderRoom(page);
+        if (room < 0) faults.push(`${width} px: the placeholder ${Math.round(-room)} px short`);
+        continue;
+      }
       await search.focus();
+      if (!(await go.isVisible()) || !(await go.isEnabled())) faults.push(`${width} px: no Go to`);
       for (const hit of await covered(page)) faults.push(`${width} px: ${hit}`);
       await search.blur();
     }
     expect(faults).toStrictEqual([]);
+    // The hint shows at some width on either side of the 65em break.
+    for (const width of [800, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect(hint).toBeVisible();
+    }
   });
 
   test("lies over no header control scrolled down or at a large text size", async ({
