@@ -66,7 +66,8 @@ test.describe("in a wide prose font", () => {
     }
   });
 
-  // Regtest's own "98 empty", and counts as large as mainnet's all-time ones from a routed answer.
+  // Regtest's own empty count (98 from follow's newest 100 blocks, 109 once the backfill reaches
+  // the mining cache), and counts as large as mainnet's all-time ones from a routed answer.
   // Under its name the note once ran on past its column and over the Share figure beside it. Last,
   // the counts drawn larger than the text round them, as a browser's minimum font size draws them
   // without changing what an em is: a column sized in em was then narrower than its count.
@@ -97,10 +98,12 @@ test.describe("in a wide prose font", () => {
         await page.goto("/regtest/mining?period=all");
         const notes = page.locator(".mining-pool__empty");
         // Regtest's answer in place of the routed one would pass having drawn no large count.
+        // Regtest's own count moves from 98 to 109 once the backfill's 11 oldest blocks reach the
+        // mining cache, so match its real count's shape rather than one point of that refresh.
         await expect(notes).toHaveText(
           counts === "large"
             ? [/^52\s560\sempty$/, /^12\s345\sempty$/, /^98\sempty$/]
-            : [/^98\sempty$/],
+            : [/^[1-9]\d{0,2}(?:\s\d{3})*\sempty$/],
           { timeout: 30_000 },
         );
         // Hidden notes match their text and give no boxes, so every check below would pass on none.
