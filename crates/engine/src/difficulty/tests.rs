@@ -441,3 +441,54 @@ fn testnet4_history() {
         );
     }
 }
+
+/// A chain of headers at `times`, each the child of the one before.
+fn headers(times: &[u32]) -> Vec<Header> {
+    use bitcoin::hashes::Hash;
+    let mut parent = bitcoin::BlockHash::all_zeros();
+    times
+        .iter()
+        .map(|&time| {
+            let h = Header {
+                version: bitcoin::block::Version::TWO,
+                prev_blockhash: parent,
+                merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+                time,
+                bits: bits(BITS),
+                nonce: 0,
+            };
+            parent = h.block_hash();
+            h
+        })
+        .collect()
+}
+
+#[test]
+fn chain_times_follow_an_unbroken_chain() {
+    let h = headers(&[100, 700, 650, 1_300]);
+    let (tip, rest) = h.split_last().unwrap();
+    assert_eq!(chain_times(rest, tip), Some(vec![100, 700, 650, 1_300]));
+    assert_eq!(chain_times(&[], tip), Some(vec![1_300]));
+    // A tip from another branch: its parent is not the last header read.
+    let other = headers(&[100, 700, 651, 1_300]);
+    assert_eq!(chain_times(rest, &other[3]), None);
+    // A gap inside the headers.
+    assert_eq!(chain_times(&[h[0], h[2]], tip), None);
+}
+
+#[test]
+fn intervals_between_timestamps() {
+    // The block before the period's first is read, so every block has an interval.
+    assert_eq!(
+        intervals(&[100, 700, 650, 1_300], true),
+        vec![Some(600), Some(-50), Some(650)]
+    );
+    // The chain's first block has none.
+    assert_eq!(
+        intervals(&[100, 700, 650], false),
+        vec![None, Some(600), Some(-50)]
+    );
+    assert_eq!(intervals(&[100], true), Vec::<Option<i64>>::new());
+    assert_eq!(intervals(&[100], false), vec![None]);
+    assert_eq!(intervals(&[], false), Vec::<Option<i64>>::new());
+}

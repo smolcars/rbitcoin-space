@@ -183,6 +183,51 @@
     flex: 1;
     min-height: 10rem;
   }
+  /* The arrival rate's axis starts at zero, so its area is filled: a fade of the line's blue. */
+  .home-flow__defs {
+    position: absolute;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+  }
+  .home-flow__stop {
+    stop-color: var(--series-1);
+    stop-opacity: 0.02;
+  }
+  .home-flow__stop--top {
+    stop-opacity: 0.4;
+  }
+  .home-flow .chart__area {
+    fill: url("#home-flow-fade");
+  }
+
+  /* The whole mempool by fee band, under the four figures: cheapest left, as wide as each holds. */
+  .home-waiting {
+    grid-column: 1 / -1;
+  }
+  .home-waiting__value {
+    display: grid;
+    gap: var(--space-1);
+    margin-top: var(--space-1);
+  }
+  .home-waiting__bar {
+    display: flex;
+    height: 14px;
+    overflow: hidden;
+    border-radius: var(--radius-s);
+    background: var(--color-surface-sunken);
+  }
+  .home-waiting__band {
+    flex-basis: 0;
+    min-width: 2px;
+    background: var(--band);
+  }
+  .home-waiting__ends {
+    display: flex;
+    justify-content: space-between;
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
 
   /* ---------- Fee to pay now ---------- */
   /* One row of four, an answer for several levels as wide as they are. A phone keeps two rows of
@@ -192,7 +237,10 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--space-2);
   }
+  /* Each answer carries its rate's fee colour as a strip along its top (docs/DESIGN.md "Fee scale"). */
   .home-fees__item {
+    position: relative;
+    overflow: hidden;
     grid-column: span var(--span, 1);
     display: flex;
     flex-direction: column;
@@ -201,6 +249,32 @@
     padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-m);
     background: var(--color-surface-sunken);
+  }
+  .home-fees__item::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 3px;
+    background: var(--band, var(--color-line));
+  }
+  /* The fee scale small, the answer's band raised: where the rate sits among the twelve. */
+  .home-fees__ramp {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    align-items: center;
+    gap: 2px;
+    height: 8px;
+    margin-top: var(--space-1);
+  }
+  .home-fees__step {
+    height: 4px;
+    border-radius: 1px;
+    background: var(--band);
+    opacity: 0.35;
+  }
+  .home-fees__step--on {
+    height: 8px;
+    opacity: 1;
   }
   .home-fees__item dt {
     display: flex;
@@ -233,20 +307,61 @@
     color: var(--color-text-muted);
   }
 
-  /* ---------- Difficulty adjustment: the bar and its count on one line, the figures under it ---------- */
+  /* ---------- Difficulty adjustment: the count, the period's bars and their key, the figures ---------- */
   .home-difficulty .difficulty__period {
     display: flex;
-    align-items: center;
-    gap: var(--space-3);
+    flex-direction: column;
+    gap: var(--space-2);
     margin-bottom: var(--space-3);
   }
-  .home-difficulty .difficulty__bar {
-    flex: 1;
-  }
   .home-difficulty .difficulty__caption {
+    order: -1;
     display: block;
     margin-top: 0;
     white-space: nowrap;
+  }
+  /* Series colours, never fee colours: the bars measure time between blocks. */
+  .home-diffbars__plot {
+    display: block;
+    width: 100%;
+    height: 72px;
+  }
+  .home-diffbars__bar--fast {
+    fill: var(--series-1);
+  }
+  .home-diffbars__bar--slow {
+    fill: var(--series-2);
+  }
+  .home-diffbars__slot {
+    fill: var(--color-line);
+  }
+  .home-diffbars__ten {
+    stroke: var(--color-text-muted);
+    stroke-width: 1;
+    stroke-dasharray: 4 4;
+    vector-effect: non-scaling-stroke;
+  }
+  .home-diffbars__key {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-4);
+    margin-top: var(--space-1);
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+  .home-diffbars__swatch {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    margin-right: var(--space-1);
+    border-radius: 2px;
+    vertical-align: -1px;
+  }
+  .home-diffbars__swatch--fast {
+    background: var(--series-1);
+  }
+  .home-diffbars__swatch--slow {
+    background: var(--series-2);
   }
   /* The sentence and the sub-lines stay for a screen reader; the figure's title has the sentence. */
   .home-difficulty :is(.difficulty__pace-text, .difficulty__sub) {
@@ -287,6 +402,21 @@
   .home-recent .hash {
     display: flex;
     min-width: 0;
+  }
+  /* The row's fee colour, a rounded mark at the id's left (docs/DESIGN.md "Fee scale"). */
+  .home-stripe {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+  .home-stripe::before {
+    content: "";
+    flex: none;
+    width: 4px;
+    height: 1.25em;
+    border-radius: 2px;
+    background: var(--band, transparent);
   }
   .home-recent .hash__text {
     overflow: hidden;

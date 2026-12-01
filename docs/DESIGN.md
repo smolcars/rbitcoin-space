@@ -109,7 +109,7 @@ Twelve bands, one sequential ramp: a quiet slate for the cheapest, through teal 
 - **Before the split:** blocks and mempool minutes stored before the lowest band was split (13 November 2026) carry ten bands, all under 0.2 in one (docs/API.md). A tile or a block's strata draw that whole in the grey of `--fee-1`, and name it "under 0.20 sat/vB". The mempool history draws those minutes as one bottom layer in the same grey, "under 0.2 sat/vB, not yet split"; where its minutes end, the three finer bands begin, so the join is where the one layer stops and three take its place (and the other way, where a roll-up mixes the two), on a vertical edge at one point, the total unchanged across it. Only the drawing joins: the readout and the figures give each point as recorded.
 - Band the rate as printed, not the raw value: 0.1996 sat/vB prints as `0.20` and takes band 4, and 0.1196 prints as `0.12` and takes band 2, so the colour never disagrees with the number next to it.
 - Every fee colour reaches 3:1 against every surface in both themes (the least: light `--fee-6` and `--fee-7` on the accent's soft tint under a selected key row, 3.06; dark `--fee-1` on the accent's soft tint, 3.09; `contrast.test.ts` holds both), which WCAG requires for graphics. Fee colours are fills: rectangles, gauges, layers and keys. They are never used as text colour.
-- **Where fee colour goes:** the block map, a tile's layers, the mempool's rows by fee band, the mempool history's layers, a transaction's fee ribbon, the mining page's fee columns (each block's median rate), and the key beside the drawing that needs one. Not beside numbers in tables, facts or the fee panel: the number says it. `FeeRate` draws a swatch only when asked (`swatch`), as the map's tooltip does.
+- **Where fee colour goes:** the block map, a tile's layers, the mempool's rows by fee band, the mempool history's layers, the home page's bar of everything waiting, a transaction's fee ribbon, the mining page's fee columns (each block's median rate), and the key beside the drawing that needs one. Beside a number it is a mark, never a tint of the number or its cell: a 3 px strip along the top of each fee answer with a small twelve-step ramp under its figure, its band raised, and a 4 px rounded stripe at the left of the id in the home page's latest transactions and recent replacements (the standing version's rate). The number still says the rate, so a screen reader hears it once: the marks are hidden from it. Elsewhere in tables and facts the number stands alone. `FeeRate` draws a swatch only when asked (`swatch`), as the map's tooltip does.
 
 ### Charts
 
@@ -406,21 +406,23 @@ Text keeps 4.5:1 over any page: `contrast.test.ts` takes the darkest and the lig
 │ [+11][~30m][~20m][Next] ┆now┆ [975411][975410][975409][975408] …   │
 ├─────────────────────────────────────────────────────────────────────┤
 │ ┌ Fee to pay now ───────────────┐ ┌ Difficulty adjustment ────────┐ │
-│ │ No rush  Low    Medium  High  │ │ [████████░┃░░░░░░] 398/2016   │ │
-│ │ 0.14     0.22   0.27    3.29  │ │ ↑ Up 14.9%  in 9 days  ↓ 9.1% │ │
+│ │ No rush  Low    Medium  High  │ │ 398 of 2 016 blocks           │ │
+│ │ 0.14     0.22   0.27    3.29  │ │ ▆▇▅▇█▆┄┄┄┄┄┄┄┄┄┄ (10 min ┄┄)  │ │
+│ │ ▪▪█▪▪    ▪▪▪█▪  ▪▪▪█▪   ▪▪▪▪█ │ │ ↑ Up 14.9%  in 9 days  ↓ 9.1% │ │
 │ └───────────────────────────────┘ └───────────────────────────────┘ │
 │ ┌ Mempool ─────────────────────────────────────── Mempool history ┐ │
 │ │ Next block  1–1.5   │ Transactions Size │ Arriving 902 vB/s     │ │
 │ │ ┌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┐ │ 74 179  31.77 MvB │   ╲__/‾‾╲___          │ │
 │ │ ╎ next block map  ╎ │ Fees    Lowest    │                       │ │
 │ │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ │ 0.079   0.10      │ 14:57       15:06     │ │
+│ │                     │ [▒▒▒▒▒▒▓▓▓▓██]    │                       │ │
 │ └─────────────────────────────────────────────────────────────────┘ │
 │ ┌ Latest transactions ──────────┐ ┌ Recent replacements ──────────┐ │
 │ └───────────────────────────────┘ └───────────────────────────────┘ │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-The fee to pay is the first panel after the blocks, so a phone shows it on its first screen. The difficulty bar is neutral (never a fee colour); its mark is where the period would be at one block every ten minutes, and the sentence saying how far ahead or behind is the bar's title, not a line of its own. Changes read as an arrow and a word ("Down 7.05%"). On a network that never retargets (regtest) the section says so instead.
+The fee to pay is the first panel after the blocks, so a phone shows it on its first screen; each answer carries its band as a strip and a small ramp (see "Where fee colour goes"). The difficulty adjustment draws the period so far as bars in the series colours (never a fee colour): one slot per 12 blocks (24 on a phone), 168 for the period, each mined bar as high as its blocks' average interval on a scale from 0 to 20 minutes, `--series-1` when faster than ten minutes and `--series-2` when slower, over a dashed ten-minute line, with a stub for each slot still to come and a key under them; the count ("611 of 2 016 blocks") sits above, and the sentence saying how far ahead or behind is the figure's title, not a line of its own. The mining page keeps the plain progress bar, its mark where the period would be at one block every ten minutes. Under the mempool's four figures, "Everything waiting, by fee" is one bar of the whole mempool's virtual size by fee band, cheapest at the left and each band as wide as its share (a band that holds any is at least a 2 px sliver), with "cheapest" and "dearest" under its ends. The arrival rate's axis starts at zero, so the area under its line is filled with a fade of `--series-1`. Changes read as an arrow and a word ("Down 7.05%"). On a network that never retargets (regtest) the section says so instead.
 
 Wide screens: the fee answers and the difficulty in one short row, the mempool across the width, then the latest transactions beside the recent replacements, six rows each with ids cut in the middle, so the top of every panel is on a 1440 × 900 screen's first view. Phones: one column, in the order fees, mempool, latest transactions, difficulty, replacements; the strip scrolls sideways; stats in two columns.
 

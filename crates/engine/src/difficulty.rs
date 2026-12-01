@@ -18,6 +18,7 @@
 
 use std::sync::LazyLock;
 
+use bitcoin::block::Header;
 use bitcoin::params::Params;
 use bitcoin::{CompactTarget, Network, Target};
 
@@ -217,6 +218,32 @@ impl Period {
             expected_blocks: (since_start / spacing).max(0.0),
         }
     }
+}
+
+/// The timestamps of `headers` and then `tip`, if they are one unbroken chain ending at `tip`:
+/// each header's parent is the one before it. `None` when they are not, as when the chain moved
+/// between reading the tip and reading the headers.
+pub fn chain_times(headers: &[Header], tip: &Header) -> Option<Vec<u32>> {
+    let mut parent = None;
+    for h in headers.iter().chain([tip]) {
+        if parent.is_some_and(|p| h.prev_blockhash != p) {
+            return None;
+        }
+        parent = Some(h.block_hash());
+    }
+    Some(headers.iter().chain([tip]).map(|h| h.time).collect())
+}
+
+/// Seconds between each block and the one before it, by their timestamps, from consecutive
+/// `times`. Timestamps need not rise, so an interval can be negative. With `before` false, the
+/// first time is the chain's first block, which has no interval (`None`).
+pub fn intervals(times: &[u32], before: bool) -> Vec<Option<i64>> {
+    let first = (!before && !times.is_empty()).then_some(None);
+    let between = times
+        .iter()
+        .zip(times.iter().skip(1))
+        .map(|(a, b)| Some(i64::from(*b) - i64::from(*a)));
+    first.into_iter().chain(between).collect()
 }
 
 #[cfg(test)]

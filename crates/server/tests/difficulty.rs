@@ -1,4 +1,4 @@
-//! `/api/v1/difficulty-adjustment` end to end: the app against a scripted Electrum server and a
+//! `/api/v1/difficulty-adjustment` and `/app/difficulty/blocks` end to end: the app against a scripted Electrum server and a
 //! mock Esplora on port 0. Nothing here reaches a real node.
 
 #![allow(
@@ -35,6 +35,7 @@ use tower::ServiceExt;
 
 const WAIT: Duration = Duration::from_secs(5);
 const ROUTE: &str = "/api/v1/difficulty-adjustment";
+const BLOCKS: &str = "/app/difficulty/blocks";
 /// Mainnet's minimum difficulty, and a target twice as hard.
 const LIMIT: u32 = 0x1d00_ffff;
 const DOUBLE: u32 = 0x1c7f_ff80;
@@ -150,6 +151,36 @@ impl Peer {
             json!({"jsonrpc": "2.0", "method": "blockchain.headers.subscribe", "params": params}),
         )
         .await;
+    }
+}
+
+/// Answers the task's one read of the period's headers, which must ask for `list` from `from`.
+async fn period_headers(peer: &mut Peer, from: u32, list: &[Header]) {
+    let req = peer.expect("blockchain.block.headers").await;
+    assert_eq!(req["params"], json!([from, list.len()]));
+    let hexes: Vec<String> = list.iter().map(serialize_hex).collect();
+    peer.reply(
+        &req,
+        json!({"count": list.len(), "headers": hexes, "max": 2016}),
+    )
+    .await;
+}
+
+/// Polls `/app/difficulty/blocks` until it is as of `height`.
+async fn blocks_at(app: &App, height: u32) -> Answer {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let a = request(app, Method::GET, BLOCKS).await;
+        if a.status == StatusCode::OK && hv(&a, "x-bitcoin-chain-tip-height") == height.to_string()
+        {
+            return a;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no blocks at {height}: {}",
+            a.body
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -327,8 +358,10 @@ async fn answers_from_memory_in_the_reference_shape() {
     assert_eq!(hv(&before, "cache-control"), "no-store");
     assert_eq!(hv(&before, "access-control-allow-origin"), "*");
 
-    // The tip: 1000 blocks into the period at 540 s each.
-    let tip = header(T0 + 1000 * 540, DOUBLE);
+    // The tip: 1000 blocks into the period at 540 s each, after the headers from the block
+    // before the period's first (2015) up to it.
+    let period = chain(BlockHash::all_zeros(), 1002, T0 - 540, 540, DOUBLE, 5);
+    let tip = period[1001];
     let mut peer = Peer::accept(&electrum).await;
     peer.handshake(3016, &tip).await;
     let a = answer_at(&app, 3016).await;
@@ -385,6 +418,14 @@ async fn answers_from_memory_in_the_reference_shape() {
     );
     logged(|v| v["event"] == "difficulty_computed" && v["height"] == 3016).await;
 
+    // Then the period's block times, in one Electrum read; the tip's own came with the tip.
+    period_headers(&mut peer, 2015, &period[..1001]).await;
+    let t = blocks_at(&app, 3016).await;
+    assert_eq!(t.body["start"], 2016);
+    assert_eq!(t.body["intervals"], json!(vec![540; 1001]));
+    assert_eq!(hv(&t, "cache-control"), "public, max-age=1");
+    assert_eq!(hv(&t, "x-bitcoin-chain-tip"), tip.block_hash().to_string());
+
     // Requests are answered from memory: no Esplora fetch, no Electrum request.
     let hits = esplora.hits.load(Ordering::SeqCst);
     assert_eq!(
@@ -393,6 +434,10 @@ async fn answers_from_memory_in_the_reference_shape() {
     );
     for _ in 0..100 {
         assert_eq!(get_answer(&app).await.status, StatusCode::OK);
+        assert_eq!(
+            request(&app, Method::GET, BLOCKS).await.status,
+            StatusCode::OK
+        );
     }
     assert_eq!(
         request(&app, Method::GET, &format!("{ROUTE}?cb=1"))
@@ -421,22 +466,26 @@ async fn a_reorg_across_a_period_boundary_moves_the_answer() {
     let (app, electrum) = start(&esplora).await;
 
     // The tip is the period's last block, 4031; the window the client re-reads on a reorg is
-    // the 144 blocks up to the new tip.
-    let old = chain(BlockHash::all_zeros(), 143, T0 + 1872 * 600, 600, LIMIT, 1);
+    // the 144 blocks up to the new tip. `old[i]` is at height 2015 + i.
+    let old = chain(BlockHash::all_zeros(), 2017, T0 - 600, 600, LIMIT, 1);
     let mut peer = Peer::accept(&electrum).await;
-    peer.handshake(4031, &old[142]).await;
+    peer.handshake(4031, &old[2016]).await;
     let a = answer_at(&app, 4031).await;
     assert_eq!(a.body["nextRetargetHeight"], 4032);
     assert_eq!(a.body["remainingBlocks"], 1);
+    // The whole period's times: the most one read asks for.
+    period_headers(&mut peer, 2015, &old[..2016]).await;
+    let t = blocks_at(&app, 4031).await;
+    assert_eq!(t.body["intervals"].as_array().unwrap().len(), 2016);
 
     // A competing branch replaces 4031 and adds 4032, the first block of the next period, at
     // twice the difficulty.
-    let fork = chain(old[141].block_hash(), 1, T0 + 2015 * 600, 0, LIMIT, 2)[0];
+    let fork = chain(old[2015].block_hash(), 1, T0 + 2015 * 600, 0, LIMIT, 2)[0];
     let next = chain(fork.block_hash(), 1, T0 + 2016 * 600, 0, DOUBLE, 3)[0];
     peer.push_tip(4032, &next).await;
     let req = peer.expect("blockchain.block.headers").await;
     assert_eq!(req["params"], json!([3889, 144]));
-    let window: Vec<String> = old[..142]
+    let window: Vec<String> = old[1874..2016]
         .iter()
         .chain([&fork, &next])
         .map(serialize_hex)
@@ -453,18 +502,26 @@ async fn a_reorg_across_a_period_boundary_moves_the_answer() {
     // The new period's first block is the tip itself; only the previous period's was fetched.
     assert!(close(&b.body["previousRetarget"], 100.0), "{}", b.body);
     logged(|v| v["event"] == "difficulty_computed" && v["height"] == 4032).await;
+    // The new period's times start again, from the branch the tip is on.
+    period_headers(&mut peer, 4031, &[fork]).await;
+    let t = blocks_at(&app, 4032).await;
+    assert_eq!(t.body, json!({"start": 4032, "intervals": [600]}));
 }
 
 #[tokio::test]
 async fn the_last_answer_is_served_with_its_age_while_the_node_is_unavailable() {
     let esplora = Esplora::default();
-    esplora.add(4032, &header(T0, LIMIT));
+    // Heights 4031 to 4034.
+    let c = chain(BlockHash::all_zeros(), 4, T0 - 600, 600, LIMIT, 4);
+    esplora.add(4032, &c[1]);
     esplora.add(2016, &header(T0 - 1_209_600, LIMIT));
     let (app, electrum) = start(&esplora).await;
-    let tips = chain(BlockHash::all_zeros(), 2, T0 + 600, 600, LIMIT, 4);
+    let tips = &c[2..];
     let mut peer = Peer::accept(&electrum).await;
     peer.handshake(4033, &tips[0]).await;
     answer_at(&app, 4033).await;
+    period_headers(&mut peer, 4031, &c[..2]).await;
+    blocks_at(&app, 4033).await;
 
     // Esplora fails: a new tip cannot be computed, so the last answer stays, with an `Age`.
     esplora.down.store(true, Ordering::SeqCst);
@@ -481,6 +538,10 @@ async fn the_last_answer_is_served_with_its_age_while_the_node_is_unavailable() 
     esplora.down.store(false, Ordering::SeqCst);
     let fresh = answer_at(&app, 4034).await;
     assert!(fresh.headers.get("age").is_none());
+    // A block that extends the last tip adds its time without a read.
+    let t = blocks_at(&app, 4034).await;
+    assert_eq!(t.body, json!({"start": 4032, "intervals": [600, 600, 600]}));
+    peer.silent().await;
 
     // The Electrum connection drops: the answer is still served, now with its age.
     peer.wr.shutdown().await.unwrap();

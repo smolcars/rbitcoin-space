@@ -6,7 +6,7 @@ import { Hash } from "../../components/Hash";
 import { SectionHeader } from "../../components/SectionHeader";
 import { Empty, ErrorState } from "../../components/States";
 import type { RecentTx } from "../../lib/esplora";
-import { feeRate, formatSize } from "../../lib/format";
+import { feeColor, feeRate, formatSize } from "../../lib/format";
 import { paths } from "../../lib/network";
 import type { Feed } from "../../lib/feeds";
 import { enqueueTxs } from "./mempool";
@@ -19,12 +19,17 @@ const ROWS = 6;
 /** New rows enter one at a time, at most this often, so each can be read on a busy day. */
 export const PACE_MS = 700;
 
+const stripe = (r: number | null) => (r === null ? undefined : feeColor(r));
+
 const COLUMNS: Column<RecentTx | null>[] = [
   {
     header: "Transaction",
     cell: (t) =>
       t ? (
-        <Hash value={t.txid} href={paths.tx(t.txid)} copy={false} fit />
+        // The row's fee colour, a mark beside the id: the rate is printed in the next column.
+        <span class="home-stripe" style={{ "--band": stripe(feeRate(t.fee, t.vsize)) }}>
+          <Hash value={t.txid} href={paths.tx(t.txid)} copy={false} fit />
+        </span>
       ) : (
         <span class="home-bone" />
       ),

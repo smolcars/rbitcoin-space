@@ -2,16 +2,18 @@
 //! events the hub already follows; on each new tip (a block, a reorg, a reconnect) the first
 //! blocks of this period and the last are read from Esplora, two small requests, and the result
 //! is held in memory. Requests only read it (SECURITY.md rule 8). The arithmetic is
-//! `engine::difficulty`; what the answer means is `docs/API.md`.
+//! `engine::difficulty`; what the answer means is `docs/API.md`. Beside it the period's block
+//! timestamps, for the home page's bars: one Electrum read of the period's headers after a
+//! restart or a reorg, and none for a block that extends the last tip.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use bitcoin::params::{self, Params};
 use bitcoin::{BlockHash, CompactTarget};
-use engine::difficulty::{Block, INTERVAL, Period, TESTNET5, period_start};
+use engine::difficulty::{Block, INTERVAL, Period, TESTNET5, chain_times, period_start};
 use logging::events::{DifficultyComputed, DifficultyRefreshFailed, DifficultyRetried};
-use node::electrum;
+use node::electrum::{self, Tip};
 use node::esplora::{Error, Esplora};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, watch};
@@ -32,27 +34,58 @@ pub struct Answer {
     pub computed: SystemTime,
 }
 
+/// The timestamps of the current period's blocks, as of one tip.
+#[derive(Debug, Clone)]
+pub struct Times {
+    /// Height of the period's first block.
+    pub start: u32,
+    /// From the block before the period's first, or from the first when the period is the
+    /// chain's first, to the tip.
+    pub times: Arc<[u32]>,
+    pub tip: BlockHash,
+    pub tip_height: u32,
+    pub computed: SystemTime,
+}
+
+impl Times {
+    /// Whether `times` starts at the block before the period's first.
+    pub fn before(&self) -> bool {
+        self.start > 0
+    }
+}
+
 /// One network's answer, written by [`run`] and read by request handlers.
 #[derive(Debug)]
-pub struct Difficulty(watch::Sender<Option<Answer>>);
+pub struct Difficulty {
+    answer: watch::Sender<Option<Answer>>,
+    times: watch::Sender<Option<Times>>,
+}
 
 impl Default for Difficulty {
     fn default() -> Self {
-        Self(watch::Sender::new(None))
+        Self {
+            answer: watch::Sender::new(None),
+            times: watch::Sender::new(None),
+        }
     }
 }
 
 impl Difficulty {
     /// `None` until the first tip has been read.
     pub fn current(&self) -> Option<Answer> {
-        *self.0.borrow()
+        *self.answer.borrow()
+    }
+
+    /// The period's block timestamps, as of the same tip as [`Difficulty::current`].
+    pub fn times(&self) -> Option<Times> {
+        self.times.borrow().clone()
     }
 }
 
 #[cfg(test)]
 impl Difficulty {
     pub(crate) fn set(&self, a: Answer) {
-        self.0.send_replace(Some(a));
+        self.answer.send_replace(Some(a));
     }
 }
 
@@ -116,15 +149,35 @@ pub async fn run(ctx: Arc<NetworkContext>, mut events: broadcast::Receiver<elect
     }
 }
 
-/// Recomputes the answer if the tip moved. `Err` carries the tip's height and why.
+/// Recomputes the answer, then the period's timestamps, for whichever is not as of the tip.
+/// `Err` carries the tip's height and why.
 async fn refresh(ctx: &NetworkContext) -> Result<(), (u32, &'static str)> {
     // Before the first connection there is nothing to compute; the first tip arrives as an event.
     let Some(tip) = ctx.electrum.tip() else {
         return Ok(());
     };
-    if ctx.difficulty.current().is_some_and(|a| a.tip == tip.hash) {
-        return Ok(());
+    if ctx.difficulty.current().is_none_or(|a| a.tip != tip.hash) {
+        answer(ctx, &tip).await?;
     }
+    // After the answer, so a failed read here never holds the answer back.
+    if ctx.difficulty.times().is_none_or(|t| t.tip != tip.hash) {
+        let start = period_start(tip.height);
+        let times = period_times(ctx, start, &tip)
+            .await
+            .map_err(|e| (tip.height, e))?;
+        ctx.difficulty.times.send_replace(Some(Times {
+            start,
+            times,
+            tip: tip.hash,
+            tip_height: tip.height,
+            computed: SystemTime::now(),
+        }));
+    }
+    Ok(())
+}
+
+/// Computes the answer at `tip`.
+async fn answer(ctx: &NetworkContext, tip: &Tip) -> Result<(), (u32, &'static str)> {
     let started = Instant::now();
     let failed = |e| (tip.height, e);
     let start = period_start(tip.height);
@@ -155,7 +208,7 @@ async fn refresh(ctx: &NetworkContext) -> Result<(), (u32, &'static str)> {
     )
     .map_err(|e| failed(e.label()))?;
     let computed = SystemTime::now();
-    ctx.difficulty.0.send_replace(Some(Answer {
+    ctx.difficulty.answer.send_replace(Some(Answer {
         period,
         tip: tip.hash,
         computed,
@@ -169,6 +222,49 @@ async fn refresh(ctx: &NetworkContext) -> Result<(), (u32, &'static str)> {
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
     });
     Ok(())
+}
+
+/// The timestamps [`Times`] holds, for the period starting at `start` up to `tip`. A block that
+/// extends the last tip in the same period adds its own; anything else reads the headers from
+/// Electrum in one call (at most 2016: the tip's own comes with the tip).
+async fn period_times(
+    ctx: &NetworkContext,
+    start: u32,
+    tip: &Tip,
+) -> Result<Arc<[u32]>, &'static str> {
+    if let Some(last) = ctx.difficulty.times()
+        && last.start == start
+        && last.tip == tip.header.prev_blockhash
+    {
+        return Ok(last
+            .times
+            .iter()
+            .copied()
+            .chain([tip.header.time])
+            .collect());
+    }
+    let from = start.saturating_sub(1);
+    let count = tip.height.checked_sub(from).ok_or("wrong_height")?;
+    let headers = if count == 0 {
+        Vec::new()
+    } else {
+        ctx.electrum
+            .block_headers(from, count)
+            .await
+            .map_err(|e| match e {
+                electrum::Error::Timeout => "timeout",
+                electrum::Error::Disconnected => "disconnected",
+                electrum::Error::Protocol(_) => "decode",
+                _ => "unavailable",
+            })?
+    };
+    if headers.len() != count as usize {
+        return Err("wrong_height");
+    }
+    // Headers from another branch than the tip's: the chain moved since the tip was taken.
+    chain_times(&headers, &tip.header)
+        .map(Arc::from)
+        .ok_or("tip_moved")
 }
 
 /// The block at `height` on the chain whose tip is `tip`. A read stamped with another tip (a

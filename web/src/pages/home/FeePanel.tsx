@@ -1,7 +1,7 @@
 import { createMemo, For, Show } from "solid-js";
 import { Link } from "../../components/Link";
 import { SectionHeader } from "../../components/SectionHeader";
-import { formatFeeRateUp } from "../../lib/format";
+import { FEE_BANDS, feeBand, formatFeeRateUp } from "../../lib/format";
 import { paths } from "../../lib/network";
 import { type FeeAnswer, type FeeGroup, groupLevels } from "./fees";
 
@@ -15,6 +15,9 @@ function placement(span: number, groups: readonly FeeGroup[]): "cell" | "row" | 
   return span > 1 || groups.some((g) => g.span === 3) ? "row" : "cell";
 }
 
+/** The twelve bands, for the small ramp under each answer. */
+const BANDS = Array.from({ length: FEE_BANDS }, (_, i) => i + 1);
+
 /**
  * "Fee to pay now": four plainly labelled rates, slowest first, each with what it promises, rounded
  * up so the figure is never less than the rate it stands for. Neighbours that print the same rate
@@ -22,6 +25,9 @@ function placement(span: number, groups: readonly FeeGroup[]): "cell" | "row" | 
  * no answer shows no number.
  */
 export function FeePanel(props: { answer: () => FeeAnswer | null | undefined }) {
+  // Banded as printed, rounded up, so the colour agrees with the figure beside it.
+  const band = (rate: number | undefined) =>
+    rate === undefined ? undefined : feeBand(rate, formatFeeRateUp);
   const groups = createMemo(() => groupLevels(props.answer() ?? undefined, formatFeeRateUp));
   const note = () =>
     props.answer()?.source === "node"
@@ -47,7 +53,10 @@ export function FeePanel(props: { answer: () => FeeAnswer | null | undefined }) 
             {(g) => (
               <div
                 class={["home-fees__item", `home-fees__item--${placement(g.span, groups())}`]}
-                style={{ "--span": String(g.span) }}
+                style={{
+                  "--span": String(g.span),
+                  "--band": band(g.rate) === undefined ? undefined : `var(--fee-${band(g.rate)})`,
+                }}
               >
                 <dt>
                   <span class="home-fees__name">{g.name}</span>
@@ -62,6 +71,17 @@ export function FeePanel(props: { answer: () => FeeAnswer | null | undefined }) 
                       </>
                     )}
                   </Show>
+                </dd>
+                {/* The rate's place on the fee scale: the figure says the rate, so it is unread. */}
+                <dd class="home-fees__ramp" aria-hidden="true">
+                  <For each={BANDS}>
+                    {(b) => (
+                      <i
+                        class={["home-fees__step", { "home-fees__step--on": b === band(g.rate) }]}
+                        style={{ "--band": `var(--fee-${b})` }}
+                      />
+                    )}
+                  </For>
                 </dd>
               </div>
             )}

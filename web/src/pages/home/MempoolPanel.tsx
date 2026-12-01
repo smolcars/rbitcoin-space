@@ -1,4 +1,4 @@
-import { createMemo, createSignal, lazy, Loading as Pending, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, lazy, Loading as Pending, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Amount } from "../../components/Amount";
 import { FeeRate } from "../../components/FeeRate";
@@ -30,6 +30,57 @@ export function rangeLabel(b: FeeBandShare): string {
   if (b.to === null) return `${b.from}+`;
   if (b.band === 1) return `< ${b.to}`;
   return `${b.from}–${b.to}`;
+}
+
+/** A share as a short percentage: `31%`, `0.4%`, `< 0.1%`. */
+function percent(share: number): string {
+  const p = share * 100;
+  if (p >= 10) return `${Math.round(p)}%`;
+  if (p >= 0.1) return `${p.toFixed(1)}%`;
+  return "< 0.1%";
+}
+
+/** What the waiting bar shows, in words: each band that holds any, cheapest first. */
+export function waitingLabel(bands: readonly FeeBandShare[]): string {
+  const held = bands.filter((b) => b.vsize > 0);
+  if (held.length === 0) return "Nothing is waiting.";
+  return `Everything waiting by fee rate, cheapest first: ${held
+    .map((b) => `${rangeLabel(b)} sat/vB ${percent(b.share)}`)
+    .join(", ")}.`;
+}
+
+/**
+ * The whole mempool's virtual size as one bar by fee band, cheapest at the left, each band as wide
+ * as its share. A band that holds any is at least a sliver, so none is lost to rounding.
+ */
+function WaitingBar(props: { bands: readonly FeeBandShare[] | undefined }) {
+  const held = () => props.bands?.filter((b) => b.vsize > 0) ?? [];
+  return (
+    <div class="home-stat home-waiting">
+      <dt class="home-stat__label">Everything waiting, by fee</dt>
+      <dd class="home-waiting__value">
+        <span
+          class="home-waiting__bar"
+          role="img"
+          aria-label={props.bands ? waitingLabel(props.bands) : "Loading"}
+        >
+          <For each={held()}>
+            {(b) => (
+              <span
+                class="home-waiting__band"
+                style={{ "--band": `var(--fee-${b.band})`, "flex-grow": String(b.share) }}
+                title={`${rangeLabel(b)} sat/vB: ${percent(b.share)}`}
+              />
+            )}
+          </For>
+        </span>
+        <span class="home-waiting__ends" aria-hidden="true">
+          <span>cheapest</span>
+          <span>dearest</span>
+        </span>
+      </dd>
+    </div>
+  );
 }
 
 /** The pictures' code, one lazy file for both (visuals.tsx). */
@@ -118,6 +169,7 @@ export function MempoolPanel(props: { feed: Feed<MempoolFigures>; network: Netwo
               )}
             </Show>
           </Stat>
+          <WaitingBar bands={m()?.bands} />
         </dl>
       </Show>
       <figure class="home-next" ref={pictures}>

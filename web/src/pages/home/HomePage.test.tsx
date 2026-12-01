@@ -1523,3 +1523,82 @@ function serveHeld(path: string, hold: (release: () => void) => void): () => num
   });
   return () => n;
 }
+
+describe("colour where it carries meaning", () => {
+  it("marks each fee answer's band, from the rate as printed", async () => {
+    const { el, ws } = await open(true);
+    ws.receive(feesMsg("projected", [2001, 1031, 199, 100]));
+    const items = [...el.querySelectorAll<HTMLElement>(".home-fees__item")];
+    const on = items.map((i) => {
+      const steps = [...i.querySelectorAll(".home-fees__step")];
+      expect(steps).toHaveLength(12);
+      return steps.findIndex((s) => s.classList.contains("home-fees__step--on")) + 1;
+    });
+    // 0.199 prints as 0.20, the first rate of band 4, not band 3 as its raw value would be.
+    expect(on).toStrictEqual([1, 4, 7, 9]);
+    expect(items.map((i) => i.style.getPropertyValue("--band"))).toStrictEqual([
+      "var(--fee-1)",
+      "var(--fee-4)",
+      "var(--fee-7)",
+      "var(--fee-9)",
+    ]);
+    // The ramp is a picture of the number beside it: a screen reader hears the number once.
+    expect(items[0]?.querySelector(".home-fees__ramp")?.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("draws everything waiting as one bar by fee band, cheapest first", async () => {
+    const { el, ws } = await open(true);
+    ws.receive(MEMPOOL_MSG);
+    const bar = el.querySelector(".home-waiting__bar");
+    const bands = [...(bar?.querySelectorAll<HTMLElement>(".home-waiting__band") ?? [])];
+    expect(bands.map((b) => [b.style.getPropertyValue("--band"), b.style.flexGrow])).toStrictEqual([
+      ["var(--fee-1)", "0.4"],
+      ["var(--fee-7)", "0.2"],
+      ["var(--fee-12)", "0.4"],
+    ]);
+    expect(bar?.getAttribute("aria-label")).toBe(
+      "Everything waiting by fee rate, cheapest first: < 0.12 sat/vB 40%, 1–1.5 sat/vB 20%, 10+ sat/vB 40%.",
+    );
+  });
+
+  it("marks each latest transaction with its fee colour", async () => {
+    const { el } = await open();
+    // 300 sats over 150 vB: 2.00 sat/vB, band 9.
+    await waitFor(() => expect(el.querySelector(".home-stripe")).not.toBeNull());
+    expect(el.querySelector<HTMLElement>(".home-stripe")?.style.getPropertyValue("--band")).toBe(
+      "var(--fee-9)",
+    );
+  });
+
+  it("draws the period so far as bars, faster and slower in their own colours", async () => {
+    const ADJUSTMENT = {
+      progressPercent: 89.0377,
+      difficultyChange: -7.046,
+      estimatedRetargetDate: Date.now() + 3_600_000,
+      remainingBlocks: 221,
+      remainingTime: 1,
+      previousRetarget: 5.539,
+      previousTime: 1,
+      nextRetargetHeight: 975_744,
+      timeAvg: 1,
+      adjustedTimeAvg: 1,
+      timeOffset: 0,
+      expectedBlocks: 1932.47,
+    };
+    replies["/v1/difficulty-adjustment"] = () => Response.json(ADJUSTMENT);
+    // Blocks 973 728 to the tip, 975 523: the first twelve at 9 minutes, the rest at 11.
+    const intervals = Array.from({ length: 1796 }, (_, i) => (i < 12 ? 540 : 660));
+    replies["/signet/app/difficulty/blocks"] = () => Response.json({ start: 973_728, intervals });
+    const el = mount(() => <HomePage />, "/signet/");
+    const plot = () => el.querySelector(".home-diffbars__plot");
+    await waitFor(() => expect(plot()?.querySelectorAll(".home-diffbars__bar")).toHaveLength(150));
+    expect(plot()?.querySelectorAll(".home-diffbars__bar--fast")).toHaveLength(1);
+    expect(plot()?.querySelectorAll(".home-diffbars__slot")).toHaveLength(18);
+    expect(plot()?.getAttribute("aria-label")).toBe(
+      "Average time between blocks this period, 12 blocks to a bar: 150 bars so far, 1 faster than 10 minutes.",
+    );
+    expect(el.querySelector(".home-difficulty")?.textContent).toContain("1 795 of 2 016 blocks");
+    // The mining page's bar is not drawn here.
+    expect(el.querySelector(".home-difficulty .difficulty__bar")).toBeNull();
+  });
+});

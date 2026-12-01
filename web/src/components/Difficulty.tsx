@@ -26,11 +26,13 @@ const BEHIND_TRIES = 4;
 
 /**
  * The period's progress bar and the expected, next and previous change. Fetched once, then again
- * whenever `tip` moves. On a network that never retargets it says so instead.
+ * whenever `tip` moves. On a network that never retargets it says so instead. `picture` draws the
+ * period in the bar's place, from the answer shown.
  */
 export function DifficultyAdjustment(props: {
   network: Network;
   tip: Accessor<string | undefined>;
+  picture?: (answer: Accessor<Reply | undefined>) => JSX.Element;
 }) {
   return (
     <Show
@@ -42,7 +44,7 @@ export function DifficultyAdjustment(props: {
         </p>
       }
     >
-      <Adjustment network={props.network} tip={props.tip} />
+      <Adjustment network={props.network} tip={props.tip} picture={props.picture} />
     </Show>
   );
 }
@@ -56,7 +58,11 @@ function Stat(props: { label: string; children: JSX.Element }) {
   );
 }
 
-function Adjustment(props: { network: Network; tip: Accessor<string | undefined> }) {
+function Adjustment(props: {
+  network: Network;
+  tip: Accessor<string | undefined>;
+  picture?: ((answer: Accessor<Reply | undefined>) => JSX.Element) | undefined;
+}) {
   const now = useNow();
   const [data, setData] = createSignal<Reply>();
   const [error, setError] = createSignal<unknown>();
@@ -140,16 +146,19 @@ function Adjustment(props: { network: Network; tip: Accessor<string | undefined>
     >
       {/* The home page shows the count and figures only: the sentence stays in the title. */}
       <figure class="difficulty__period" title={paceTitle()}>
-        <div class="difficulty__bar">
-          <span
-            class={["difficulty__done", { "difficulty__done--loading": !d() }]}
-
-            style={{ "--p": String(progress()) }}
-          />
-          <Show when={d()}>
-            <span class="difficulty__pace" style={{ "--p": String(pace()) }} />
-          </Show>
-        </div>
+        {props.picture ? (
+          props.picture(d)
+        ) : (
+          <div class="difficulty__bar">
+            <span
+              class={["difficulty__done", { "difficulty__done--loading": !d() }]}
+              style={{ "--p": String(progress()) }}
+            />
+            <Show when={d()}>
+              <span class="difficulty__pace" style={{ "--p": String(pace()) }} />
+            </Show>
+          </div>
+        )}
         <figcaption class="difficulty__caption">
           <span class="num difficulty__count">
             <Show when={d()}>{(a) => <>{periodText(a())}</>}</Show>

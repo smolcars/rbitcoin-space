@@ -335,6 +335,12 @@ The remaining blocks are projected from now, or from the tip's timestamp if that
 
 How we differ from the reference backend, measured side by side: progress, heights, block counts and `previousTime` match exactly and `previousRetarget` up to floating-point rounding. The reference's `timeAvg` divides the time from the period's first block to *now* by the blocks mined, so it grows between blocks and is wrong when the tip is ahead of the clock; ours uses the tip's timestamp. Its `difficultyChange` follows from that average: within 0.01 percentage points of ours on mainnet and signet, but about two points off on testnet4, where tips run hours ahead. `estimatedRetargetDate` and `remainingTime` differ accordingly.
 
+#### The period's block times
+
+`GET /app/difficulty/blocks` (each network's `/app`) is our own route for the home page's difficulty bars: `{"start": 977760, "intervals": [612, -299, 1043, …]}`, where `start` is the height of the period's first block and `intervals[i]` is the seconds between block `start + i` and the block before it, by their header timestamps, oldest first, up to the tip. Timestamps need not rise, so an interval can be negative; the chain's first block has none, and its entry is `null`. At most 2016 entries, about 10 KB on mainnet at the end of a period.
+
+The same task keeps it, after the answer above, so a failed read here never holds that answer back: on a block that extends the last tip in the same period it adds the tip's own timestamp and makes no call; after a restart, a reorg or a new period it reads the period's headers from Electrum in one `blockchain.block.headers` call (at most 2016 headers, the tip's own coming with the tip) and keeps them only if they chain unbroken to the tip. Headers, `Age`, the `503` before the first answer and caching are as for `/api/v1/difficulty-adjustment`. Code: `period_times` in `crates/server/src/difficulty.rs`, `chain_times` and `intervals` in `crates/engine/src/difficulty.rs`.
+
 ### Backend info
 
 `GET /api/v1/backend-info` says what is running, in the reference's shape and field order, with only what is true here and safe to tell a client. Code: `crates/server/src/api_v1.rs`.
@@ -1327,7 +1333,7 @@ Never LDK's text, and never the input. Answers carry `Cache-Control: no-store`.
 - Call `/api/...` (mainnet) or `/<network>/api/...` with `fetch`. Same origin, so CORS does not apply.
 - Treat any non-2xx as `{"error": string}` JSON. The message is safe to show; the status says what to do: `404` not found, `400` bad input, `503` retry later (or, for address pages, the index is off).
 - Tip and mempool answers are at most a second old by design; poll no faster than that. For live data use the WebSocket when it exists.
-- Difficulty progress is `/api/v1/difficulty-adjustment` ([above](#difficulty-adjustment)). It changes once a block; its time fields can be counted down locally between fetches.
+- Difficulty progress is `/api/v1/difficulty-adjustment` ([above](#difficulty-adjustment)), and the period's block times `/app/difficulty/blocks` ([above](#the-periods-block-times)). Both change once a block; the answer's time fields can be counted down locally between fetches.
 - Fee recommendations come live from the `fees` WebSocket topic ([`WS.md`](WS.md#mempool-topics)), in the same unit as the other topics; `/api/v1/fees/precise` is the HTTP form.
 - Mining charts read `/api/v1/mining/…` ([above](#mining)) and must check `X-Data-From-Time` and `X-Data-Complete`: while the backfill runs, history starts later than asked.
 - The mempool chart reads `/app/mempool/history/:interval` ([`FRONTEND.md`](FRONTEND.md#mempool-history)); its body carries the same coverage.
