@@ -601,15 +601,18 @@ pub struct DifficultyComputed {
 }
 event!(DifficultyComputed, "difficulty_computed", Info, keep);
 
-/// The difficulty-adjustment answer could not be recomputed; the last one is still served.
-/// Written at the 1st, 2nd, 4th, 8th… failure in a row.
+/// The difficulty-adjustment answer, or the period's block times beside it, could not be
+/// recomputed; the last is still served. Written at the 1st, 2nd, 4th, 8th… failure in a row.
 #[derive(Debug, Serialize)]
 pub struct DifficultyRefreshFailed {
     pub network: &'static str,
+    /// `adjustment` (the answer) or `block_times` (the period's headers, read after it).
+    pub stage: &'static str,
     /// The tip the refresh was for.
     pub height: u32,
     /// `timeout`, `unavailable`, `response_too_big`, `decode`, `not_found`, `wrong_height` or
-    /// `invalid_bits`. A moved tip is [`DifficultyRetried`] instead.
+    /// `invalid_bits`; `disconnected` for the block times. A moved tip is [`DifficultyRetried`]
+    /// instead.
     pub error: &'static str,
     pub failures: u32,
 }
@@ -621,11 +624,32 @@ event!(DifficultyRefreshFailed, "difficulty_refresh_failed", Warn);
 #[derive(Debug, Serialize)]
 pub struct DifficultyRetried {
     pub network: &'static str,
+    /// `adjustment` or `block_times`, as in [`DifficultyRefreshFailed`].
+    pub stage: &'static str,
     /// The tip the refresh was for.
     pub height: u32,
     pub retries: u32,
 }
 event!(DifficultyRetried, "difficulty_refresh_retried", Debug);
+
+/// The period's block times were read from the node's headers: after a restart, a reorg or a new
+/// period, never for a block that extends the last tip. After `block_times` failures, the
+/// recovery.
+#[derive(Debug, Serialize)]
+pub struct DifficultyBlockTimesRead {
+    pub network: &'static str,
+    /// The tip they were read for.
+    pub height: u32,
+    /// Headers read, at most 2016.
+    pub headers: u32,
+    pub duration_ms: f64,
+}
+event!(
+    DifficultyBlockTimesRead,
+    "difficulty_block_times_read",
+    Info,
+    keep
+);
 // The store and the block table.
 
 /// A network's SQLite file could not be opened; that network runs without a store.
@@ -1967,6 +1991,7 @@ mod tests {
             both(&AddressIndexOff { network: n }),
             both(&DifficultyRetried {
                 network: n,
+                stage: "adjustment",
                 height: 975_523,
                 retries: 2,
             }),
@@ -2045,9 +2070,16 @@ mod tests {
             }),
             both(&DifficultyRefreshFailed {
                 network: n,
+                stage: "block_times",
                 height: 975_523,
                 error: "timeout",
                 failures: 2,
+            }),
+            both(&DifficultyBlockTimesRead {
+                network: n,
+                height: 975_523,
+                headers: 1_796,
+                duration_ms: 41.2,
             }),
             both(&StoreOpenFailed {
                 network: n,

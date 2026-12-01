@@ -1,5 +1,5 @@
 import { type Accessor, createEffect, createMemo, createSignal, For, onCleanup } from "solid-js";
-import { fetchApp, withRetry } from "../../lib/api";
+import { fetchAppStamped, withRetry } from "../../lib/api";
 import { type DifficultyAdjustment, PERIOD } from "../../lib/difficulty";
 import type { Network } from "../../lib/network";
 import {
@@ -7,6 +7,7 @@ import {
   type DifficultyBlocks,
   groupBars,
   isDifficultyBlocks,
+  sameTip,
   SPACING,
 } from "./difficulty-bars";
 
@@ -19,62 +20,70 @@ const HEIGHT = 72;
 /** A slot still to come is a stub this tall. */
 const STUB = 3;
 /** The blocks' times trail a new answer by a moment; ask again this often, this many times. */
-const BEHIND_RETRY_MS = 1_500;
+export const BEHIND_RETRY_MS = 1_500;
 const BEHIND_TRIES = 4;
 
 /**
  * The period so far as bars, each the average time between a few blocks in a row: `--series-1`
  * when faster than ten minutes, `--series-2` when slower, over a dashed ten-minute line, with a
- * stub for each group still to come. Asked again whenever the answer moves to a new tip.
+ * stub for each group still to come. Asked again whenever the answer moves to a new tip, and drawn
+ * only when stamped with that same tip. A phone's width groups twice as many blocks to a bar.
  */
 export function DifficultyBars(props: {
   network: Network;
   answer: Accessor<DifficultyAdjustment | undefined>;
+  /** The hash of the tip the answer is as of. */
+  tip: Accessor<string | undefined>;
 }) {
-  const phone = typeof matchMedia === "function" && matchMedia("(max-width: 40em)").matches;
-  const perBar = phone ? 24 : 12;
+  const narrow = typeof matchMedia === "function" ? matchMedia("(max-width: 40em)") : undefined;
+  const [phone, setPhone] = createSignal(narrow?.matches ?? false);
+  if (narrow) {
+    // Rotating a phone or resizing a window regroups the bars, as a reload would.
+    const follow = (e: MediaQueryListEvent) => setPhone(e.matches);
+    narrow.addEventListener("change", follow);
+    onCleanup(() => narrow.removeEventListener("change", follow));
+  }
+  const perBar = () => (phone() ? 24 : 12);
   const [data, setData] = createSignal<DifficultyBlocks>();
   let controller: AbortController | undefined;
   let behind: ReturnType<typeof setTimeout> | undefined;
   let tries = 0;
-  let asked = false;
 
-  const load = (tip: number) => {
+  const load = (want: string | undefined) => {
     controller?.abort();
     clearTimeout(behind);
     const c = new AbortController();
     controller = c;
-    const fresh = asked;
-    asked = true;
+    // Never the page's cache: an answer from it carries no tip to compare.
     withRetry(
-      () =>
-        fetchApp<unknown>(props.network, "/difficulty/blocks", {
-          signal: c.signal,
-          cached: !fresh,
-        }),
+      () => fetchAppStamped<unknown>(props.network, "/difficulty/blocks", { signal: c.signal }),
       c.signal,
     ).then(
-      (v) => {
-        if (c.signal.aborted || !isDifficultyBlocks(v)) return;
-        setData(v);
-        if (v.start + v.intervals.length - 1 < tip && tries < BEHIND_TRIES) {
+      ({ value, tip }) => {
+        if (c.signal.aborted || !isDifficultyBlocks(value)) return;
+        if (sameTip(tip?.hash, want)) {
+          setData(value);
+          tries = 0;
+        } else if (tries < BEHIND_TRIES) {
+          // Times from another tip than the answer's: the server is still reading, or the reply
+          // is from a branch that left the chain. The last bars drawn stay while it is asked again.
           tries++;
-          behind = setTimeout(() => load(tip), BEHIND_RETRY_MS);
-        } else tries = 0;
+          behind = setTimeout(() => load(want), BEHIND_RETRY_MS);
+        } else {
+          // Still not the answer's tip: the bars drawn may be of a branch that left the chain.
+          setData(undefined);
+        }
       },
       // The bars are a picture beside the figures: a failure leaves the last ones, or the stubs.
       () => undefined,
     );
   };
   createEffect(
-    () => {
-      const a = props.answer();
-      return a ? a.nextRetargetHeight - a.remainingBlocks : undefined;
-    },
-    (tip) => {
-      if (tip === undefined) return;
+    () => (props.answer() ? { want: props.tip() } : undefined),
+    (asked) => {
+      if (asked === undefined) return;
       tries = 0;
-      load(tip);
+      load(asked.want);
     },
   );
   onCleanup(() => {
@@ -82,20 +91,20 @@ export function DifficultyBars(props: {
     clearTimeout(behind);
   });
 
-  const bars = createMemo(() => groupBars(data()?.intervals ?? [], perBar));
+  const bars = createMemo(() => groupBars(data()?.intervals ?? [], perBar()));
   const height = (seconds: number) =>
     Math.max(STUB, (Math.min(TOP, Math.max(0, seconds)) / TOP) * HEIGHT);
-  const width = Math.ceil(PERIOD / perBar) * SLOT;
+  const width = () => Math.ceil(PERIOD / perBar()) * SLOT;
   const ten = HEIGHT - (SPACING / TOP) * HEIGHT;
 
   return (
     <div class="home-diffbars">
       <svg
         class="home-diffbars__plot"
-        viewBox={`0 0 ${width} ${HEIGHT}`}
+        viewBox={`0 0 ${width()} ${HEIGHT}`}
         preserveAspectRatio="none"
         role="img"
-        aria-label={barsSummary(bars(), perBar)}
+        aria-label={barsSummary(bars(), perBar())}
       >
         <For each={bars()}>
           {(b, i) => {
@@ -117,7 +126,7 @@ export function DifficultyBars(props: {
             );
           }}
         </For>
-        <line class="home-diffbars__ten" x1={0} x2={width} y1={ten} y2={ten} />
+        <line class="home-diffbars__ten" x1={0} x2={width()} y1={ten} y2={ten} />
       </svg>
       <p class="home-diffbars__key">
         <span>
@@ -128,7 +137,7 @@ export function DifficultyBars(props: {
           <i class="home-diffbars__swatch home-diffbars__swatch--slow" aria-hidden="true" />
           Slower
         </span>
-        <span>Each bar is {perBar} blocks</span>
+        <span>Each bar is {perBar()} blocks</span>
       </p>
     </div>
   );

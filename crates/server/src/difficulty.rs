@@ -12,11 +12,14 @@ use std::time::{Duration, Instant, SystemTime};
 use bitcoin::params::{self, Params};
 use bitcoin::{BlockHash, CompactTarget};
 use engine::difficulty::{Block, INTERVAL, Period, TESTNET5, chain_times, period_start};
-use logging::events::{DifficultyComputed, DifficultyRefreshFailed, DifficultyRetried};
+use logging::events::{
+    DifficultyBlockTimesRead, DifficultyComputed, DifficultyRefreshFailed, DifficultyRetried,
+};
 use node::electrum::{self, Tip};
 use node::esplora::{Error, Esplora};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, watch};
+use tokio::time::timeout_at;
 
 use crate::NetworkContext;
 use crate::config::Network;
@@ -104,22 +107,32 @@ pub async fn run(ctx: Arc<NetworkContext>, mut events: broadcast::Receiver<elect
                 None
             }
             // Expected during a burst of blocks: try again soon, or at the next tip, quietly.
-            Err((height, "tip_moved")) => {
+            Err(Failure {
+                stage,
+                height,
+                error: "tip_moved",
+            }) => {
                 retries = retries.saturating_add(1);
                 if retries.is_power_of_two() {
                     logging::emit(&DifficultyRetried {
                         network: network.name(),
+                        stage,
                         height,
                         retries,
                     });
                 }
                 Some(RETRY_MIN)
             }
-            Err((height, error)) => {
+            Err(Failure {
+                stage,
+                height,
+                error,
+            }) => {
                 failures = failures.saturating_add(1);
                 if failures.is_power_of_two() {
                     logging::emit(&DifficultyRefreshFailed {
                         network: network.name(),
+                        stage,
                         height,
                         error,
                         failures,
@@ -132,11 +145,7 @@ pub async fn run(ctx: Arc<NetworkContext>, mut events: broadcast::Receiver<elect
                 )
             }
         };
-        let event = match retry {
-            None => Some(events.recv().await),
-            Some(after) => tokio::time::timeout(after, events.recv()).await.ok(),
-        };
-        if matches!(event, Some(Err(RecvError::Closed))) {
+        if !chain_changed(&mut events, retry.map(|after| Instant::now() + after)).await {
             return;
         }
         loop {
@@ -149,22 +158,60 @@ pub async fn run(ctx: Arc<NetworkContext>, mut events: broadcast::Receiver<elect
     }
 }
 
+/// Waits until the chain changes (a block, a reorg, a reconnect, or events missed) or `deadline`
+/// passes; with no deadline, only for the chain. A watched address or outpoint changing says
+/// nothing about the chain, so it never cuts a backoff short. `false` once the events end.
+async fn chain_changed(
+    events: &mut broadcast::Receiver<electrum::Event>,
+    deadline: Option<Instant>,
+) -> bool {
+    loop {
+        let next = match deadline {
+            None => events.recv().await,
+            Some(d) => match timeout_at(d.into(), events.recv()).await {
+                Ok(next) => next,
+                Err(_) => return true,
+            },
+        };
+        match next {
+            Err(RecvError::Closed) => return false,
+            Ok(electrum::Event::Status { .. }) => {}
+            Ok(_) | Err(RecvError::Lagged(_)) => return true,
+        }
+    }
+}
+
+/// Why a refresh failed: which part, at the tip of what height, and the error's label.
+struct Failure {
+    /// `adjustment` or `block_times`.
+    stage: &'static str,
+    height: u32,
+    error: &'static str,
+}
+
 /// Recomputes the answer, then the period's timestamps, for whichever is not as of the tip.
-/// `Err` carries the tip's height and why.
-async fn refresh(ctx: &NetworkContext) -> Result<(), (u32, &'static str)> {
+async fn refresh(ctx: &NetworkContext) -> Result<(), Failure> {
     // Before the first connection there is nothing to compute; the first tip arrives as an event.
     let Some(tip) = ctx.electrum.tip() else {
         return Ok(());
     };
     if ctx.difficulty.current().is_none_or(|a| a.tip != tip.hash) {
-        answer(ctx, &tip).await?;
+        answer(ctx, &tip).await.map_err(|(height, error)| Failure {
+            stage: "adjustment",
+            height,
+            error,
+        })?;
     }
     // After the answer, so a failed read here never holds the answer back.
     if ctx.difficulty.times().is_none_or(|t| t.tip != tip.hash) {
         let start = period_start(tip.height);
         let times = period_times(ctx, start, &tip)
             .await
-            .map_err(|e| (tip.height, e))?;
+            .map_err(|error| Failure {
+                stage: "block_times",
+                height: tip.height,
+                error,
+            })?;
         ctx.difficulty.times.send_replace(Some(Times {
             start,
             times,
@@ -243,6 +290,7 @@ async fn period_times(
             .chain([tip.header.time])
             .collect());
     }
+    let started = Instant::now();
     let from = start.saturating_sub(1);
     let count = tip.height.checked_sub(from).ok_or("wrong_height")?;
     let headers = if count == 0 {
@@ -262,9 +310,14 @@ async fn period_times(
         return Err("wrong_height");
     }
     // Headers from another branch than the tip's: the chain moved since the tip was taken.
-    chain_times(&headers, &tip.header)
-        .map(Arc::from)
-        .ok_or("tip_moved")
+    let times = chain_times(&headers, &tip.header).ok_or("tip_moved")?;
+    logging::emit(&DifficultyBlockTimesRead {
+        network: ctx.config.network.name(),
+        height: tip.height,
+        headers: count,
+        duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+    });
+    Ok(Arc::from(times))
 }
 
 /// The block at `height` on the chain whose tip is `tip`. A read stamped with another tip (a
@@ -319,4 +372,69 @@ fn params(network: Network) -> &'static Params {
 pub fn unix_ms(t: SystemTime) -> u64 {
     t.duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use bitcoin::OutPoint;
+    use electrum::{Event, Status, Topic};
+    use tokio::time::Instant;
+
+    use super::*;
+
+    fn status() -> Event {
+        Event::Status {
+            topic: Topic::Outpoint(OutPoint::null()),
+            status: Status::ScriptHash(None),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn status_events_never_cut_a_backoff_short() {
+        let (tx, mut rx) = broadcast::channel(16);
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(8);
+        let wait = tokio::spawn(async move {
+            let changed = chain_changed(&mut rx, Some(deadline.into_std())).await;
+            (changed, Instant::now())
+        });
+        // A watched address changes every second throughout the wait.
+        for _ in 0..7 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            tx.send(status()).unwrap();
+        }
+        let (changed, at) = wait.await.unwrap();
+        assert!(changed);
+        assert!(
+            at - started >= Duration::from_secs(8),
+            "woke after {:?}",
+            at - started
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_change_wakes_the_wait_at_once() {
+        for event in [Event::Reorg { fork_height: 9 }, Event::Resynced] {
+            let (tx, mut rx) = broadcast::channel(16);
+            let started = Instant::now();
+            let deadline = started + Duration::from_secs(60);
+            let wait = tokio::spawn(async move {
+                let changed = chain_changed(&mut rx, Some(deadline.into_std())).await;
+                (changed, Instant::now())
+            });
+            tx.send(status()).unwrap();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            tx.send(event).unwrap();
+            let (changed, at) = wait.await.unwrap();
+            assert!(changed);
+            assert_eq!(at - started, Duration::from_secs(2));
+        }
+        // Without a deadline, only the chain wakes it; a closed stream ends it.
+        let (tx, mut rx) = broadcast::channel::<Event>(16);
+        tx.send(status()).unwrap();
+        drop(tx);
+        assert!(!chain_changed(&mut rx, None).await);
+    }
 }

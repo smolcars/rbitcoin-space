@@ -228,6 +228,69 @@
     font-size: var(--text-xs);
     color: var(--color-text-muted);
   }
+  /* The largest band in words; a tap or a key opens every band's share. */
+  .home-waiting__summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0 var(--space-3);
+    min-height: 1.5rem;
+    padding-block: var(--space-1);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-regular);
+    letter-spacing: 0;
+    white-space: normal;
+    cursor: pointer;
+    list-style: none;
+  }
+  /* The whole line is the control: a thumb high on a touch screen (docs/DESIGN.md "Touch"). */
+  @media (pointer: coarse) {
+    .home-waiting__summary {
+      min-height: var(--touch);
+      align-items: center;
+    }
+  }
+  .home-waiting__summary::-webkit-details-marker {
+    display: none;
+  }
+  .home-waiting__toggle {
+    color: var(--color-text-muted);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  .home-waiting__toggle::after {
+    content: " ▾";
+    text-decoration: none;
+  }
+  .home-waiting__more[open] .home-waiting__toggle::after {
+    content: " ▴";
+  }
+  .home-waiting__list {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: var(--space-1) var(--space-2);
+    margin: var(--space-1) 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-regular);
+    letter-spacing: 0;
+  }
+  /* A row keeps its list item role (display: contents would drop it in some browsers). */
+  .home-waiting__row {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: baseline;
+  }
+  .home-waiting__swatch {
+    width: 10px;
+    height: 10px;
+    align-self: center;
+    border-radius: 2px;
+    background: var(--band);
+  }
 
   /* ---------- Fee to pay now ---------- */
   /* One row of four, an answer for several levels as wide as they are. A phone keeps two rows of

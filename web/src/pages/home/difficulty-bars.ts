@@ -53,3 +53,12 @@ export function barsSummary(bars: readonly Bar[], perBar: number): string {
     drawn.length === 1 ? "bar" : "bars"
   } so far, ${faster} faster than 10 minutes.`;
 }
+
+/**
+ * Whether block times stamped with `reply`'s tip may be drawn beside an answer as of `want`: only
+ * the same block, by hash, so times from a branch that left the chain, or from before a rollback,
+ * are never drawn as current. An answer of unknown tip (read from the page's cache) takes any.
+ */
+export function sameTip(reply: string | undefined, want: string | undefined): boolean {
+  return want === undefined || reply === want;
+}

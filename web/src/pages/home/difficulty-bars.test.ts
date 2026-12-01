@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { barsSummary, groupBars, isDifficultyBlocks } from "./difficulty-bars";
+import { barsSummary, groupBars, isDifficultyBlocks, sameTip } from "./difficulty-bars";
 
 describe("groupBars", () => {
   it("averages each group of blocks, and leaves the groups to come empty", () => {
@@ -39,5 +39,17 @@ describe("isDifficultyBlocks", () => {
     expect(isDifficultyBlocks({ start: 0, intervals: Array.from({ length: 2017 }, () => 1) })).toBe(
       false,
     );
+  });
+});
+
+describe("sameTip", () => {
+  it("takes block times only from the answer's own tip, by hash", () => {
+    const tip = "ab".repeat(32);
+    expect(sameTip(tip, tip)).toBe(true);
+    // The same height on another branch, a rollback's older tip, or no stamp at all.
+    expect(sameTip("cd".repeat(32), tip)).toBe(false);
+    expect(sameTip(undefined, tip)).toBe(false);
+    // An answer of unknown tip has nothing to compare with.
+    expect(sameTip("cd".repeat(32), undefined)).toBe(true);
   });
 });

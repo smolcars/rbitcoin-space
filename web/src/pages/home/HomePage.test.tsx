@@ -7,6 +7,7 @@ import { groupDigits } from "../../lib/format";
 import { type BlockSummary, clearSummaries } from "../../lib/summary";
 import HomePage from "./HomePage";
 import { FEES_CONFIRM_MS, FEES_POLL_MS } from "./fees";
+import { BEHIND_RETRY_MS } from "./DifficultyBars";
 import { PACE_MS } from "./RecentTxs";
 
 const chain = (from: number, to: number, branch = "a") =>
@@ -1559,6 +1560,19 @@ describe("colour where it carries meaning", () => {
     expect(bar?.getAttribute("aria-label")).toBe(
       "Everything waiting by fee rate, cheapest first: < 0.12 sat/vB 40%, 1–1.5 sat/vB 20%, 10+ sat/vB 40%.",
     );
+    // The figures in sight, not only in a hover title: the largest band (the cheaper of a tie),
+    // which a tap or a key opens to every band's share.
+    const more = el.querySelector<HTMLDetailsElement>("details.home-waiting__more");
+    const summary = more?.querySelector("summary");
+    expect(summary?.textContent).toBe("Most at < 0.12 sat/vB: 40%All bands");
+    expect(more?.open).toBe(false);
+    summary?.click();
+    expect(more?.open).toBe(true);
+    expect([...(more?.querySelectorAll("li") ?? [])].map((li) => li.textContent)).toStrictEqual([
+      "< 0.12 sat/vB40%",
+      "1–1.5 sat/vB20%",
+      "10+ sat/vB40%",
+    ]);
   });
 
   it("marks each latest transaction with its fee colour", async () => {
@@ -1570,24 +1584,29 @@ describe("colour where it carries meaning", () => {
     );
   });
 
+  const ADJUSTMENT = {
+    progressPercent: 89.0377,
+    difficultyChange: -7.046,
+    estimatedRetargetDate: Date.now() + 3_600_000,
+    remainingBlocks: 221,
+    remainingTime: 1,
+    previousRetarget: 5.539,
+    previousTime: 1,
+    nextRetargetHeight: 975_744,
+    timeAvg: 1,
+    adjustedTimeAvg: 1,
+    timeOffset: 0,
+    expectedBlocks: 1932.47,
+  };
+  const stamp = (hash: string) => ({
+    "x-bitcoin-chain-tip": hash,
+    "x-bitcoin-chain-tip-height": "10",
+  });
+  // Blocks 973 728 to the tip, 975 523: the first twelve at 9 minutes, the rest at 11.
+  const intervals = Array.from({ length: 1796 }, (_, i) => (i < 12 ? 540 : 660));
+
   it("draws the period so far as bars, faster and slower in their own colours", async () => {
-    const ADJUSTMENT = {
-      progressPercent: 89.0377,
-      difficultyChange: -7.046,
-      estimatedRetargetDate: Date.now() + 3_600_000,
-      remainingBlocks: 221,
-      remainingTime: 1,
-      previousRetarget: 5.539,
-      previousTime: 1,
-      nextRetargetHeight: 975_744,
-      timeAvg: 1,
-      adjustedTimeAvg: 1,
-      timeOffset: 0,
-      expectedBlocks: 1932.47,
-    };
     replies["/v1/difficulty-adjustment"] = () => Response.json(ADJUSTMENT);
-    // Blocks 973 728 to the tip, 975 523: the first twelve at 9 minutes, the rest at 11.
-    const intervals = Array.from({ length: 1796 }, (_, i) => (i < 12 ? 540 : 660));
     replies["/signet/app/difficulty/blocks"] = () => Response.json({ start: 973_728, intervals });
     const el = mount(() => <HomePage />, "/signet/");
     const plot = () => el.querySelector(".home-diffbars__plot");
@@ -1600,5 +1619,60 @@ describe("colour where it carries meaning", () => {
     expect(el.querySelector(".home-difficulty")?.textContent).toContain("1 795 of 2 016 blocks");
     // The mining page's bar is not drawn here.
     expect(el.querySelector(".home-difficulty .difficulty__bar")).toBeNull();
+  });
+
+  it("never draws block times stamped with another tip than the answer's, by hash", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const tip = fakeBlock(10).id;
+      // The same height on a branch that left the chain: only its hash tells them apart.
+      const orphan = "cd".repeat(32);
+      replies["/v1/difficulty-adjustment"] = () =>
+        Response.json(ADJUSTMENT, { headers: stamp(tip) });
+      let asks = 0;
+      let served = orphan;
+      replies["/signet/app/difficulty/blocks"] = () => {
+        asks++;
+        return Response.json({ start: 973_728, intervals }, { headers: stamp(served) });
+      };
+      const el = mount(() => <HomePage />, "/signet/");
+      const bars = () => el.querySelectorAll(".home-diffbars__bar");
+      await waitFor(() => expect(asks).toBe(1));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(bars()).toHaveLength(0);
+      // Asked again, and drawn once the times are of the answer's own tip.
+      served = tip;
+      await vi.advanceTimersByTimeAsync(BEHIND_RETRY_MS + 100);
+      await waitFor(() => expect(bars()).toHaveLength(150));
+      expect(asks).toBe(2);
+      // Caught up: no more asking.
+      await vi.advanceTimersByTimeAsync(10 * BEHIND_RETRY_MS);
+      expect(asks).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("regroups the bars when the width crosses a phone's", async () => {
+    const listeners: ((e: { matches: boolean }) => void)[] = [];
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: (_: string, f: (e: { matches: boolean }) => void) => listeners.push(f),
+      removeEventListener: () => undefined,
+    }));
+    replies["/v1/difficulty-adjustment"] = () => Response.json(ADJUSTMENT);
+    replies["/signet/app/difficulty/blocks"] = () => Response.json({ start: 973_728, intervals });
+    const el = mount(() => <HomePage />, "/signet/");
+    const slots = () => el.querySelectorAll(".home-diffbars__plot rect");
+    await waitFor(() => expect(el.querySelectorAll(".home-diffbars__bar")).toHaveLength(150));
+    expect(slots()).toHaveLength(168);
+    // A window narrowed to a phone's width, or a phone turned upright.
+    for (const f of listeners) f({ matches: true });
+    await waitFor(() => expect(slots()).toHaveLength(84));
+    expect(el.querySelectorAll(".home-diffbars__bar")).toHaveLength(75);
+    expect(el.querySelector(".home-diffbars__key")?.textContent).toContain("Each bar is 24 blocks");
+    for (const f of listeners) f({ matches: false });
+    await waitFor(() => expect(slots()).toHaveLength(168));
   });
 });

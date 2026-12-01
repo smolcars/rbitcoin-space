@@ -256,6 +256,15 @@ export function fetchApp<T>(
   return cachedOrFetch<T>(url, options.as ?? "json", options).then((r) => r.value);
 }
 
+/** {@link fetchApp} with the chain tip the answer is as of, from its headers. */
+export function fetchAppStamped<T>(
+  network: Network,
+  path: string,
+  options: Ask = {},
+): Promise<Stamped<T>> {
+  return cachedOrFetch<T>(`${onNetwork(network, "")}/app${path}`, "json", options);
+}
+
 /**
  * A POST of `body` as text to the app's own API, for what must not travel in a URL (a VTXO's hex,
  * docs/ARK.md). The route only reads, so a busy refusal is retried as for a GET.

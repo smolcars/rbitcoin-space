@@ -528,6 +528,7 @@ async fn the_last_answer_is_served_with_its_age_while_the_node_is_unavailable() 
     peer.push_tip(4034, &tips[1]).await;
     let failed = logged(|v| v["event"] == "difficulty_refresh_failed" && v["height"] == 4034).await;
     assert_eq!(failed["error"], "unavailable");
+    assert_eq!(failed["stage"], "adjustment");
     assert_eq!(failed["failures"], 1);
     let stale = get_answer(&app).await;
     assert_eq!(stale.status, StatusCode::OK);
@@ -593,4 +594,38 @@ async fn blocks_read_at_another_tip_are_not_combined() {
             .any(|l| l.contains("difficulty_refresh_failed") && l.contains("tip_moved")),
         "a moved tip is not a failure"
     );
+}
+
+#[tokio::test]
+async fn a_failed_read_of_the_block_times_is_logged_as_such_and_its_recovery_too() {
+    let esplora = Esplora::default();
+    // Heights 6047 to 6050: the tip is three blocks into the period starting at 6048.
+    let c = chain(BlockHash::all_zeros(), 4, T0 - 600, 600, LIMIT, 8);
+    esplora.add(6048, &c[1]);
+    esplora.add(4032, &header(T0 - 1_209_600, LIMIT));
+    let (app, electrum) = start(&esplora).await;
+    let mut peer = Peer::accept(&electrum).await;
+    peer.handshake(6050, &c[3]).await;
+    // The answer is published before the block times are read, so their failure never holds it.
+    answer_at(&app, 6050).await;
+    let req = peer.expect("blockchain.block.headers").await;
+    peer.send(json!({"jsonrpc": "2.0", "id": req["id"], "error": {"code": 1, "message": "busy"}}))
+        .await;
+    let failed = logged(|v| {
+        v["event"] == "difficulty_refresh_failed"
+            && v["height"] == 6050
+            && v["stage"] == "block_times"
+    })
+    .await;
+    assert_eq!(failed["error"], "unavailable");
+    assert_eq!(
+        request(&app, Method::GET, BLOCKS).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // The retry after its backoff reads them again, and says so.
+    period_headers(&mut peer, 6047, &c[..3]).await;
+    let t = blocks_at(&app, 6050).await;
+    assert_eq!(t.body, json!({"start": 6048, "intervals": [600, 600, 600]}));
+    let read = logged(|v| v["event"] == "difficulty_block_times_read" && v["height"] == 6050).await;
+    assert_eq!(read["headers"], 3);
 }

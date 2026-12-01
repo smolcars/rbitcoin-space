@@ -49,12 +49,23 @@ export function waitingLabel(bands: readonly FeeBandShare[]): string {
     .join(", ")}.`;
 }
 
+/** The band holding the most virtual size, the cheaper on a tie; undefined when none holds any. */
+export function largestBand(bands: readonly FeeBandShare[]): FeeBandShare | undefined {
+  return bands.reduce<FeeBandShare | undefined>(
+    (best, b) => (b.vsize > (best?.vsize ?? 0) ? b : best),
+    undefined,
+  );
+}
+
 /**
  * The whole mempool's virtual size as one bar by fee band, cheapest at the left, each band as wide
- * as its share. A band that holds any is at least a sliver, so none is lost to rounding.
+ * as its share. A band that holds any is at least a sliver, so none is lost to rounding. Under it,
+ * the largest band in words, which opens every band's share: the figures are a tap or a key away,
+ * never only in a hover title.
  */
 function WaitingBar(props: { bands: readonly FeeBandShare[] | undefined }) {
   const held = () => props.bands?.filter((b) => b.vsize > 0) ?? [];
+  const most = () => largestBand(held());
   return (
     <div class="home-stat home-waiting">
       <dt class="home-stat__label">Everything waiting, by fee</dt>
@@ -78,6 +89,36 @@ function WaitingBar(props: { bands: readonly FeeBandShare[] | undefined }) {
           <span>cheapest</span>
           <span>dearest</span>
         </span>
+        <Show when={most()}>
+          {(m) => (
+            <details class="home-waiting__more">
+              <summary class="home-waiting__summary">
+                <span>
+                  Most at <span class="num">{rangeLabel(m())}</span> sat/vB:{" "}
+                  <span class="num">{percent(m().share)}</span>
+                </span>
+                <span class="home-waiting__toggle">All bands</span>
+              </summary>
+              <ul class="home-waiting__list">
+                <For each={held()}>
+                  {(b) => (
+                    <li class="home-waiting__row">
+                      <i
+                        class="home-waiting__swatch"
+                        style={{ "--band": `var(--fee-${b.band})` }}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        <span class="num">{rangeLabel(b)}</span> sat/vB
+                      </span>
+                      <span class="num">{percent(b.share)}</span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </details>
+          )}
+        </Show>
       </dd>
     </div>
   );

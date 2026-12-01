@@ -27,12 +27,12 @@ const BEHIND_TRIES = 4;
 /**
  * The period's progress bar and the expected, next and previous change. Fetched once, then again
  * whenever `tip` moves. On a network that never retargets it says so instead. `picture` draws the
- * period in the bar's place, from the answer shown.
+ * period in the bar's place, from the answer shown and the hash of the tip it is as of.
  */
 export function DifficultyAdjustment(props: {
   network: Network;
   tip: Accessor<string | undefined>;
-  picture?: (answer: Accessor<Reply | undefined>) => JSX.Element;
+  picture?: Picture;
 }) {
   return (
     <Show
@@ -49,6 +49,11 @@ export function DifficultyAdjustment(props: {
   );
 }
 
+type Picture = (
+  answer: Accessor<Reply | undefined>,
+  tip: Accessor<string | undefined>,
+) => JSX.Element;
+
 function Stat(props: { label: string; children: JSX.Element }) {
   return (
     <div class="difficulty__stat">
@@ -61,7 +66,7 @@ function Stat(props: { label: string; children: JSX.Element }) {
 function Adjustment(props: {
   network: Network;
   tip: Accessor<string | undefined>;
-  picture?: ((answer: Accessor<Reply | undefined>) => JSX.Element) | undefined;
+  picture?: Picture | undefined;
 }) {
   const now = useNow();
   const [data, setData] = createSignal<Reply>();
@@ -71,6 +76,7 @@ function Adjustment(props: {
   let behindTries = 0;
   /** The tip the shown answer is as of. */
   let answeredAt: string | undefined;
+  const [answerTip, setAnswerTip] = createSignal<string>();
 
   /** Asked once already: later asks follow a new tip, which a cached answer would predate. */
   let asked = false;
@@ -97,6 +103,7 @@ function Adjustment(props: {
           setError(undefined);
         } else setError(new Error("The server sent a reply that could not be read."));
         answeredAt = tip?.hash;
+        setAnswerTip(tip?.hash);
         // The answer is as of an older tip than the strip shows: the server is still recomputing.
         const want = props.tip();
         if (want && tip && tip.hash !== want && behindTries < BEHIND_TRIES) {
@@ -147,7 +154,7 @@ function Adjustment(props: {
       {/* The home page shows the count and figures only: the sentence stays in the title. */}
       <figure class="difficulty__period" title={paceTitle()}>
         {props.picture ? (
-          props.picture(d)
+          props.picture(d, answerTip)
         ) : (
           <div class="difficulty__bar">
             <span
