@@ -3,7 +3,7 @@ import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AUDIT } from "../../components/audit/fakes";
-import { FakeSocket } from "../../lib/fakes";
+import { FakeSocket, fakeBlock } from "../../lib/fakes";
 import { clearApiCache } from "../../lib/api";
 import { type BlockSummary, clearSummaries } from "../../lib/summary";
 import type { Block, BlockStatus, Transaction } from "../../lib/esplora";
@@ -202,6 +202,11 @@ const fact = (el: Element, label: string) =>
       ?.querySelector("dd") ?? document.createElement("dd"),
   );
 const until = <T,>(fn: () => T) => vi.waitFor(fn, { timeout: 2000, interval: 2 });
+/** The strip's newest ten from `tip`, this page's block among them at its height. */
+const stripBlocks = (tip: number) =>
+  Array.from({ length: 10 }, (_, i) =>
+    tip - i === block.height ? { ...fakeBlock(tip - i), id: HASH } : fakeBlock(tip - i),
+  );
 
 describe("BlockPage", () => {
   it("shows skeletons until the data arrives", () => {
@@ -496,6 +501,56 @@ describe("BlockPage", () => {
     await until(() => expect(fact(el, "Median fee rate")).toContain("1.09 sat/vB"));
   });
 
+  it("marks the block on the strip above the page, its link the current page", async () => {
+    // The strip a block behind the status reply's tip: its tag counts from its own.
+    serve({ ...normal(), "/blocks": { body: stripBlocks(975_419) } });
+    const el = open(`/block/${HASH}`);
+    const tile = await until(() => {
+      const t = el.querySelector<HTMLElement>(".block-strip .strip-tile--marked");
+      expect(t).not.toBeNull();
+      return t as HTMLElement;
+    });
+    expect(tile.dataset["height"]).toBe("975411");
+    expect(text(tile.querySelector(".strip-tile__tag") as Element)).toBe(
+      "This block9 confirmations",
+    );
+    expect(tile.querySelector("a")?.getAttribute("aria-current")).toBe("page");
+    // A new block moves the count on with the strip, whatever the status reply said.
+    const socket = FakeSocket.last();
+    socket.hello({ network: "mainnet" });
+    socket.receive({ topic: "blocks", type: "block", block: fakeBlock(975_420) });
+    await until(() =>
+      expect(text(el.querySelector(".strip-tile--marked .strip-tile__tag") as Element)).toBe(
+        "This block10 confirmations",
+      ),
+    );
+    // The strip is a section of this page, under its own heading.
+    expect(text(el.querySelector(".block-strip h2") as Element)).toBe("Blocks");
+    expect(el.querySelectorAll("h1")).toHaveLength(1);
+  });
+
+  it("marks nothing on the strip where another block stands at its height", async () => {
+    // A reorganisation the strip has heard of and this page has not.
+    const list = Array.from({ length: 10 }, (_, i) => fakeBlock(975_420 - i));
+    serve({ ...normal(), "/blocks": { body: list } });
+    const el = open(`/block/${HASH}`);
+    await until(() => expect(el.querySelectorAll(".block-strip li[data-height]")).toHaveLength(10));
+    await until(() => expect(text(el.querySelector("h1") as Element)).toBe("Block 975 411"));
+    expect(el.querySelector(".strip-tile--marked")).toBeNull();
+  });
+
+  it("marks nothing on the strip for a block off the best chain", async () => {
+    const list = stripBlocks(975_420);
+    serve({
+      ...normal(),
+      "/blocks": { body: list },
+      [`/block/${HASH}/status`]: status({ in_best_chain: false }),
+    });
+    const el = open(`/block/${HASH}`);
+    await until(() => expect(el.querySelectorAll(".block-strip li[data-height]")).toHaveLength(10));
+    expect(el.querySelector(".strip-tile--marked")).toBeNull();
+  });
+
   it("counts confirmations from the tip the status reply is stamped with", async () => {
     serve({
       ...normal(),
@@ -718,7 +773,7 @@ describe("BlockPage", () => {
     serve({ ...normal(), [`/block/${HASH}`]: (n) => (n === 1 ? down : { body: block }) });
     const el = open(`/block/${HASH}`);
     const retry = await until(() => {
-      const b = el.querySelector<HTMLButtonElement>(".state--error button");
+      const b = el.querySelector<HTMLButtonElement>(".block-page .state--error button");
       expect(b).not.toBeNull();
       return b as HTMLButtonElement;
     });
@@ -1040,7 +1095,7 @@ describe("BlockPage's Lightning panel", () => {
     await until(() => expect(calls).toContain(lnPath));
     await moment();
     expect(el.querySelector(".blk-ln")).toBeNull();
-    expect(el.querySelector(".state--error, [role=alert]")).toBeNull();
+    expect(el.querySelector(".block-page :is(.state--error, [role=alert])")).toBeNull();
     expect(text(el.querySelector("h1") as Element)).toBe("Block 975 411");
   });
 });
