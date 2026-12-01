@@ -364,6 +364,10 @@ export default function Chart(props: ChartProps) {
         ? 0
         : labelHeight(box);
     const covered = props.dataFrom;
+    // Where each column stands, tied points side by side: drawn there, and picked there.
+    const slots = series().some((s) => s.draw === "columns")
+      ? columnSlots(xs, sx, maxGap(xs) / 3)
+      : undefined;
     // The median step on screen: samples far apart are few, and each is marked.
     const spread = (maxGap(xs) / 3) * ((right - left) / Math.max(1, domain[1] - domain[0]));
     return {
@@ -403,12 +407,13 @@ export default function Chart(props: ChartProps) {
           : "",
       ),
       columns: series().flatMap((s) =>
-        s.draw === "columns" ? [columnPaths(columnSlots(xs, sx, maxGap(xs) / 3), s, yOf(s))] : [],
+        s.draw === "columns" && slots ? [columnPaths(slots, s, yOf(s))] : [],
       ),
+      slots: slots?.map((c) => c.x),
       over: series().flatMap((s) =>
-        s.draw === "columns"
+        s.draw === "columns" && slots
           ? offScale(
-              columnSlots(xs, sx, maxGap(xs) / 3).map((c) => c.x),
+              slots.map((c) => c.x),
               s,
               yOf(s),
               (t) => labelWidth([t], box),
@@ -583,7 +588,8 @@ export default function Chart(props: ChartProps) {
     const el = e.currentTarget;
     if (!f || !(el instanceof Element)) return;
     const r = el.getBoundingClientRect();
-    const i = nearestIndex(props.x, f.sx.invert(e.clientX - r.left));
+    const px = e.clientX - r.left;
+    const i = f.slots ? nearestPx(f.slots, px) : nearestIndex(props.x, f.sx.invert(px));
     if (i >= 0) setPicked(i);
     setHoverLayer(layerAt(f.stack, i, f.yl.scale.invert(e.clientY - r.top)));
   };
@@ -1101,3 +1107,12 @@ const NO_RATE = "color-mix(in oklab, var(--color-text-muted) 30%, transparent)";
 const columnStyle = (band: number | null | undefined) => ({
   "--fill": typeof band === "number" ? `var(--fee-${band})` : NO_RATE,
 });
+
+/** The index of the column nearest `px`, by where it is drawn; -1 with none. */
+function nearestPx(at: readonly number[], px: number): number {
+  let best = -1;
+  for (let i = 0; i < at.length; i++) {
+    if (best === -1 || Math.abs((at[i] ?? 0) - px) < Math.abs((at[best] ?? 0) - px)) best = i;
+  }
+  return best;
+}

@@ -22,7 +22,13 @@ import { FeeKey } from "../../components/FeeRate";
 import { NETWORK_NAMES, type Network, paths } from "../../lib/network";
 import { useNetwork, usePageTitle } from "../../lib/page";
 import { poolColour } from "../../lib/pools";
-import { createMiningData, type MiningData } from "./data";
+import {
+  createMiningData,
+  createMiningPair,
+  type MiningData,
+  type MiningPair,
+  pairSide,
+} from "./data";
 import {
   type Adjustment,
   adjustmentPercent,
@@ -31,6 +37,7 @@ import {
   competitive,
   coverageNote,
   difficultyPeriods,
+  feeState,
   hashrateInterval,
   hashrateSeries,
   type Hashrates,
@@ -64,6 +71,7 @@ import {
   sharesOverTime,
   thin,
   weaveRow,
+  weaveRows,
 } from "./mining";
 import {
   btcFull,
@@ -119,12 +127,21 @@ function Mining(props: { network: Network }) {
     isRewardStats,
   );
   const past = createMiningData(net, () => "/v1/mining/difficulty-adjustments", isAdjustments);
-  // The fees per block, for the figures' sparkline and the Fees tab alike: one request a period.
-  const fees = createMiningData(
+  // The fees per block and their rates, read together (docs/DESIGN.md "Mining"): the figures'
+  // sparkline, the Fees tab and the Fee rates tab share them, one request each a period.
+  const feeKey = () => `fees/${period().id}`;
+  const feePair = createMiningPair(
     net,
-    () => `/v1/mining/blocks/fees/${period().id}`,
+    () => ({
+      key: feeKey(),
+      a: `/v1/mining/blocks/fees/${period().id}`,
+      b: `/v1/mining/blocks/fee-rates/${period().id}/precise`,
+    }),
     isPoints("avgFees"),
+    isRatePoints,
   );
+  const fees = pairSide(feePair, feeKey, "a");
+  const rates = pairSide(feePair, feeKey, "b");
   const next = createMiningData(
     net,
     () => (retargets(props.network) ? "/v1/difficulty-adjustment" : undefined),
@@ -158,7 +175,15 @@ function Mining(props: { network: Network }) {
             network={props.network}
             past={past}
           />
-          <OverTime period={period()} network={props.network} ranking={ranking} fees={fees} />
+          <OverTime
+            period={period()}
+            network={props.network}
+            ranking={ranking}
+            pair={feePair}
+            feeKey={feeKey()}
+            fees={fees}
+            rates={rates}
+          />
         </div>
         <div class="mining-col">
           <Pools
@@ -237,8 +262,8 @@ function Spark(props: { values: readonly number[]; step?: boolean }) {
   const d = () => {
     const v = thin(props.values, SPARK_POINTS);
     if (v.length < 2) return "";
-    const lo = Math.min(...v);
-    const hi = Math.max(...v);
+    const lo = v.reduce((m, x) => Math.min(m, x), Infinity);
+    const hi = v.reduce((m, x) => Math.max(m, x), -Infinity);
     const y = (x: number) => (hi > lo ? 22 - ((x - lo) / (hi - lo)) * 20 : 12).toFixed(2);
     const x = (k: number) => ((k / (v.length - 1)) * 100).toFixed(2);
     return v
@@ -615,7 +640,7 @@ function Pools(props: {
     (r()?.pools ?? []).filter((p) => poolColour(p.name) > 0).slice(0, SHARES_DRAWN),
   );
   const swatch = (p: Ranked) => (drawn().includes(p) ? String(poolColour(p.name)) : "other");
-  const top = () => Math.max(...(r()?.pools ?? []).map((p) => share(p)), 0);
+  const top = () => (r()?.pools ?? []).reduce((m, p) => Math.max(m, share(p)), 0);
   const row = () => weaveRow(props.period);
   const weave = createMiningData(
     () => props.network,
@@ -628,11 +653,21 @@ function Pools(props: {
     const p = byId().get(id);
     return p ? { name: p.name, part: swatch(p) } : { name: "Unknown pool", part: "other" };
   };
-  /** The weave stands in for the bar where the period has one; the bar comes back if it fails. */
-  const woven = () => row() !== undefined && weave.error() === undefined;
   const weaveReady = () =>
     answeredPeriod(weave.answer())?.id === props.period.id &&
     answeredPeriod(props.ranking.answer())?.id === props.period.id;
+  /** The period's rows once the weave and the ranking that names its pools are both of it. */
+  const layout = createMemo(() =>
+    weaveReady()
+      ? weaveRows(weave.answer()?.value ?? [], row() ?? 86_400, props.period.seconds ?? 0)
+      : undefined,
+  );
+  /**
+   * The weave stands in for the bar where the period has one; the bar comes back if it fails, or
+   * if too many of its blocks are stamped outside the period to weave.
+   */
+  const woven = () =>
+    row() !== undefined && weave.error() === undefined && !(weaveReady() && !layout());
 
   return (
     <section class="mining-section" aria-labelledby="mining-pools-title">
@@ -660,8 +695,7 @@ function Pools(props: {
             fallback={<ShareBar pools={r()?.pools ?? []} drawn={drawn()} share={share} />}
           >
             <Weave
-              data={weave}
-              ready={weaveReady()}
+              rows={layout()?.rows}
               period={props.period}
               seconds={row() ?? 86_400}
               pool={poolOf}
@@ -826,27 +860,23 @@ interface TabProps {
   height: number;
 }
 
+type FeePair = MiningPair<SeriesPoint[], RatePoint[]>;
+
 /** Every per-block series in one chart slot, chosen by a switch in the panel's head. */
 function OverTime(props: {
   period: Period;
   network: Network;
   ranking: MiningData<Ranking>;
+  pair: FeePair;
+  feeKey: string;
   fees: MiningData<SeriesPoint[]>;
+  rates: MiningData<RatePoint[]>;
 }) {
   const [tab, setTab] = createSignal<TabId>(lastTab);
   // Shares are counted by the week, so that tab is there from a month up.
   const offered = () => TABS.filter((t) => t.id !== "shares" || sharesOverTime(props.period));
   const shown = (): TabId => (tab() === "shares" && !sharesOverTime(props.period) ? "fees" : tab());
   const height = narrow() ? 160 : 200;
-  // The fee rates colour the Fees tab and draw the Fee rates tab: one request for both.
-  const rates = createMiningData(
-    () => props.network,
-    () =>
-      shown() === "fees" || shown() === "rates"
-        ? `/v1/mining/blocks/fee-rates/${props.period.id}/precise`
-        : undefined,
-    isRatePoints,
-  );
   const tabProps = (): TabProps => ({
     period: props.period,
     network: props.network,
@@ -876,10 +906,10 @@ function OverTime(props: {
       </SectionHeader>
       <Switch>
         <Match when={shown() === "fees"}>
-          <FeesChart {...tabProps()} fees={props.fees} rates={rates} />
+          <FeesChart {...tabProps()} pair={props.pair} feeKey={props.feeKey} fees={props.fees} />
         </Match>
         <Match when={shown() === "rates"}>
-          <RatesChart {...tabProps()} rates={rates} />
+          <RatesChart {...tabProps()} rates={props.rates} />
           <More>
             <p>
               Percentiles are weighted by size: the median is the rate at which half a block's bytes
@@ -960,62 +990,51 @@ const blockChart = (
 });
 
 function FeesChart(
-  props: TabProps & { fees: MiningData<SeriesPoint[]>; rates: MiningData<RatePoint[]> },
+  props: TabProps & { pair: FeePair; feeKey: string; fees: MiningData<SeriesPoint[]> },
 ) {
-  const data = props.fees;
-  /** The answers of the period shown: a kept answer of the last one never colours this one's. */
-  const feesNow = () => {
-    const a = data.answer();
-    return a?.path === `/v1/mining/blocks/fees/${props.period.id}` ? a.value : undefined;
-  };
-  const ratesNow = () => {
-    const a = props.rates.answer();
-    return a?.path === `/v1/mining/blocks/fee-rates/${props.period.id}/precise`
-      ? a.value
-      : undefined;
-  };
-  // Points come in height order, and block times can run backwards: charts need them by time.
-  const points = createMemo(() => byTime(feesNow()));
-  // Each column's colour: the median fee rate of its blocks, from the same buckets by height.
-  const median = createMemo(
-    () => new Map((ratesNow() ?? []).map((p) => [p.avgHeight, p.avgFee_50])),
-  );
-  const values = () => (points() ?? []).map((p) => Number(p["avgFees"]));
-  const bands = () =>
-    (points() ?? []).map((p) => {
-      const m = median().get(p.avgHeight);
-      return m === undefined ? null : feeBand(m);
-    });
-  /**
-   * Drawn once both answers are of this period, or the rates have failed: until then the slot
-   * says it is loading, so a column is never drawn pale for a rate still on its way.
-   */
-  const count = () =>
-    ratesNow() === undefined && props.rates.error() === undefined ? undefined : points()?.length;
+  const state = createMemo(() => feeState(props.feeKey, props.pair.pair()));
+  /** Every column at once: its time, fees and band, and whether one drawn has no rate. */
+  const columns = createMemo(() => {
+    const st = state();
+    if (st.kind !== "drawn") return undefined;
+    // Points come in height order, and block times can run backwards: charts need them by time.
+    const points = byTime(st.fees) ?? [];
+    // Each column's colour: the median fee rate of its blocks, from the same buckets by height.
+    const median = new Map((st.rates ?? []).map((p) => [p.avgHeight, p.avgFee_50]));
+    const x: number[] = [];
+    const values: number[] = [];
+    const bands: (number | null)[] = [];
+    let pale = false;
+    for (const p of points) {
+      const v = Number(p["avgFees"]);
+      const m = median.get(p.avgHeight);
+      x.push(p.timestamp);
+      values.push(v);
+      bands.push(m === undefined ? null : feeBand(m));
+      // Only a drawn column: an empty block has no fees and no rate, and no column.
+      if (m === undefined && v > 0) pale = true;
+    }
+    return { x, values, bands, pale, ratesFailed: st.rates === undefined };
+  });
   return (
     <>
       <Slot
-        data={data}
+        data={props.fees}
         what="the block figures"
         nothing="blocks"
         period={props.period}
         height={props.height}
-        count={count()}
+        count={columns()?.x.length}
       >
         <ChartSlot
-          {...blockChart(
-            props,
-            (points() ?? []).map((p) => p.timestamp),
-            "Average fees per block",
-            data,
-          )}
-          left={{ format: btcShort, zero: true, cap: axisCap(values()) }}
+          {...blockChart(props, columns()?.x ?? [], "Average fees per block", props.fees)}
+          left={{ format: btcShort, zero: true, cap: axisCap(columns()?.values ?? []) }}
           series={[
             {
               name: "Fees per block",
               draw: "columns",
-              values: values(),
-              fees: bands(),
+              values: columns()?.values ?? [],
+              fees: columns()?.bands ?? [],
               format: btcFull,
               rawUnit: "sat",
             },
@@ -1025,13 +1044,8 @@ function FeesChart(
       <div class="mining-feekey">
         <p class="mining-feekey__title">
           Coloured by the median fee rate, sat/vB
-          {/* Only a drawn column: an empty block has no fees and no rate, and no column. */}
-          <Show
-            when={
-              (count() ?? 0) > 0 && bands().some((b, i) => b === null && (values()[i] ?? 0) > 0)
-            }
-          >
-            {ratesNow() === undefined
+          <Show when={columns()?.pale}>
+            {columns()?.ratesFailed === true
               ? "; pale, as the rates did not load"
               : "; pale where no rate is stored"}
           </Show>

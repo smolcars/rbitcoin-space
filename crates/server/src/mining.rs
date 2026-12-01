@@ -386,7 +386,15 @@ fn respond(ctx: &NetworkContext, a: &Answer, route: &'static str, source: Source
         .into_response();
     *res.status_mut() = a.status;
     let h = res.headers_mut();
-    h.insert(CACHE_CONTROL, HeaderValue::from_static(CACHE));
+    // A refusal kept in memory is still a refusal on the wire, never kept by a cache.
+    h.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static(if a.status == StatusCode::OK {
+            CACHE
+        } else {
+            "no-store"
+        }),
+    );
     if let Ok(tip) = HeaderValue::from_str(&a.tip.to_string()) {
         h.insert("x-bitcoin-chain-tip", tip);
     }
@@ -1214,8 +1222,9 @@ async fn compute_unchecked(
     })
 }
 
-/// Each block's pool, or a `400` when the period holds more than [`MAX_BLOCK_POOLS`] blocks:
-/// the caller asks a shorter period, or draws the pools' shares instead.
+/// Each block's pool, or a `422` when the period holds more than [`MAX_BLOCK_POOLS`] blocks: a
+/// valid request this route will not serve, so the caller draws the pools' shares instead. Kept
+/// like an answer, so the next refresh answers again once the period holds fewer.
 fn block_pools_answer(
     table: Table,
     rows: &[blocks::BlockPool],
@@ -1223,7 +1232,7 @@ fn block_pools_answer(
 ) -> Answer {
     if rows.len() > MAX_BLOCK_POOLS as usize {
         return Answer {
-            status: StatusCode::BAD_REQUEST,
+            status: StatusCode::UNPROCESSABLE_ENTITY,
             ..answer(
                 table,
                 &serde_json::json!({ "error": "too many blocks in the period for a block each" }),
@@ -1760,6 +1769,66 @@ mod tests {
                 .unwrap(),
         );
         assert!(m.get(Key::PoolHashrate(1)).is_some());
+        store.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_period_over_the_block_pool_cap_is_refused_until_a_refresh_finds_it_under() {
+        let dir =
+            std::env::temp_dir().join(format!("rbitcoin-space-mining-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir, "regtest", store::Options::default()).unwrap();
+        // One past the cap, all stamped in the last hours.
+        let now = unix_now();
+        let n = MAX_BLOCK_POOLS + 1;
+        store
+            .write(move |sql| {
+                let mut stmt = sql.prepare(
+                    "INSERT INTO blocks (height, hash, time, tx_count, size, weight, \
+                     paying_weight, fees, subsidy, reward, difficulty, coinbase_tag, payouts, pool) \
+                     VALUES (?1, ?2, ?3, 2, 1000, 4000, 3000, 10, 50, 60, 1.0, x'', x'', 88)",
+                )?;
+                for h in 0..n {
+                    let mut hash = [0u8; 32];
+                    hash[..4].copy_from_slice(&h.to_le_bytes());
+                    let t = now - u64::from(n - h);
+                    stmt.execute(store::params![h, &hash[..], i64::try_from(t).unwrap_or(0)])?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let m = Mining::default();
+        let key = Key::BlockPools(Interval::Day);
+        let span = blocks::span(&store).await.unwrap().unwrap();
+        let t1 = Table { version: 1, span };
+        m.insert(
+            compute(&store, t1, key, &Shared::default())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(m.get(key).unwrap().status, StatusCode::UNPROCESSABLE_ENTITY);
+        // The lowest row goes: the history now starts above it, and the period holds the cap.
+        store
+            .write(|sql| {
+                sql.prepare("DELETE FROM blocks WHERE height = 0")?
+                    .execute([])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (span2, _, _) = fingerprint(&store).await.unwrap().unwrap();
+        let t2 = Table {
+            version: 2,
+            span: span2,
+        };
+        assert!(refresh(&m, Network::Regtest, &store, t2).await.unwrap());
+        let a = m.get(key).unwrap();
+        assert_eq!(a.status, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&a.body).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), MAX_BLOCK_POOLS as usize);
         store.close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

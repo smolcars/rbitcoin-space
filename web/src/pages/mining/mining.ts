@@ -1,6 +1,7 @@
 // The mining routes' replies (docs/API.md "Mining"), the periods the page offers, and what the
 // page computes from them. Pure.
 import type { Coverage } from "../../lib/api";
+import type { Pair } from "./data";
 import { sorted } from "../../components/chart/geometry";
 import { formatDay, formatMoment } from "../../components/chart/scale";
 import type { Network } from "../../lib/network";
@@ -620,30 +621,49 @@ export interface WeaveRow {
   blocks: BlockPool[];
 }
 
+/** The most rows a weave draws, whatever the data holds: a month's days and some to spare. */
+export const MAX_WEAVE_ROWS = 40;
+/** The share of a weave's blocks that may be stamped outside its window before it is not drawn. */
+export const WEAVE_DROPPED = 0.1;
+/** How far past its chain's tip a block may be stamped and still be valid: two hours. */
+const FUTURE = 7200;
+
 /**
- * Blocks into one row per `seconds` bucket from UTC midnight, from the bucket holding `from` to
- * the one holding `to` (widened to any block stamped outside them), oldest first: each block in
- * its own timestamp's bucket, in height order within it, and a bucket with no block an empty row,
- * so the rows are the period's buckets one to one.
+ * Blocks into one row per `seconds` bucket from UTC midnight, oldest first, over the `period`
+ * (seconds) that ends at the tip, the highest block's own time: never the reader's clock. Each
+ * block takes its own timestamp's bucket, in height order within it; a bucket with no block is an
+ * empty row, so the rows are the period's buckets one to one, and never more than
+ * {@link MAX_WEAVE_ROWS}. A block stamped outside the window (before the period, or more than two
+ * hours past the tip) is in no row and counted in `dropped`; undefined when more than
+ * {@link WEAVE_DROPPED} of them are, so the page draws the shares instead.
  */
 export function weaveRows(
   blocks: readonly BlockPool[],
   seconds: number,
-  from: number,
-  to: number,
-): WeaveRow[] {
+  period: number,
+): { rows: WeaveRow[]; dropped: number } | undefined {
+  if (!(seconds > 0) || !(period > 0) || !Number.isFinite(seconds + period)) return undefined;
+  let tip: BlockPool | undefined;
+  for (const b of blocks) if (tip === undefined || b[1] > tip[1]) tip = b;
+  if (tip === undefined) return { rows: [], dropped: 0 };
   const bucket = (t: number) => Math.floor(t / seconds) * seconds;
-  let first = bucket(from);
-  let last = bucket(to);
+  const end = bucket(tip[0] + FUTURE);
+  let last = bucket(tip[0]);
   for (const b of blocks) {
-    first = Math.min(first, bucket(b[0]));
-    last = Math.max(last, bucket(b[0]));
+    const t = bucket(b[0]);
+    if (t > last && t <= end) last = t;
   }
-  if (blocks.length === 0 || last < first) return [];
+  const first = Math.max(bucket(tip[0] - period), last - (MAX_WEAVE_ROWS - 1) * seconds);
   const rows = new Map<number, BlockPool[]>();
   for (let t = first; t <= last; t += seconds) rows.set(t, []);
-  for (const b of sorted(blocks, (x, y) => x[1] - y[1])) rows.get(bucket(b[0]))?.push(b);
-  return [...rows].map(([start, list]) => ({ start, blocks: list }));
+  let dropped = 0;
+  for (const b of sorted(blocks, (x, y) => x[1] - y[1])) {
+    const row = rows.get(bucket(b[0]));
+    if (row) row.push(b);
+    else dropped += 1;
+  }
+  if (dropped > blocks.length * WEAVE_DROPPED) return undefined;
+  return { rows: [...rows].map(([start, list]) => ({ start, blocks: list })), dropped };
 }
 
 /**
@@ -715,4 +735,30 @@ export function thin(values: readonly number[], n: number): number[] {
     if (ok.length > 0) out.push(ok.reduce((s, v) => s + v, 0) / ok.length);
   }
   return out;
+}
+
+/** What the fee columns show for the period asked for (`key`), from the fees and rates pair. */
+export type FeeState<A, B> =
+  | { kind: "loading" }
+  | { kind: "failed"; error: unknown }
+  | { kind: "drawn"; fees: A; rates: B | undefined; ratesError: unknown };
+
+/**
+ * The fee columns' state. The pair settles both routes together under one key, so the only cases
+ * are: nothing settled for this key yet (another period's pair, or none) is loading; the fees
+ * failed is a failure, whatever the rates did; the fees with the rates draws coloured columns;
+ * the fees without them (they failed, or were of another tip on every try) draws pale columns
+ * and says why.
+ */
+export function feeState<A, B>(key: string, pair: Pair<A, B> | undefined): FeeState<A, B> {
+  if (pair === undefined || pair.key !== key) return { kind: "loading" };
+  if (!pair.a.ok) return { kind: "failed", error: pair.a.error };
+  return pair.b.ok
+    ? {
+        kind: "drawn",
+        fees: pair.a.answer.value,
+        rates: pair.b.answer.value,
+        ratesError: undefined,
+      }
+    : { kind: "drawn", fees: pair.a.answer.value, rates: undefined, ratesError: pair.b.error };
 }

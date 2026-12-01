@@ -33,7 +33,7 @@ export function Adjustments(props: { network: Network; past: MiningData<Adjustme
   const list = () => props.past.answer()?.value ?? [];
   const rows = () => (all() ? list() : list().slice(0, SHOWN));
   /** The bars' half width: the largest change listed, and never under 10%. */
-  const scale = () => Math.max(10, ...rows().map((a) => Math.abs(adjustmentPercent(a[3]))));
+  const scale = () => rows().reduce((m, a) => Math.max(m, Math.abs(adjustmentPercent(a[3]))), 10);
 
   return (
     <section class="mining-section" aria-labelledby="mining-adjustments-title">

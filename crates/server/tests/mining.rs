@@ -788,7 +788,7 @@ async fn estimates_named_for_a_time_cover_that_time() {
 async fn each_blocks_pool_is_listed_up_to_the_cap_and_refused_past_it() {
     let cap = rbitcoin_space::mining::MAX_BLOCK_POOLS;
     let start_at = now() - 2 * u64::from(cap);
-    for (name, blocks, status) in [("cap", cap, 200), ("over", cap + 1, 400)] {
+    for (name, blocks, status) in [("cap", cap, 200), ("over", cap + 1, 422)] {
         let d = dir(name);
         fill_at(&d.0, 0..blocks, move |h| start_at + u64::from(h)).await;
         let (addr, _) = start(&d.0).await;
@@ -801,10 +801,12 @@ async fn each_blocks_pool_is_listed_up_to_the_cap_and_refused_past_it() {
                 r.json()["error"],
                 "too many blocks in the period for a block each"
             );
-            // Kept like an answer, with how far it reaches.
+            // Kept like an answer, with how far it reaches, but never kept by a cache.
             assert_eq!(r.coverage(), (Some(0), Some("true")));
+            assert_eq!(r.header("cache-control"), Some("no-store"));
             let again = get(&addr, &format!("{APP}/blocks/pools/24h")).await;
-            assert_eq!(again.status, 400);
+            assert_eq!(again.status, 422);
+            assert_eq!(again.header("cache-control"), Some("no-store"));
         }
     }
 }

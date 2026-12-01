@@ -3,8 +3,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { formatDay, formatMoment } from "../../components/chart/scale";
 import { groupDigits } from "../../lib/format";
-import type { MiningData } from "./data";
-import { type BlockPool, OTHER_POOLS, type Period, weaveRows } from "./mining";
+import { MAX_WEAVE_ROWS, OTHER_POOLS, type Period, type WeaveRow } from "./mining";
 
 /** A row's label: its day (`25 Nov`), or its hour over a day (`15:00`). */
 function rowLabel(start: number, seconds: number): string {
@@ -15,27 +14,20 @@ function rowLabel(start: number, seconds: number): string {
 
 /** Rows a period can take, so the weave's height is held before it loads. */
 export function weaveRowsFor(p: Period, seconds: number): number {
-  return Math.ceil((p.seconds ?? 0) / seconds) + 1;
+  return Math.min(MAX_WEAVE_ROWS, Math.ceil((p.seconds ?? 0) / seconds) + 1);
 }
 
 export function Weave(props: {
-  data: MiningData<BlockPool[]>;
-  /** The answer is of this period, as is the ranking that names its pools. */
-  ready: boolean;
+  /** The period's rows (`weaveRows`); undefined while they load. */
+  rows: readonly WeaveRow[] | undefined;
   period: Period;
   seconds: number;
   /** A pool id's name, and its colour class: `1`–`12`, or `other`. */
   pool: (id: number) => { name: string; part: string };
 }) {
-  // Every bucket of the period, from its start to now, has its row.
-  const rows = createMemo(() => {
-    if (!props.ready) return [];
-    const now = Date.now() / 1000;
-    const from = now - (props.period.seconds ?? 0);
-    return weaveRows(props.data.answer()?.value ?? [], props.seconds, from, now);
-  });
+  const rows = () => props.rows ?? [];
   /** The most blocks a row holds: the width every row's stripes are measured against. */
-  const per = () => Math.max(1, ...rows().map((r) => r.blocks.length));
+  const per = createMemo(() => rows().reduce((m, r) => Math.max(m, r.blocks.length), 1));
   const flat = createMemo(() => rows().flatMap((r, k) => r.blocks.map((b, i) => ({ b, k, i }))));
   const [picked, setPicked] = createSignal<number>();
   const at = () => {

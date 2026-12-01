@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Outcome, Pair } from "./data";
 import {
   type Adjustment,
   adjustmentPercent,
@@ -7,6 +8,7 @@ import {
   byTime,
   coverageNote,
   difficultyPeriods,
+  feeState,
   fillWeeks,
   hashrateInterval,
   hashrateSeries,
@@ -17,6 +19,7 @@ import {
   isPredictions,
   isPoolStats,
   isRanking,
+  MAX_WEAVE_ROWS,
   networkHashrate,
   networkNote,
   OTHER_POOLS,
@@ -409,6 +412,9 @@ describe("the weave", () => {
     expect(weaveRow(parsePeriod("1y"))).toBeUndefined();
     expect(weaveRow(parsePeriod("all"))).toBeUndefined();
   });
+  const shape = (w: ReturnType<typeof weaveRows>) =>
+    w?.rows.map((r) => [r.start / DAY, r.blocks.map((b) => b[1])]);
+
   it("puts each block in its own UTC day's row, in height order within it", () => {
     const mid = 20 * DAY;
     const blocks: BlockPool[] = [
@@ -417,49 +423,82 @@ describe("the weave", () => {
       [mid - 60, 101, 2],
       [mid + DAY + 5, 103, 1],
     ];
-    const rows = weaveRows(blocks, DAY, mid - DAY / 2, mid + DAY + 60);
-    expect(rows.map((r) => r.start)).toStrictEqual([19 * DAY, 20 * DAY, 21 * DAY]);
-    expect(rows.map((r) => r.blocks.map((b) => b[1]))).toStrictEqual([[100, 101], [102], [103]]);
+    // The window is the period ending at the tip (103's time), whatever the reader's clock says.
+    expect(shape(weaveRows(blocks, DAY, 2 * DAY))).toStrictEqual([
+      [19, [100, 101]],
+      [20, [102]],
+      [21, [103]],
+    ]);
   });
   it("puts a block stamped before midnight in that day's row, after the next day's first", () => {
     // 101 follows 100 but is stamped a minute before midnight: its own day, not 100's.
-    const rows = weaveRows(
+    const w = weaveRows(
       [
         [DAY + 60, 100, 0],
         [DAY - 60, 101, 0],
         [DAY + 120, 102, 0],
       ],
       DAY,
-      0,
-      DAY + 200,
+      DAY,
     );
-    expect(rows.map((r) => [r.start, r.blocks.map((b) => b[1])])).toStrictEqual([
+    expect(shape(w)).toStrictEqual([
       [0, [101]],
-      [DAY, [100, 102]],
+      [1, [100, 102]],
     ]);
   });
-  it("gives a day with no block an empty row of its own, and the period's days around them", () => {
-    const rows = weaveRows(
+  it("gives a day with no block an empty row of its own, back to the period's first day", () => {
+    const w = weaveRows(
       [
         [3 * DAY + 5, 1, 0],
         [5 * DAY + 5, 2, 0],
       ],
       DAY,
-      2 * DAY + 100,
-      6 * DAY + 100,
+      4 * DAY,
     );
-    expect(rows.map((r) => [r.start / DAY, r.blocks.length])).toStrictEqual([
-      [2, 0],
-      [3, 1],
-      [4, 0],
-      [5, 1],
-      [6, 0],
+    expect(shape(w)).toStrictEqual([
+      [1, []],
+      [2, []],
+      [3, [1]],
+      [4, []],
+      [5, [2]],
     ]);
   });
-  it("widens to a block stamped outside the period, and reads three whole numbers a block", () => {
-    const rows = weaveRows([[DAY + 5, 1, 0]], DAY, 3 * DAY, 3 * DAY);
-    expect(rows.map((r) => r.start / DAY)).toStrictEqual([1, 2, 3]);
-    expect(weaveRows([], DAY, 0, DAY)).toStrictEqual([]);
+  it("keeps a block up to two hours past the tip, and drops one stamped outside the period", () => {
+    const tip = 10 * DAY + 3600;
+    const blocks: BlockPool[] = [
+      [tip - 300, 99, 0],
+      [tip + 3 * 3600, 100, 0], // within two hours of its bucket's end: valid, kept
+      [tip, 101, 0],
+      [2, 98, 0], // 1970: outside
+    ];
+    const w = weaveRows(
+      [...blocks, ...Array.from({ length: 30 }, (_, i): BlockPool => [tip - 600 * i, 60 + i, 0])],
+      3 * 3600,
+      DAY,
+    );
+    expect(w?.dropped).toBe(1);
+    expect(w?.rows.length).toBe(10);
+    expect(w?.rows.some((r) => r.blocks.some((b) => b[1] === 98))).toBe(false);
+  });
+  it("is bounded whatever the timestamps, and gives way to the bar when many are outside", () => {
+    // A current tip, and a tenth of the blocks stamped across fifty years before it.
+    const now = 1_796_000_000;
+    const ok = Array.from({ length: 900 }, (_, i): BlockPool => [now - 60 * i, 10_000 - i, 0]);
+    const odd = Array.from({ length: 100 }, (_, i): BlockPool => [i * 15_000_000, i, 0]);
+    const w = weaveRows([...ok, ...odd], 3 * 3600, DAY);
+    expect(w?.rows.length).toBeLessThanOrEqual(MAX_WEAVE_ROWS);
+    expect(w?.dropped).toBe(100);
+    // More outside than a tenth: no weave.
+    expect(weaveRows([...ok.slice(0, 800), ...odd], 3 * 3600, DAY)).toBeUndefined();
+    // A tip stamped far past the rest leaves every other block outside its window: the bar.
+    expect(weaveRows([...ok, [now + 9e9, 20_000, 0]], DAY, 30 * DAY)).toBeUndefined();
+    // A hundred thousand blocks: no spread of a large array, so no throw.
+    const many = Array.from({ length: 100_000 }, (_, i): BlockPool => [now - i, 200_000 - i, 0]);
+    expect(() => weaveRows(many, 3 * 3600, DAY)).not.toThrow();
+  });
+  it("reads three whole numbers a block, and has no rows without blocks", () => {
+    expect(weaveRows([], DAY, DAY)).toStrictEqual({ rows: [], dropped: 0 });
+    expect(weaveRows([[1, 1, 0]], 0, DAY)).toBeUndefined();
     expect(isBlockPools([[1, 2, 3]])).toBe(true);
     expect(isBlockPools([[1, 2]])).toBe(false);
     expect(isBlockPools([[1, 2, "Foundry"]])).toBe(false);
@@ -516,5 +555,46 @@ describe("sparklines", () => {
   it("keep a short series whole and average a long one into runs", () => {
     expect(thin([1, 2, 3], 5)).toStrictEqual([1, 2, 3]);
     expect(thin([1, 3, 5, 7], 2)).toStrictEqual([2, 6]);
+  });
+});
+
+describe("the fee columns' state, from the fees and rates pair", () => {
+  const ok = <T>(value: T, path: string): Outcome<T> => ({
+    ok: true,
+    answer: { value, coverage: undefined, path },
+  });
+  const no = (why: string): Outcome<never> => ({ ok: false, error: new Error(why) });
+  const pair = (
+    key: string,
+    a: Outcome<number[]>,
+    b: Outcome<string[]>,
+  ): Pair<number[], string[]> => ({ key, a, b });
+  const fees = ok([1, 2], "/fees/1w");
+  const rates = ok(["r"], "/rates/1w");
+  const other = (a: Outcome<number[]>, b: Outcome<string[]>) => pair("fees/24h", a, b);
+  const here = (a: Outcome<number[]>, b: Outcome<string[]>) => pair("fees/1w", a, b);
+  const rows: [string, Pair<number[], string[]> | undefined, string][] = [
+    ["nothing settled yet", undefined, "loading"],
+    ["another period's, both loaded", other(fees, rates), "loading"],
+    ["another period's, fees failed", other(no("x"), rates), "loading"],
+    ["another period's, rates failed", other(fees, no("x")), "loading"],
+    ["another period's, both failed", other(no("x"), no("y")), "loading"],
+    ["this period's, fees failed and rates loaded", here(no("fees"), rates), "failed fees"],
+    ["this period's, both failed", here(no("fees"), no("rates")), "failed fees"],
+    ["this period's, both loaded", here(fees, rates), "drawn coloured"],
+    ["this period's, rates failed", here(fees, no("rates")), "drawn pale: rates"],
+    ["this period's, rates of another tip", here(fees, no("other tip")), "drawn pale: other tip"],
+  ];
+  it.each(rows)("%s", (_, p, want) => {
+    const st = feeState("fees/1w", p);
+    const got =
+      st.kind === "loading"
+        ? "loading"
+        : st.kind === "failed"
+          ? `failed ${st.error instanceof Error ? st.error.message : ""}`
+          : st.rates === undefined
+            ? `drawn pale: ${st.ratesError instanceof Error ? st.ratesError.message : ""}`
+            : "drawn coloured";
+    expect(got).toBe(want);
   });
 });
