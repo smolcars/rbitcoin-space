@@ -314,9 +314,8 @@
     position: absolute;
     inset: 0;
     opacity: var(--tile-tint);
-    transition: opacity var(--dur-slow) var(--ease-out);
   }
-  /* A block crossing the line stays provisional until it sets, then deepens with its faces. */
+  /* A block crossing the line stays provisional until it sets, and deepens with its faces then. */
   .strip-tile--projected .strip-tile__tint,
   .strip-tile--crossing .strip-tile__tint {
     opacity: var(--tile-tint-projected);
