@@ -1,7 +1,7 @@
 import { createRouter, memoryHistory, useLocation, useNavigate } from "@solidjs/router";
 import { type Component, flush, lazy, Loading } from "solid-js";
 import { type JSX, render } from "@solidjs/web";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { clearApiCache } from "../lib/api";
 import type { Network } from "../lib/network";
 import { SearchField } from "./SearchField";
@@ -242,6 +242,10 @@ describe("SearchField and navigation", () => {
 });
 
 describe("SearchField and Lightning", () => {
+  // The field loads its search code on first use; loaded here, a fake clock's advance runs the
+  // debounced search itself instead of racing that import.
+  beforeAll(() => import("../search/search"));
+
   const KEY = "03864ef025fde8fb587d989186ce6a4a186895ee44a926bfc370e2c366597a3f8f";
   const OTHER = `02${"ab".repeat(32)}`;
   /** A server with Lightning `on` everywhere or nowhere, finding two nodes for any name (one for

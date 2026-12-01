@@ -899,7 +899,7 @@ Lint, format and type checks are strict, and CI fails on any finding. OXC is the
 
 ## Testing
 
-`bun run test` runs Vitest in two projects (`vite.config.ts`): pure-logic `.test.ts` files in Node (sharing worker threads across files), and component `.test.tsx` files plus the `.test.ts` files that touch the DOM in isolated happy-dom documents. `bun run size` checks the first load after `bun run build`, and fails on any of three things:
+`bun run test` runs Vitest in two projects (`vite.config.ts`): pure-logic `.test.ts` files in Node (sharing worker threads across files), and component `.test.tsx` files plus the `.test.ts` files that touch the DOM in isolated happy-dom documents. Only files named `src/**/*.test.ts` or `src/**/*.test.tsx` run; a `.test.ts` that touches the DOM goes in the list in `vite.config.ts`. `bun run size` checks the first load after `bun run build`, and fails on any of three things:
 
 - **JavaScript over 100 KB gzipped:** the scripts `index.html` loads, the home page's chunk, and everything they import statically.
 - **More than 10 files on a cold home page:** the document, `boot.js`, the font, the shell's scripts and stylesheet, and the home page's code and styles as the shell's preload list names them. On a slow network each file waits for one of the browser's six connections to a site over HTTP/1.1, so a page that needs 23 small files shows its data about a second later than one that needs 10 ([`PERFORMANCE.md`](PERFORMANCE.md#4-shorten-the-pages-request-chain-on-slow-networks-done)). Raise the number only with a measurement that says the new file is worth its wait.
