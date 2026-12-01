@@ -61,8 +61,9 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         // The shell (the entry module and everything it imports, Solid's runtime among it), the
-        // live channel, the topics the home page reads and the small components most pages use
-        // travel as one file, loaded with the shell. Split by which pages share them, they were 14
+        // live channel, the topics the home page reads, the small components most pages use and
+        // the block strip (on the home, transaction and block pages) travel as one file, loaded
+        // with the shell. Split by which pages share them, they were 14
         // more files on a cold page, and on a slow network each waits its turn for one of the
         // browser's six connections. With the entry module in it, all the shell's styles are one
         // stylesheet as well: the only one index.html links, and the one that sets the layer order.
@@ -70,7 +71,7 @@ export default defineConfig({
           groups: [
             {
               name: "app",
-              test: /\/src\/(index\.tsx|lib\/(live|blocks-topic|projected-topic|clock|pools)\.ts|components\/(Amount|DataTable|FeeRate|Hash|Note|PoolName|SectionHeader|Strata|Time|qr\/QrButton)\.tsx)$/,
+              test: /\/src\/(index\.tsx|lib\/(live|blocks-topic|projected-topic|clock|pools)\.ts|components\/(Amount|DataTable|FeeRate|Hash|Note|PoolName|SectionHeader|Strata|Time|qr\/QrButton)\.tsx|components\/strip\/[A-Za-z]+\.tsx?)$/,
             },
           ],
         },

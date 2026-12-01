@@ -195,12 +195,6 @@
         0 0 0 5.5px transparent;
     }
   }
-  @keyframes tx-land {
-    from {
-      transform: scale(0.4);
-      opacity: 0;
-    }
-  }
   @keyframes tx-fade {
     from {
       opacity: 0;
@@ -722,83 +716,6 @@
     margin-top: calc(var(--space-3) * -1);
   }
 
-  /* ---- The block strip in small: dashed to come, the "now" line, solid mined ---- */
-  .tx-strip {
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    width: min(100%, 15rem);
-    height: 1.25rem;
-    margin-block: 2px;
-  }
-  .tx-strip__track,
-  .tx-strip__mined {
-    position: relative;
-    display: flex;
-    gap: 3px;
-    flex: var(--p) 1 0;
-    min-width: 0;
-    height: 0.875rem;
-  }
-  .tx-strip__mined {
-    flex-grow: var(--m);
-    flex-direction: row-reverse;
-  }
-  .tx-strip__slot {
-    flex: 1 1 0;
-    min-width: 6px;
-    border: 1.5px dashed var(--color-line-strong);
-    border-radius: var(--radius-s);
-  }
-  .tx-strip__slot--mined {
-    position: relative;
-    display: grid;
-    place-items: center;
-    border-style: solid;
-    background: var(--color-surface-sunken);
-  }
-  .tx-strip__slot.is-here {
-    border-color: var(--color-text);
-  }
-  /* The transaction: one square in its fee colour, travelling only when its block changes. */
-  .tx-strip__marker {
-    position: absolute;
-    top: 0;
-    left: 0;
-    display: grid;
-    place-items: center;
-    width: calc((100% + 3px) / var(--p) - 3px);
-    height: 100%;
-    transform: translateX(calc(var(--i) * (100% + 3px)));
-    transition: transform var(--dur-slow) var(--ease-in-out);
-  }
-  .tx-strip__marker::before,
-  .tx-strip__slot.is-here::before {
-    content: "";
-    width: 8px;
-    height: 8px;
-    border-radius: 1px;
-    background: var(--c);
-  }
-  .tx-strip__marker::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border: 1.5px dashed var(--color-text);
-    border-radius: var(--radius-s);
-  }
-  /* The one moment on this page: it lands in its block when it confirms while you watch. */
-  .tx-strip__slot.is-landed::before {
-    animation: tx-land var(--dur-slow) var(--ease-settle) both;
-  }
-  .tx-strip__now {
-    flex: none;
-    align-self: stretch;
-    width: 2px;
-    margin-inline: 2px;
-    background: repeating-linear-gradient(to bottom, var(--color-text) 0 3px, transparent 3px 6px);
-  }
-
   /* ---- The flow beside the side panel ---- */
   .tx-main {
     display: grid;
@@ -1283,8 +1200,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .tx-live--live .tx-live__icon,
-    .tx-step--current.tx-step--caution .tx-step__marker,
-    .tx-strip__slot.is-landed::before {
+    .tx-step--current.tx-step--caution .tx-step__marker {
       animation: none;
     }
   }

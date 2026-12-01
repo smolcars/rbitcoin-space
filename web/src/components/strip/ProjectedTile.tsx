@@ -6,7 +6,38 @@ import "../BlockBox.css";
 import { formatFeeRate, groupDigits } from "../../lib/format";
 import { Link } from "../Link";
 import { type Network, paths } from "../../lib/network";
+import type { StripMark } from "./mark";
 import type { ProjectedTile as Tile } from "./projection";
+
+/** A mark as its tile draws it: its line, and how far up the box it sits when the tile shows it. */
+export type TileMark = Omit<StripMark, "detail"> & { detail?: string; level?: number | undefined };
+
+/** The tag under a marked tile: what is there, and one line on it. */
+export function MarkTag(props: { mark: TileMark }) {
+  return (
+    <p class="strip-tile__tag">
+      <span class="strip-tile__tag-title">{props.mark.title}</span>
+      <Show when={props.mark.detail}>
+        {(d) => <span class="strip-tile__tag-detail num">{d()}</span>}
+      </Show>
+    </p>
+  );
+}
+
+/** The marked transaction's place in its box: a level line, and a square in its fee colour. */
+export function MarkLevel(props: { mark: TileMark }) {
+  return (
+    <Show when={props.mark.level !== undefined}>
+      <span
+        class="strip-tile__level"
+        style={{
+          "--level": String(props.mark.level ?? 0),
+          ...(props.mark.color ? { "--swatch": props.mark.color } : {}),
+        }}
+      />
+    </Show>
+  );
+}
 
 const MAX_WEIGHT = 4_000_000;
 /** The thinnest layer, as a share of a tile's box (about 160 px): 2 px, so one transaction shows. */
@@ -49,7 +80,10 @@ export function ProjectedTile(props: {
   tile: Accessor<Tile | undefined>;
   network: Network;
   settle: boolean;
+  /** The page's mark, when it is in this tile. */
+  mark?: Accessor<TileMark | undefined>;
 }) {
+  const mark = () => props.mark?.();
   const t = () => props.tile();
   // Figures change every couple of seconds; layers that did not move keep their elements.
   const layers = createMemo<Layer[]>(
@@ -68,7 +102,10 @@ export function ProjectedTile(props: {
     <Show when={t()}>
       {(tile) => (
         <li
-          class={["strip-tile strip-tile--projected", { "strip-tile--empty": tile().txs === 0 }]}
+          class={[
+            "strip-tile strip-tile--projected",
+            { "strip-tile--empty": tile().txs === 0, "strip-tile--marked": !!mark() },
+          ]}
 
           data-key={tile().key}
         >
@@ -92,6 +129,7 @@ export function ProjectedTile(props: {
                   </span>
                 </span>
               </Show>
+              <Show when={mark()}>{(m) => <MarkLevel mark={m()} />}</Show>
             </span>
             <span class="strip-tile__title">{projectedTitle(tile(), props.network)}</span>
             <span class="strip-tile__fee num">
@@ -113,6 +151,7 @@ export function ProjectedTile(props: {
             </span>
           </Link>
           <span class="strip-tile__pool" />
+          <Show when={mark()}>{(m) => <MarkTag mark={m()} />}</Show>
         </li>
       )}
     </Show>

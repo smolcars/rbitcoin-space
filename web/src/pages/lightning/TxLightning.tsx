@@ -17,8 +17,12 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 export function TxLightning(props: { txid: string; confirmed: boolean }) {
   const network = useNetwork();
   const [found] = createRequest(
-    () => props.confirmed && !off.has(network()) && ([network(), props.txid] as const),
-    async ([n, txid], signal) => {
+    // A string, so the same transaction worked out again (its status re-read as the live channel
+    // connects) asks nothing more.
+    () => props.confirmed && !off.has(network()) && `${network()}/${props.txid}`,
+    async (key, signal) => {
+      const n = network();
+      const txid = key.slice(key.indexOf("/") + 1);
       const status = await fetchApp<unknown>(n, "/lightning/status", { signal, cached: true });
       const state = isObj(status) ? status["state"] : undefined;
       if (state === "off") off.add(n);

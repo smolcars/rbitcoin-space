@@ -544,3 +544,93 @@
     }
   }
 }
+
+@layer components {
+  /* ---------- A page's mark ---------- */
+  /* Room under the tiles for the tag, kept whether or not a tile carries it, so the strip never
+     changes height when the mark arrives or moves. */
+  .block-strip--marking .block-strip__scroller {
+    padding-bottom: calc(var(--space-2) + 2.75rem);
+  }
+  /* A marked tile fading out keeps the leaving tiles' place out of the row. */
+  .strip-tile--marked:not(.strip-tile--leaving) {
+    position: relative;
+  }
+  /* The whole box, its faces too, outlined in the ink. */
+  .strip-tile--marked .strip-tile__body {
+    border-color: var(--color-text);
+  }
+  /* The transaction's place in its box, as high as what pays less than it: a tick in the right
+     padding and its square on the box's edge, where no figure reaches, however low it sits. */
+  .strip-tile__level {
+    position: absolute;
+    right: 0;
+    bottom: calc(var(--level) * (100% - 2px));
+    z-index: 2;
+    width: var(--space-3);
+    height: 2px;
+    background: var(--color-text);
+  }
+  .strip-tile__level::after {
+    content: "";
+    position: absolute;
+    right: -7px;
+    top: -5px;
+    width: 12px;
+    height: 12px;
+    border-radius: var(--radius-s);
+    background: var(--swatch, var(--color-text-muted));
+    box-shadow:
+      0 0 0 2px var(--color-surface-sunken),
+      0 0 0 3.5px var(--color-text);
+  }
+  /* Hung from the tile's floor, past the pool line, so it reads as the tile's label. */
+  .strip-tile__tag {
+    position: absolute;
+    top: calc(100% + var(--space-1));
+    left: 50%;
+    translate: -50% 0;
+    display: grid;
+    justify-items: center;
+    width: max-content;
+    max-width: calc(var(--tile-w) + 2 * var(--tile-gap));
+    text-align: center;
+    line-height: var(--leading-snug);
+  }
+  .strip-tile__tag::before {
+    content: "";
+    width: 2px;
+    height: var(--space-2);
+    margin-bottom: 2px;
+    background: var(--color-text);
+  }
+  /* A projected tile's pool line is empty: the stem runs up through it to the tile. */
+  .strip-tile--projected .strip-tile__tag::before {
+    --reach: calc(var(--text-xs) * 1.5 + 2 * var(--space-1));
+    height: calc(var(--space-2) + var(--reach));
+    margin-top: calc(-1 * var(--reach));
+  }
+  .strip-tile__tag-title {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-bold);
+  }
+  .strip-tile__tag-detail {
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+  /* A lane anchored on a block deeper than it reaches from the tip: the newer blocks it skips. */
+  .block-strip__skipped {
+    flex: none;
+    align-self: flex-start;
+    display: grid;
+    place-content: center;
+    width: var(--tile-w);
+    height: var(--tile-h);
+    margin-right: var(--tile-gap);
+    border: 1.5px dashed var(--color-line);
+    border-radius: var(--radius-s);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+    text-align: center;
+  }
+}

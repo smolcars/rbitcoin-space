@@ -84,14 +84,14 @@ test("a transaction with findings: marks on its cards and what an observer can r
   // own time and are not this check's).
   expect(await page.evaluate(() => (window as unknown as { summary?: number }).summary)).toBe(-1);
 
-  // Wide, with findings, it opens the side column, above "Details", on the first screen beside
-  // the marks it explains; so the summary carries no line to it.
+  // Wide, with findings, it opens the side column, above "Details", level with the first cards
+  // and the marks it explains; so the summary carries no line to it.
   await expect(page.locator(".tx-rail > #pv-list:first-child + .tx-rail__details")).toBeVisible();
-  expect(
-    await page.evaluate(
-      () => document.querySelector("#pv-list h2")?.getBoundingClientRect().bottom,
-    ),
-  ).toBeLessThan(720);
+  const [heading, card] = await page.evaluate(() => [
+    document.querySelector("#pv-list h2")?.getBoundingClientRect().bottom ?? Infinity,
+    document.querySelector(".tx-flow__item")?.getBoundingClientRect().bottom ?? 0,
+  ]);
+  expect(heading).toBeLessThan(card ?? 0);
   await expect(page.locator(".tx-answer__privacy")).toHaveCount(0);
 
   // Every card carries its number, as the sentences name it.

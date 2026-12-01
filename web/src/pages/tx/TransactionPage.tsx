@@ -11,6 +11,8 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Amount, Sats } from "../../components/Amount";
+import type { StripMark } from "../../components/strip/mark";
+import { PageStrip } from "../../components/strip/PageStrip";
 import { FeeRate } from "../../components/FeeRate";
 import { Note } from "../../components/Note";
 import { Hash, HashFull } from "../../components/Hash";
@@ -43,7 +45,7 @@ import { CompareLine } from "./Compare";
 import { Flow, type Selection } from "./Flow";
 import { Inspector } from "./Inspector";
 import { LookalikeNotice, lookalikeTitle, marksOf } from "./Lookalike";
-import { Chain, Follow, Group, leftWithParent, LiveState, POLL_MS, Strip } from "./Live";
+import { Chain, Follow, Group, leftWithParent, LiveState, POLL_MS } from "./Live";
 import {
   announcement as sayChange,
   LEFT_WITH_PARENT,
@@ -64,8 +66,6 @@ import {
   type Replacements,
   type Shown,
   shown,
-  type StripPlace,
-  stripPlace,
 } from "./state";
 import { confirmations, features, isCoinbase, isTxid, lockTimeMeaning, vsize } from "./tx";
 import { checkPrivacy } from "../../lib/privacy";
@@ -96,16 +96,23 @@ export default function TransactionPage() {
   const network = useNetwork();
   const id = () => (isTxid(params.txid) ? params.txid.toLowerCase() : null);
   usePageTitle(() => (id() ? `Transaction ${truncateMiddle(id() ?? "")}` : "Transaction"));
+  // Where it is, on the block strip above the page: set by the page once it knows.
+  const [mark, setMark] = createSignal<StripMark>();
   return (
-    <div class="wrap tx-page">
-      <Show
-        when={id() ? `${network()}/${id()}` : null}
-        keyed
-        fallback={<BadInput value={params.txid} />}
-      >
-        {(key) => <TransactionView txid={key.slice(key.indexOf("/") + 1)} />}
+    <>
+      <Show when={id()}>
+        <PageStrip mark={mark} />
       </Show>
-    </div>
+      <div class="wrap tx-page">
+        <Show
+          when={id() ? `${network()}/${id()}` : null}
+          keyed
+          fallback={<BadInput value={params.txid} />}
+        >
+          {(key) => <TransactionView txid={key.slice(key.indexOf("/") + 1)} onMark={setMark} />}
+        </Show>
+      </div>
+    </>
   );
 }
 
@@ -134,7 +141,11 @@ function BadInput(props: { value: string }) {
   );
 }
 
-function TransactionView(props: { txid: string }) {
+function TransactionView(props: {
+  txid: string;
+  /** Says where it is on the page's block strip, or nothing. */
+  onMark: (mark: StripMark | undefined) => void;
+}) {
   const network = useNetwork();
   const [tx, { refetch }] = createApi<Transaction>(() => `/tx/${props.txid}`, { cached: true });
   // Fetched alongside the transaction rather than after it, so neither waits on the other.
@@ -541,19 +552,15 @@ function TransactionView(props: { txid: string }) {
   createEffect(childNow, (is, was) => {
     if (is && was !== true) say(LEFT_WITH_PARENT);
   });
-  const [justConfirmed, setJustConfirmed] = createSignal(false);
   const [reorged, setReorged] = createSignal<number>();
   createEffect(shownNow, (after, before) => {
     if (!before) return;
     const said = sayChange(before, after, childNow());
     if (said !== undefined) say(said);
     if (after.kind === "confirmed") {
-      // Once, when it confirms; the block's time arriving a moment later changes nothing.
-      if (before.kind !== "confirmed") setJustConfirmed(before.kind === "mempool");
       setReorged(undefined);
-    } else {
-      setJustConfirmed(false);
-      if (after.kind === "mempool" && before.kind === "confirmed") setReorged(before.height);
+    } else if (after.kind === "mempool" && before.kind === "confirmed") {
+      setReorged(before.height);
     }
   });
 
@@ -616,7 +623,7 @@ function TransactionView(props: { txid: string }) {
               confs={confs()}
               spends={spends}
               spendsTip={spendsTip}
-              justConfirmed={justConfirmed()}
+              onMark={props.onMark}
               reorged={reorged()}
               replaced={replaced()}
               versions={replacements()?.versions}
@@ -808,7 +815,8 @@ function Body(props: {
   confs: number | undefined;
   spends: () => Outspend[] | null | undefined;
   spendsTip: () => ChainTip | undefined;
-  justConfirmed: boolean;
+  /** Says where it is on the page's block strip, or nothing. */
+  onMark: (mark: StripMark | undefined) => void;
   /** The height of the block that held it, when a reorganisation sent it back to the mempool. */
   reorged: number | undefined;
   /** What it replaced, as far as the server remembers. */
@@ -1071,29 +1079,54 @@ function Body(props: {
   const totalOut = () => props.tx.vout.reduce((sum, o) => sum + o.value, 0);
   const ins = () => props.tx.vin?.length ?? 0;
   const outs = () => props.tx.vout.length;
-  /** Where it sits on the strip: in its projected block, or past the line in its own. */
-  const stripAt = (): StripPlace | undefined => {
-    if (confirmed()) return stripPlace({ confirmations: props.confs });
-    const p = mempool()?.position;
-    return p ? stripPlace({ position: p }) : undefined;
-  };
-  // A coinbase pays no fee rate, and fee colour is for fees.
-  const stripColor = () => {
-    const p = mempool()?.position;
-    if (p) return feeColor(p.effectiveRate);
-    const r = rate();
-    return r === undefined ? "var(--color-text-muted)" : feeColor(r);
-  };
   /** How many confirmations it has, against the six most wait for or a reward's hundred. */
-  const confirmedSub = (): string => {
+  const confirmedSub = (): string => confirmationsLine(props.confs);
+  /** A count of confirmations in words, against the six most wait for or a reward's hundred. */
+  const confirmationsLine = (c: number | undefined): string => {
     if (genesis()) return "Never spendable";
-    const c = props.confs;
     if (c === undefined) return "";
     const target = coinbase() ? MATURE : SETTLED;
     if (c < target) return `${groupDigits(c)} of ${groupDigits(target)} confirmations`;
     const count = plural(c, "confirmation");
     return coinbase() ? `Spendable: ${count}` : count;
   };
+  /** What is ahead of it in the queue, in a few words. */
+  const aheadShort = (p: { aheadTxs: number }) =>
+    p.aheadTxs === 0
+      ? "Nothing ahead"
+      : `${groupDigits(p.aheadTxs)} tx${p.aheadTxs === 1 ? "" : "s"} ahead`;
+  // Where it is on the block strip above the page: its projected block, at its depth there in the
+  // fee colour of the group it will be mined with, or its own block once mined.
+  createEffect(
+    (): StripMark | undefined => {
+      const st = status();
+      const subject = props.tx.txid;
+      if (confirmed() && st?.block_height !== undefined && st.block_hash !== undefined) {
+        const height = st.block_height;
+        return {
+          subject,
+          at: { height, hash: st.block_hash },
+          title: "This transaction",
+          // Counted from the strip's own tip, which moves on after the page stops following.
+          detail: (top: number) => confirmationsLine(Math.max(1, top - height + 1)),
+        };
+      }
+      const p = mempool()?.position;
+      if (!p || props.liveness === "off") return undefined;
+      return {
+        subject,
+        at: { projected: p.block },
+        aheadVsize: p.aheadVsize,
+        color: feeColor(p.effectiveRate),
+        title: "This transaction",
+        detail: aheadShort(p),
+      };
+    },
+    (mark) => {
+      props.onMark(mark);
+    },
+  );
+  onCleanup(() => props.onMark(undefined));
   /** Why there is no place in the queue to show, in a few words. */
   const unplaced = () =>
     props.liveness === "off"
@@ -1145,11 +1178,6 @@ function Body(props: {
                       <span class="visually-hidden">block </span>
                       <span class="num">{groupDigits(st().block_height ?? Number.NaN)}</span>
                     </Link>
-                    <Strip
-                      place={stripAt() ?? stripPlace({ confirmations: undefined })}
-                      color={stripColor()}
-                      landed={props.justConfirmed}
-                    />
                     <span class="tx-answer__sub">{confirmedSub()}</span>
                   </dd>
                 </>
@@ -1165,7 +1193,6 @@ function Body(props: {
                       fallback={
                         <>
                           <span class="tx-answer__value">{MISSING}</span>
-                          <span class="tx-strip" aria-hidden="true" />
                           <span class="tx-answer__sub">{unplaced()}</span>
                         </>
                       }
@@ -1178,18 +1205,11 @@ function Body(props: {
                           >
                             {placeShort(p())}
                           </Link>
-                          <Strip
-                            place={stripAt() ?? stripPlace({ position: p() })}
-                            color={stripColor()}
-                            landed={false}
-                          />
                           <span
                             class="tx-answer__sub num"
                             title={`${formatSize(p().aheadVsize)} ahead of it`}
                           >
-                            {p().aheadTxs === 0
-                              ? "Nothing ahead"
-                              : `${groupDigits(p().aheadTxs)} tx${p().aheadTxs === 1 ? "" : "s"} ahead`}
+                            {aheadShort(p())}
                           </span>
                         </>
                       )}

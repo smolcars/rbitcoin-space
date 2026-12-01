@@ -72,6 +72,11 @@ export interface ProjectedView {
   mode: ProjectionModel["mode"];
   stale: boolean;
   /**
+   * The projection shown was made on a block that is no longer the tip, its mined blocks dropped:
+   * a transaction's position, made on the newest projection, does not name these tiles.
+   */
+  shifted: boolean;
+  /**
    * Next first: at least the next block, which may be empty. None while waiting or off, or when
    * every block of the projection shown has been mined since.
    */
@@ -107,11 +112,12 @@ export function projectedView(
   now: number,
 ): ProjectedView {
   const c = choose(model, mined, now);
-  if (model.mode !== "on" || !c) return { mode: model.mode, stale: false, tiles: [] };
+  if (model.mode !== "on" || !c)
+    return { mode: model.mode, stale: false, shifted: false, tiles: [] };
   const base = (c.p.tip?.height ?? mined?.[0]?.height ?? 0) + 1 + c.offset;
   const left = c.p.blocks.slice(c.offset);
   // Every block it projected has been mined since: nothing to show until the next one.
-  if (left.length === 0) return { mode: "on", stale: c.p.stale, tiles: [] };
+  if (left.length === 0) return { mode: "on", stale: c.p.stale, shifted: true, tiles: [] };
   // The server's last block is the rest of the mempool, of any size.
   const restFrom = c.p.blocks.length - 1 - c.offset;
   const tiles: ProjectedTile[] = [];
@@ -120,7 +126,7 @@ export function projectedView(
     const tile = merge(parts, slot, base + slot, restFrom - slot);
     if (slot === 0 || tile.txs > 0) tiles.push(tile);
   }
-  return { mode: "on", stale: c.p.stale, tiles };
+  return { mode: "on", stale: c.p.stale, shifted: c.offset > 0, tiles };
 }
 
 /** One tile from consecutive projected blocks; `restAt` is where in `parts` the rest begins. */

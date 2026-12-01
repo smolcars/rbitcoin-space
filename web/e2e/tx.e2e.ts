@@ -7,7 +7,8 @@ test("a confirmed transaction names every output type and links where the money 
   await page.goto(`/regtest/tx/${chain.txs.script_types}`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Transaction");
   await expect(page.getByText("Confirmed", { exact: true }).first()).toBeVisible();
-  await expect(page.getByRole("link", { name: "block 106" })).toHaveAttribute(
+  // The summary's, not the strip's tile for the same block above the page.
+  await expect(page.getByLabel("Summary").getByRole("link", { name: "block 106" })).toHaveAttribute(
     "href",
     `/regtest/block/${chain.blocks[106]}`,
   );
@@ -50,7 +51,9 @@ test("a coinbase shows as new coins and pays no fee", async ({ page, request }) 
   await expect(page.getByRole("button", { name: "Details of input 0" })).toBeVisible();
   await expect(page.getByText("A coinbase,")).toBeVisible();
   // Long past the hundred blocks a reward waits for.
-  await expect(page.getByText(/^Spendable: [\d\u202F]+ confirmations$/)).toBeVisible();
+  await expect(
+    page.getByLabel("Summary").getByText(/^Spendable: [\d\u202F]+ confirmations$/),
+  ).toBeVisible();
 });
 
 test("the genesis coinbase is never called spendable or unspent", async ({ page, request }) => {
@@ -59,7 +62,7 @@ test("the genesis coinbase is never called spendable or unspent", async ({ page,
     await request.get(`/regtest/api/block/${await genesis.text()}/txid/0`)
   ).text();
   await page.goto(`/regtest/tx/${txid}`);
-  await expect(page.getByText("Never spendable")).toBeVisible();
+  await expect(page.getByLabel("Summary").getByText("Never spendable")).toBeVisible();
   await expect(page.getByRole("list", { name: "Outputs" })).toContainText("Unspendable");
   await expect(page.getByRole("list", { name: "Outputs" })).not.toContainText("Unspent");
 });
@@ -233,11 +236,15 @@ test("a card's details open beside the flow on a desktop, moving nothing on the 
   await expect(outputs).toBeVisible();
   const footer = page.getByRole("contentinfo");
   const later = outputs.getByRole("listitem").nth(3);
-  const where = async () => ({
-    footer: (await footer.boundingBox())?.y,
-    card: (await later.boundingBox())?.y,
-    height: await page.evaluate(() => document.documentElement.scrollHeight),
-  });
+  // Places on the page, not on the screen: focusing the inspector may scroll it into view.
+  const where = async () => {
+    const top = await page.evaluate(() => window.scrollY);
+    return {
+      footer: ((await footer.boundingBox())?.y ?? 0) + top,
+      card: ((await later.boundingBox())?.y ?? 0) + top,
+      height: await page.evaluate(() => document.documentElement.scrollHeight),
+    };
+  };
   const before = await where();
   await page.getByRole("button", { name: "Details of output 0" }).click();
   const inspector = page.getByRole("region", { name: "Output 0" });

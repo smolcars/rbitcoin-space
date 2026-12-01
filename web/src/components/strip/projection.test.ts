@@ -67,6 +67,7 @@ describe("the projected tiles", () => {
     expect(projectedView(EMPTY_MODEL, chain(1, 10), 0)).toStrictEqual({
       mode: "waiting",
       stale: false,
+      shifted: false,
       tiles: [],
     });
     const off = receive(EMPTY_MODEL, { type: "off" }, 0);
@@ -131,8 +132,12 @@ describe("the strip under every ordering of block, summary and projection", () =
     // The tile for 11 has crossed; 12, 13, 14 slide toward the line and 15 forms at the far end.
     expect(keys(onOld, after)).toStrictEqual([12, 13, 14, 15]);
     expect(medians(onOld, after)).toStrictEqual([7, 6, 5, 1]);
+    // Shifted: a position, made on the newest projection, names none of these tiles.
+    expect(projectedView(onOld, before, 0).shifted).toBe(false);
+    expect(projectedView(onOld, after, 0).shifted).toBe(true);
     // The new projection takes the same places: its figures change, nothing moves.
     const m = receive(onOld, newer, 1_000);
+    expect(projectedView(m, after, 1_000).shifted).toBe(false);
     expect(keys(m, after, 1_000)).toStrictEqual([12, 13, 14, 15]);
     expect(medians(m, after, 1_000)).toStrictEqual([9, 8, 7, 1]);
   });

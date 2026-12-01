@@ -131,8 +131,35 @@ const settle = async () => {
 };
 const text = (el: Element) => el.textContent?.replaceAll(/\s+/g, " ") ?? "";
 const api = (path: string) => `/api${path}`;
+/** The newest ten blocks, as `/blocks` answers for the strip above the page. */
+const tenBlocks = (tip: number) =>
+  Array.from({ length: 10 }, (_, i) =>
+    tip - i === confirmed.block_height ? { ...fakeBlock(tip - i), id: BLOCK } : fakeBlock(tip - i),
+  );
+/** A `projected` message on `tip`: eight full blocks, the next first, as the strip reads them. */
+const projectedMsg = (tip: number) => ({
+  topic: "projected",
+  type: "projected",
+  seq: tip,
+  tip: { height: tip, hash: fakeBlock(tip).id },
+  stale: false,
+  blocks: Array.from({ length: 8 }, (_, i) => ({
+    txs: 3000,
+    weight: 3_990_000,
+    vsize: 997_500,
+    fees: 600_000,
+    min_rate: 500,
+    median_rate: 1000 * (8 - i),
+    max_rate: 50_000,
+    bands: Array.from({ length: 12 }, (_band, b) => (b === 6 ? 997_500 : 0)),
+  })),
+});
+/** The strip's tile that carries the page's mark. */
+const markedTile = (el: Element) =>
+  el.querySelector<HTMLElement>(".block-strip .strip-tile--marked");
 const serve = (tx: Transaction, spends: Outspend[] = [], tip = "975518") => {
   replies = {
+    [api("/blocks")]: { status: 200, body: tenBlocks(Number(tip)) },
     [api(`/tx/${tx.txid}`)]: { status: 200, body: tx },
     [api(`/tx/${tx.txid}/status`)]: { status: 200, body: tx.status },
     [api(`/tx/${tx.txid}/outspends`)]: { status: 200, body: spends },
@@ -189,10 +216,11 @@ describe("TransactionPage", () => {
     const block = el.querySelector<HTMLAnchorElement>(".tx-answer__cell--where a");
     expect(block?.getAttribute("href")).toBe(`/block/${BLOCK}`);
     expect(text(el)).toContain("3 of 6 confirmations");
-    // Mined three blocks ago: across the "now" line, two blocks found since beside it.
-    expect(el.querySelectorAll(".tx-strip__slot--mined")).toHaveLength(3);
-    // Its own block is drawn farthest right (the lane runs right to left).
-    expect(el.querySelector(".tx-strip__slot--mined:first-child")?.classList).toContain("is-here");
+    // Its block is marked on the strip above the page, two blocks found since beside the line.
+    expect(markedTile(el)?.dataset["height"]).toBe("975516");
+    expect(text(markedTile(el)?.querySelector(".strip-tile__tag") as Element)).toBe(
+      "This transaction3 of 6 confirmations",
+    );
     // 141 sats over ceil(561 / 4) = 141 vB, said once, in the fee rate's figure.
     const fee = text(el.querySelector(".tx-answer__cell--fee") as Element);
     expect(fee).toContain("1.00 sat/vB");
@@ -342,7 +370,9 @@ describe("TransactionPage", () => {
     serve(payment({ confirmed: false }), [{ spent: false }]);
     page(`/tx/${TXID}`);
     await settle();
-    expect(fetchMock.mock.calls.some(([url]) => url.includes("/summary"))).toBe(false);
+    // Not for its own block alone: the strip above asks for its tiles' in one batch.
+    const own = new RegExp(`/summary\\?hashes=${BLOCK}(&|$)`);
+    expect(fetchMock.mock.calls.some(([url]) => own.test(url))).toBe(false);
     expect(document.querySelector(".tx-verdict")).toBeNull();
   });
 
@@ -408,9 +438,10 @@ describe("TransactionPage", () => {
     expect(text(el)).toContain("Yes, until it confirms");
     const ws = FakeSocket.last();
     ws.hello({ network: "mainnet" });
-    expect(subscribed(ws)).toStrictEqual(["blocks", `tx:${TXID}`]);
+    expect(subscribed(ws)).toStrictEqual(["blocks", "projected", `tx:${TXID}`]);
     expect(text(el)).toContain("Connecting");
 
+    ws.receive(projectedMsg(975_518));
     ws.receive(mempoolMsg(2));
     await settle();
     expect(text(el.querySelector(".tx-live") as Element)).toBe("Live");
@@ -421,9 +452,17 @@ describe("TransactionPage", () => {
     const more = text(el.querySelector(".more") as Element);
     expect(more).toContain("1 022 transactions (412.31 kvB) would be mined before it.");
     expect(more).toContain("Roughly 30 minutes");
-    // Third of eight from the "now" line: the sixth slot from the left.
-    const marker = el.querySelector<HTMLElement>(".tx-strip__marker");
-    expect(marker?.style.getPropertyValue("--i")).toBe("5");
+    // Third from the "now" line, its tag saying what is ahead; all of that is in the blocks
+    // before it, so it sits at the top of its own.
+    expect(markedTile(el)?.dataset["key"]).toBe("975521");
+    expect(text(markedTile(el)?.querySelector(".strip-tile__tag") as Element)).toBe(
+      "This transaction1 022 txs ahead",
+    );
+    const level = () =>
+      markedTile(el)
+        ?.querySelector<HTMLElement>(".strip-tile__level")
+        ?.style.getPropertyValue("--level");
+    expect(level()).toBe("0.9975");
     // A position that only moves is not announced.
     expect(live(el)).toBe("");
     ws.receive(mempoolMsg(1));
@@ -434,26 +473,26 @@ describe("TransactionPage", () => {
     expect(live(el)).toBe("Now projected for the next block.");
     expect(where.querySelector("a")?.getAttribute("href")).toBe("/block/next");
     expect(text(where)).toContain("Next block");
-    expect(marker?.style.getPropertyValue("--i")).toBe("7");
+    // In the next block, below the 412 311 vB that pays more than it.
+    expect(markedTile(el)?.dataset["key"]).toBe("975519");
+    expect(Number(level())).toBeCloseTo(0.9975 - 0.412_311, 6);
 
     replies[api(`/tx/${TXID}/status`)] = { status: 200, body: confirmed };
     ws.receive(msg({ state: "confirmed", height: 975_516, hash: BLOCK }));
     await settle();
     expect(el.querySelector(".tx-status")?.textContent).toBe("Confirmed");
-    // The square crosses the line and lands in its block, once.
-    expect(el.querySelector(".tx-strip__marker")).toBeNull();
-    const landed = el.querySelector(".tx-strip__slot.is-landed");
-    expect(landed).not.toBeNull();
+    // The mark moves across the line to its block.
+    expect(markedTile(el)?.dataset["height"]).toBe("975516");
     expect(text(el.querySelector(".tx-answer__cell--where") as Element)).toContain("block 975 516");
     expect(live(el)).toBe("Confirmed in block 975 516.");
-    // The tip from the blocks topic counts the confirmations, and the strip follows.
+    // Its tag counts from the strip's own tip, 975 518.
+    expect(text(markedTile(el)?.querySelector(".strip-tile__tag") as Element)).toBe(
+      "This transaction3 of 6 confirmations",
+    );
+    // The tip from the blocks topic counts the summary's confirmations.
     ws.receive({ topic: "blocks", type: "block", block: fakeBlock(975_517) });
     await settle();
     expect(text(el)).toContain("2 of 6 confirmations");
-    expect(el.querySelectorAll(".tx-strip__slot--mined")).toHaveLength(2);
-    // It landed once: a later block adds a cell, and the one that landed is the same element.
-    expect(el.querySelectorAll(".tx-strip__slot.is-landed")).toHaveLength(1);
-    expect(el.querySelector(".tx-strip__slot.is-landed")).toBe(landed);
   });
 
   it("falls back to checking over HTTP when the live channel drops, and says so", async () => {
@@ -491,7 +530,8 @@ describe("TransactionPage", () => {
     first.hello({ network: "mainnet" });
     first.receive(mempoolMsg(0));
     await vi.advanceTimersByTimeAsync(50);
-    expect(el.querySelector(".tx-strip__marker")).not.toBeNull();
+    const projected = () => el.querySelector(".tx-answer__cell--where a");
+    expect(projected()?.getAttribute("href")).toBe("/block/next");
     first.drop(1006);
     await vi.advanceTimersByTimeAsync(1100); // the reconnect's backoff
     const second = FakeSocket.last();
@@ -499,7 +539,7 @@ describe("TransactionPage", () => {
     second.hello({ network: "mainnet" }); // a restarted server, still on its first mempool cycle
     await vi.advanceTimersByTimeAsync(50);
     // What the topic said before the drop no longer vouches for a position.
-    expect(el.querySelector(".tx-strip__marker")).toBeNull();
+    expect(projected()).toBeNull();
     const asked = () =>
       fetchMock.mock.calls.filter(([u]) => u === api(`/tx/${TXID}/status`)).length;
     const before = asked();
@@ -519,7 +559,7 @@ describe("TransactionPage", () => {
     FakeSocket.last().receive({ topic: `tx:${TXID}`, type: "off" });
     await settle();
     expect(text(el)).toContain("This server does not follow the Mainnet mempool.");
-    expect(el.querySelector(".tx-strip__marker")).toBeNull();
+    expect(markedTile(el)).toBeNull();
     expect(text(el.querySelector(".tx-answer__cell--where") as Element)).toContain(
       "Not followed here",
     );
@@ -529,8 +569,9 @@ describe("TransactionPage", () => {
     vi.advanceTimersByTime(POLL_MS);
     await settle();
     expect(asked()).toBe(before + 1);
-    // Nor does it ask the routes that need the mempool engine.
-    expect(fetchMock.mock.calls.some(([u]) => u.startsWith("/app/"))).toBe(false);
+    // Nor does it ask the routes that need the mempool engine (the strip's tiles ask for their
+    // blocks' summaries, which do not).
+    expect(fetchMock.mock.calls.some(([u]) => u.startsWith("/app/tx/"))).toBe(false);
   });
 
   it("says when the node is not answering, and when the server is following too many", async () => {
@@ -1026,11 +1067,12 @@ describe("TransactionPage", () => {
     expect(text(el)).toContain("No: it is no longer in the mempool");
     // The page keeps what it knew; it does not fall back to "not found".
     expect(el.querySelectorAll(".tx-flow__item")).not.toHaveLength(0);
-    // And it stops asking.
-    const calls = fetchMock.mock.calls.filter(([u]) => u.startsWith("/api/")).length;
+    // And it stops asking (the strip above keeps its own blocks fresh).
+    const own = () => fetchMock.mock.calls.filter(([u]) => u.startsWith("/api/tx/"));
+    const calls = own().length;
     vi.advanceTimersByTime(POLL_MS * 3);
     await settle();
-    expect(fetchMock.mock.calls.filter(([u]) => u.startsWith("/api/"))).toHaveLength(calls);
+    expect(own()).toHaveLength(calls);
   });
 
   it("shows a transaction the node did not know, once it is broadcast, without the live channel", async () => {
@@ -1058,14 +1100,18 @@ describe("TransactionPage", () => {
     serve(payment(confirmed), [], "975600");
     page(`/tx/${TXID}`);
     await settle();
-    expect(FakeSocket.all).toHaveLength(0);
+    // Only the block strip above the page is live.
+    const strip = FakeSocket.last();
+    strip.hello({ network: "mainnet" });
+    expect(subscribed(strip)).toStrictEqual(["blocks", "projected"]);
+    for (const d of disposers.splice(0)) d();
 
     serve(payment({ confirmed: false }));
     page(`/tx/${TXID}`);
     await settle();
     const ws = FakeSocket.last();
     ws.hello({ network: "mainnet" });
-    expect(subscribed(ws)).toStrictEqual(["blocks", `tx:${TXID}`]);
+    expect(subscribed(ws)).toStrictEqual(["blocks", "projected", `tx:${TXID}`]);
     for (const d of disposers.splice(0)) d();
     expect(ws.closedWith).toBe(1000);
   });
@@ -1125,7 +1171,7 @@ describe("TransactionPage", () => {
       { spent: true, txid: SPENDER, vin: 0, status: confirmed },
       { spent: false },
     ]);
-    el.querySelector<HTMLButtonElement>(".state--error .btn")?.click();
+    el.querySelector<HTMLButtonElement>(".tx-page .state--error .btn")?.click();
     await settle();
     expect(el.querySelector(".tx-status")?.textContent).toBe("Confirmed");
     expect(el.querySelector("a.tx-flow__spent")?.getAttribute("href")).toBe(`/tx/${SPENDER}`);
@@ -1143,7 +1189,7 @@ describe("TransactionPage", () => {
     const el = page(`/tx/${TXID}`);
     await vi.advanceTimersByTimeAsync(500);
     expect(text(el)).toContain("Loading transaction");
-    expect(el.querySelector(".state--error")).toBeNull();
+    expect(el.querySelector(".tx-page .state--error")).toBeNull();
     await vi.advanceTimersByTimeAsync(1000);
     expect(asked).toBe(2);
     expect(el.querySelector(".tx-status")?.textContent).toBe("Confirmed");

@@ -59,12 +59,22 @@ import {
   releaseIn,
   sameTiles,
 } from "./projection";
-import { ProjectedTile, projectedLayers, sameLayers, TILE_LAYER_MIN } from "./ProjectedTile";
+import {
+  MarkTag,
+  ProjectedTile,
+  projectedLayers,
+  sameLayers,
+  TILE_LAYER_MIN,
+  type TileMark,
+} from "./ProjectedTile";
+import { markedTile, markLevel, type StripMark } from "./mark";
 import { createSummaries, type TileFacts } from "./summaries";
 import { dragScroll } from "../dragScroll";
 import { owned } from "../owned";
 
 const MAX_WEIGHT = 4_000_000;
+/** Newer blocks an anchored lane holds above the marked one, so the visitor can walk on from it. */
+export const ANCHOR_LEAD = MAX_DEPTH / 2;
 /** Projected tiles on screen, not the ones fading out. */
 const PROJECTED = ".strip-tile--projected[data-key]:not(.strip-tile--leaving)";
 
@@ -99,6 +109,15 @@ export function BlockStrip(props: {
   stale: Accessor<boolean>;
   projection: Accessor<ProjectionModel>;
   network: Network;
+  /** The strip's heading: the home page's title, or a section's on a page about one thing. */
+  heading?: "h1" | "h2";
+  /**
+   * A page that follows its own subject live says its own connection state and changes: the strip
+   * then shows no live indicator and announces no blocks.
+   */
+  quiet?: boolean;
+  /** The tile the page is about, outlined and tagged, and brought into view. */
+  mark?: Accessor<StripMark | undefined>;
 }) {
   const now = useNow();
   const [shown, setShown] = createSignal<Block[]>();
@@ -125,24 +144,38 @@ export function BlockStrip(props: {
   let nowRight = 0;
   let viewWidth = 0;
   const tipHeight = () => shown()?.[0]?.height;
-  const floor = () => {
-    const tip = tipHeight() ?? 0;
-    return Math.max(0, tip + 1 - MAX_DEPTH, Math.min(deepest(), tip - EXTENT_AHEAD));
+  /** The mined block the page marks, if it marks one. */
+  const markHeight = () => {
+    const at = props.mark?.()?.at;
+    return at && "height" in at ? at.height : undefined;
   };
-  const capped = () => floor() > 0 && floor() === (tipHeight() ?? 0) + 1 - MAX_DEPTH;
+  /**
+   * The lane's first height when the marked block is deeper than the lane reaches from the tip
+   * (MAX_DEPTH): the lane then holds the blocks around it, under a run of the newer ones skipped.
+   * "Back to now" lets it go.
+   */
+  const [anchor, setAnchor] = createSignal<number>();
+  /** The height at the lane's first slot: the tip, or the anchor. */
+  const top = () => anchor() ?? tipHeight();
+  const floor = () => {
+    const first = top() ?? 0;
+    return Math.max(0, first + 1 - MAX_DEPTH, Math.min(deepest(), first - EXTENT_AHEAD));
+  };
+  const capped = () => floor() > 0 && floor() === (top() ?? 0) + 1 - MAX_DEPTH;
   const count = () => {
-    const tip = tipHeight();
-    return tip === undefined ? 0 : tip - floor() + 1;
+    const first = top();
+    return first === undefined ? 0 : first - floor() + 1;
   };
   const want = createMemo<Want | undefined>(
     () => {
       const s = seen();
       const tip = tipHeight();
-      if (!s || tip === undefined) return undefined;
+      const first = top();
+      if (!s || tip === undefined || first === undefined) return undefined;
       return {
-        top: tip - Math.max(0, s[0] - OVERSCAN),
-        bottom: Math.max(floor(), tip - s[1] - LOAD_AHEAD),
-        middle: tip - Math.round((s[0] + s[1]) / 2),
+        top: first - Math.max(0, s[0] - OVERSCAN),
+        bottom: Math.max(floor(), first - s[1] - LOAD_AHEAD),
+        middle: first - Math.round((s[0] + s[1]) / 2),
         tip,
       };
     },
@@ -161,7 +194,7 @@ export function BlockStrip(props: {
     live().get(h) ?? (h < (shown()?.at(-1)?.height ?? 0) ? past.block(h) : undefined);
   const slots = createMemo<Slot[]>(() => {
     const list = shown();
-    const tip = list?.[0]?.height;
+    const tip = top();
     if (!list || tip === undefined) return [];
     const s = seen();
     const n = count();
@@ -185,7 +218,7 @@ export function BlockStrip(props: {
     const f = focused();
     if (f !== undefined) return f;
     const s = seen();
-    const tip = tipHeight();
+    const tip = top();
     const first = s && tip !== undefined ? tip - s[0] : undefined;
     return first !== undefined &&
       slots().some((x) => x.kind === "block" && x.block.height === first)
@@ -203,6 +236,74 @@ export function BlockStrip(props: {
     { equals: (a, b) => sameIds(a, b) },
   );
   const facts = createSummaries(props.network, props.blocks, older);
+
+  /** The projected tile the mark is in, and how far up it the transaction sits. */
+  const projectedMark = createMemo(() => {
+    const m = props.mark?.();
+    if (!m || !("projected" in m.at)) return undefined;
+    // A position names blocks of the newest projection; one made on an older tip, shown for a
+    // moment after a block until the next arrives, is not what it names.
+    const v = view();
+    if (v.shifted) return undefined;
+    const tile = markedTile(v.tiles, m.at.projected);
+    if (!tile) return undefined;
+    const level = m.aheadVsize === undefined ? undefined : markLevel(v.tiles, tile, m.aheadVsize);
+    return { key: tile.key, level };
+  });
+  /** The mark as a tile draws it, its line worked out from the tip when it follows it. */
+  const drawn = (m: StripMark, level?: number): TileMark => {
+    const { detail, ...rest } = m;
+    const tip = tipHeight();
+    const line =
+      typeof detail === "function" ? (tip === undefined ? undefined : detail(tip)) : detail;
+    return { ...rest, ...(line === undefined ? {} : { detail: line }), level };
+  };
+  const projectedMarkFor = (key: number) => (): TileMark | undefined => {
+    const p = projectedMark();
+    const m = props.mark?.();
+    return p && m && p.key === key ? drawn(m, p.level) : undefined;
+  };
+  // A mined mark is that block's only while the block at its height has its hash.
+  const minedMarkFor = (block: Block) => (): TileMark | undefined => {
+    const m = props.mark?.();
+    return m && "height" in m.at && m.at.height === block.height && m.at.hash === block.id
+      ? drawn(m)
+      : undefined;
+  };
+  /** Which tile the mark is on, as a key the reveal below compares, with the page's subject. */
+  const markKey = () => {
+    const subject = props.mark?.()?.subject ?? "";
+    const h = markHeight();
+    if (h !== undefined) return `h${h} ${subject}`;
+    const p = projectedMark();
+    return p ? `p${p.key} ${subject}` : undefined;
+  };
+  // A marked block is laid out to; one deeper than the lane reaches from the tip anchors it. Each
+  // subject and block is settled once, so "← Now" is not undone by the next update; a mark that
+  // leaves the mined blocks, or a new subject, lets the anchor go.
+  let anchoredFor: string | undefined;
+  createEffect(
+    () => {
+      const h = markHeight();
+      const tip = tipHeight();
+      const subject = props.mark?.()?.subject;
+      return tip === undefined ? undefined : { h, tip, subject };
+    },
+    (at) => {
+      if (!at) return;
+      const key = at.h === undefined ? undefined : `${at.h} ${at.subject ?? ""}`;
+      if (key === anchoredFor) return;
+      anchoredFor = key;
+      if (at.h === undefined) {
+        setAnchor(undefined);
+        return;
+      }
+      const h = at.h;
+      setDeepest((d) => Math.min(d, h - EXTENT_AHEAD));
+      const deep = at.tip - h + EXTENT_AHEAD >= MAX_DEPTH;
+      setAnchor(deep ? Math.min(at.tip, h + ANCHOR_LEAD) : undefined);
+    },
+  );
   /** Blocks crossing the line: what each was projected to be, until it lands. */
   const crossings = new Map<string, Crossing>();
   /** Lands each crossing still in the air; the sequence calls one as its tile touches down. */
@@ -309,7 +410,8 @@ export function BlockStrip(props: {
       setView(nextView);
     };
     // Looking at the past: nothing plays, and what is in view stays where it is.
-    const shift = (list?.[0]?.height ?? 0) - (before?.[0]?.height ?? 0);
+    const shift =
+      untrack(anchor) === undefined ? (list?.[0]?.height ?? 0) - (before?.[0]?.height ?? 0) : 0;
     if (away() && list?.[0] && before?.[0]) {
       interrupt();
       settleNew = false;
@@ -596,8 +698,8 @@ export function BlockStrip(props: {
     const s = inView(x, viewWidth, laneLeft, pitch);
     setSeen(s);
     setAway(s !== undefined && x > nowRight);
-    const tip = untrack(tipHeight);
-    if (s && tip !== undefined) setDeepest((d) => Math.min(d, tip - s[1] - EXTENT_AHEAD));
+    const first = untrack(top);
+    if (s && first !== undefined) setDeepest((d) => Math.min(d, first - s[1] - EXTENT_AHEAD));
   };
   let frame = 0;
   const onScroll = () => {
@@ -607,16 +709,87 @@ export function BlockStrip(props: {
   const toNow = (focus: boolean) => {
     if (!scroller) return;
     stopGlide?.();
+    if (untrack(anchor) !== undefined) {
+      // The lane goes back to starting at the tip; once it is drawn so, jump to the line.
+      setAnchor(undefined);
+      queueMicrotask(() => {
+        layout();
+        if (scroller) scroller.scrollLeft = nowAt();
+        measure();
+        if (focus) focusTip();
+      });
+      return;
+    }
     const left = nowAt();
     const near = Math.abs(scroller.scrollLeft - left) < 3 * viewWidth;
     scroller.scrollTo({ left, behavior: near && !motion().reduced ? "smooth" : "instant" });
-    // The newest tile is always in the page, so focus has somewhere to land.
-    if (focus) {
-      lane
-        ?.querySelector<HTMLElement>(`:scope > li[data-height="${tipHeight() ?? ""}"] a`)
-        ?.focus({ preventScroll: true });
-    }
+    if (focus) focusTip();
   };
+  // The newest tile is always in the page, so focus has somewhere to land.
+  const focusTip = () =>
+    lane
+      ?.querySelector<HTMLElement>(`:scope > li[data-height="${tipHeight() ?? ""}"] a`)
+      ?.focus({ preventScroll: true });
+  /** The mark last brought into view: each tile it moves to is brought there once. */
+  let revealed: string | undefined;
+  /**
+   * Brings the marked tile into view, if it is not: centred when it was far, by a glide when it
+   * was near and motion is welcome. False while its place is not known yet.
+   */
+  const reveal = (key: string): boolean => {
+    if (!scroller) return false;
+    layout();
+    let left: number;
+    let width: number;
+    if (key.startsWith("h")) {
+      const h = Number(key.slice(1, key.indexOf(" ")));
+      const first = untrack(top);
+      if (first === undefined || !(pitch > 0) || h > first || h < untrack(floor)) return false;
+      left = laneLeft + (first - h) * pitch;
+      width = pitch;
+    } else {
+      const el = upcoming?.querySelector<HTMLElement>(
+        `[data-key="${key.slice(1, key.indexOf(" "))}"]:not(.strip-tile--leaving)`,
+      );
+      if (!el) return false;
+      // Where layout puts it, not where a glide has it now: offsets leave transforms out.
+      left = 0;
+      for (let n: HTMLElement | null = el; n && n !== scroller;) {
+        left += n.offsetLeft;
+        n = n.offsetParent instanceof HTMLElement ? n.offsetParent : null;
+      }
+      width = el.offsetWidth;
+    }
+    const x = scroller.scrollLeft;
+    const margin = Math.min(pitch, viewWidth / 4);
+    if (left >= x + margin && left + width <= x + viewWidth - margin) return true;
+    // Near: only as far as brings it in, so the "now" line stays in sight where it can. Far: centred.
+    const near = left + width > x - viewWidth && left < x + 2 * viewWidth;
+    const to = near
+      ? left < x + margin
+        ? left - margin
+        : left + width + margin - viewWidth
+      : left + width / 2 - viewWidth / 2;
+    stopGlide?.();
+    const glide = revealed !== undefined && near && !motion().reduced;
+    scroller.scrollTo({ left: to, behavior: glide ? "smooth" : "instant" });
+    measure();
+    return true;
+  };
+  createEffect(
+    () => [markKey(), top(), count(), view().tiles.length] as const,
+    ([key]) => {
+      // A page with nothing marked forgets what it brought into view, so coming back to a
+      // subject brings it into view again.
+      if (key === undefined) revealed = undefined;
+      if (key === undefined || key === revealed) return undefined;
+      // After the lane has its new width and the tiles their places.
+      const raf = requestAnimationFrame(() => {
+        if (reveal(key)) revealed = key;
+      });
+      return () => cancelAnimationFrame(raf);
+    },
+  );
   // A focused tile is kept in the page (`pinned`), so scrolling away never drops focus.
   const onFocusIn = (e: FocusEvent) => {
     const li = (e.target as Element).closest<HTMLElement>(".block-strip__lane > li[data-height]");
@@ -701,11 +874,23 @@ export function BlockStrip(props: {
   };
 
   return (
-    <section class="block-strip" aria-labelledby="strip-title">
+    <section
+      class={["block-strip", { "block-strip--marking": props.mark !== undefined }]}
+      aria-labelledby="strip-title"
+    >
       <div class="block-strip__head wrap">
-        <h1 id="strip-title" class="block-strip__title">
-          Blocks
-        </h1>
+        <Show
+          when={props.heading === "h2"}
+          fallback={
+            <h1 id="strip-title" class="block-strip__title">
+              Blocks
+            </h1>
+          }
+        >
+          <h2 id="strip-title" class="block-strip__title">
+            Blocks
+          </h2>
+        </Show>
         <p class="block-strip__legend">
           <span class="block-strip__key">
             {view().mode === "off" ? "Next block" : "Projected from the mempool"}
@@ -723,7 +908,9 @@ export function BlockStrip(props: {
             <span aria-hidden="true">←</span> Now
           </button>
         </Show>
-        <LiveIndicator status={props.status} stale={props.stale} />
+        <Show when={!props.quiet}>
+          <LiveIndicator status={props.status} stale={props.stale} />
+        </Show>
       </div>
       <div
         class="block-strip__scroller"
@@ -755,7 +942,12 @@ export function BlockStrip(props: {
               <ol class="block-strip__projected" aria-label="Projected blocks, next first">
                 <For each={keys()}>
                   {(key) => (
-                    <ProjectedTile tile={tileAt(key)} network={props.network} settle={settleNew} />
+                    <ProjectedTile
+                      tile={tileAt(key)}
+                      network={props.network}
+                      settle={settleNew}
+                      mark={projectedMarkFor(key)}
+                    />
                   )}
                 </For>
               </ol>
@@ -765,6 +957,14 @@ export function BlockStrip(props: {
             <span class="block-strip__flash" ref={flash} />
             <span class="block-strip__now-label">now</span>
           </div>
+          <Show when={anchor()}>
+            {(a) => (
+              <p class="block-strip__skipped">
+                <span class="num">{groupDigits(Math.max(0, (tipHeight() ?? a()) - a()))}</span>{" "}
+                newer blocks
+              </p>
+            )}
+          </Show>
           <div class="block-strip__mined" ref={minedBox}>
             <Show
               when={shown() ?? props.error() === undefined}
@@ -804,9 +1004,10 @@ export function BlockStrip(props: {
                             facts={facts(s.block.id)}
                             crossing={take(s.block.id)}
                             skip={skip()}
-                            place={slot().index + 1}
+                            place={(tipHeight() ?? 0) - s.block.height + 1}
                             of={(tipHeight() ?? 0) + 1}
                             stop={s.block.height === tabStop()}
+                            mark={minedMarkFor(s.block)}
                           />
                         );
                       }
@@ -842,9 +1043,11 @@ export function BlockStrip(props: {
           </div>
         </div>
       </div>
-      <p class="visually-hidden" aria-live="polite">
-        {announcement()}
-      </p>
+      <Show when={!props.quiet}>
+        <p class="visually-hidden" aria-live="polite">
+          {announcement()}
+        </p>
+      </Show>
     </section>
   );
 }
@@ -885,6 +1088,8 @@ function MinedTile(props: {
   of: number;
   /** The lane's one Tab stop: arrow keys move from it to the others. */
   stop: boolean;
+  /** The page's mark, when it is on this block. */
+  mark: Accessor<TileMark | undefined>;
 }) {
   const b = () => props.block;
   const full = () => Math.min(1, Math.max(0, b().weight / MAX_WEIGHT));
@@ -939,7 +1144,10 @@ function MinedTile(props: {
       .join(", ");
   return (
     <li
-      class={["strip-tile strip-tile--mined", { "strip-tile--guessing": guessing() }]}
+      class={[
+        "strip-tile strip-tile--mined",
+        { "strip-tile--guessing": guessing(), "strip-tile--marked": !!props.mark() },
+      ]}
       style={{ "--skip": String(props.skip) }}
       aria-posinset={props.place}
       aria-setsize={props.of}
@@ -951,6 +1159,7 @@ function MinedTile(props: {
         class="strip-tile__body block-box"
         href={paths.block(b().id)}
         aria-label={label()}
+        aria-current={props.mark()?.current ? "page" : undefined}
         tabindex={props.stop ? 0 : -1}
       >
         {/* First, so the figures paint over the layers it fills the box with. */}
@@ -1058,6 +1267,7 @@ function MinedTile(props: {
       <span class="strip-tile__pool" aria-hidden="true" title={miner()}>
         <PoolName name={miner()} />
       </span>
+      <Show when={props.mark()}>{(m) => <MarkTag mark={m()} />}</Show>
     </li>
   );
 }
