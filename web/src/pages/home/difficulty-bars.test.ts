@@ -39,6 +39,16 @@ describe("barsSummary", () => {
 });
 
 describe("offScaleText", () => {
+  it("never reads as the scale's own top when it rounds to it", () => {
+    expect(
+      offScaleText(
+        groupBars(
+          Array.from({ length: 24 }, () => 1_201),
+          24,
+        ),
+      ),
+    ).toBe("One group averaged just over 20 min, off the scale.");
+  });
   it("names what reaches past the 20-minute top in words, and nothing else", () => {
     expect(offScaleText(groupBars([600, 1200], 1))).toBeUndefined();
     expect(offScaleText(groupBars([3_600, 600], 1))).toBe(

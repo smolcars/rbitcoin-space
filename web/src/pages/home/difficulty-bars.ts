@@ -58,7 +58,11 @@ export const offScale = (b: Bar): boolean => (b.average ?? 0) > TOP;
 export function offScaleText(bars: readonly Bar[]): string | undefined {
   const over = bars.filter((b) => offScale(b));
   if (over.length === 0) return undefined;
-  const longest = `${Math.round(Math.max(...over.map((b) => b.average ?? 0)) / 60)} min`;
+  let most = 0;
+  for (const b of over) most = Math.max(most, b.average ?? 0);
+  // Rounded to the minute it could read as the scale's own top: say it is past it.
+  const minutes = Math.round(most / 60);
+  const longest = minutes * 60 <= TOP ? `just over ${TOP / 60} min` : `${minutes} min`;
   return over.length === 1
     ? `One group averaged ${longest}, off the scale.`
     : `${over.length} groups off the scale, the longest averaging ${longest}.`;

@@ -416,6 +416,10 @@
     font-size: var(--text-xs);
     color: var(--color-text-muted);
   }
+  /* A full row of its own under the key's items. */
+  .home-diffbars__off {
+    flex-basis: 100%;
+  }
   .home-diffbars__swatch {
     display: inline-block;
     width: 10px;
