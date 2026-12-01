@@ -71,7 +71,7 @@ curl https://rbitcoin.space/api/v1/backend-info
 ```json
 {
   "hostname": null,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "gitCommit": "1634ce2260d9bfc2baaa375fdd65cad523e89bca",
   "lightning": true,
   "backend": "esplora",
