@@ -46,6 +46,9 @@
   .chart__when {
     font-weight: var(--weight-bold);
   }
+  .chart__when--span {
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
   .chart__values {
     display: flex;
     flex-wrap: wrap;

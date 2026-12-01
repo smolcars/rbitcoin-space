@@ -1032,7 +1032,8 @@ export default function Chart(props: ChartProps) {
             ]}
           >
             {/* Each field over all its forms, unseen: as wide as the widest, so no line is added. */}
-            <span class="chart__when num">
+            {/* A span's time is a phrase, free to wrap between its words like any time. */}
+            <span class="chart__when chart__when--span">
               <Stacked forms={laneForms().time} now={laneReading()?.time ?? ""} />
             </span>
             <For each={laneReading()?.values ?? []}>
