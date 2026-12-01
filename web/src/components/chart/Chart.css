@@ -214,6 +214,34 @@
   .chart__layer--fee {
     fill: var(--fill);
   }
+  /* A column is filled from its style: its fee band, or muted without one. */
+  .chart__column {
+    shape-rendering: crispEdges;
+  }
+  /* A stretch behind the plot (a difficulty period): faint, a hairline where it starts. */
+  .chart__span rect {
+    fill: color-mix(in oklab, var(--series-1) 7%, transparent);
+  }
+  .chart__span--2 rect {
+    fill: color-mix(in oklab, var(--series-2) 9%, transparent);
+  }
+  .chart__span line {
+    stroke: var(--color-line);
+  }
+  /* Labels over the plot keep a halo of the panel, so a line under them never cuts a letter. */
+  .chart__span-label,
+  .chart__over-label {
+    paint-order: stroke;
+    stroke: var(--color-surface);
+    stroke-width: 3px;
+    stroke-linejoin: round;
+  }
+  .chart__over-label {
+    fill: var(--color-text);
+  }
+  .chart__over path {
+    fill: var(--color-text);
+  }
   /* The layer under the pointer keeps its own colour, so it still matches its key: the others
      step back and it takes an outline in the text colour. Never the accent, which means
      "current" or "found" elsewhere. */

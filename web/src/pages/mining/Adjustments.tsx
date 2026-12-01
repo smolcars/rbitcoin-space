@@ -32,6 +32,8 @@ export function Adjustments(props: { network: Network; past: MiningData<Adjustme
   const [all, setAll] = createSignal(false);
   const list = () => props.past.answer()?.value ?? [];
   const rows = () => (all() ? list() : list().slice(0, SHOWN));
+  /** The bars' half width: the largest change listed, and never under 10%. */
+  const scale = () => Math.max(10, ...rows().map((a) => Math.abs(adjustmentPercent(a[3]))));
 
   return (
     <section class="mining-section" aria-labelledby="mining-adjustments-title">
@@ -80,7 +82,12 @@ export function Adjustments(props: { network: Network; past: MiningData<Adjustme
                 {
                   header: "Change",
                   numeric: true,
-                  cell: (a: Adjustment) => <Change percent={adjustmentPercent(a[3])} />,
+                  cell: (a: Adjustment) => (
+                    <span class="mining-change">
+                      <Change percent={adjustmentPercent(a[3])} />
+                      <Diverging percent={adjustmentPercent(a[3])} scale={scale()} />
+                    </span>
+                  ),
                 },
                 {
                   header: "Difficulty",
@@ -100,5 +107,24 @@ export function Adjustments(props: { network: Network; past: MiningData<Adjustme
         </Show>
       </Section>
     </section>
+  );
+}
+
+/**
+ * A change as a bar from the middle: up to the right in series 1, down to the left in series 2,
+ * as long as its size against `scale` (the half width, in percent). The words beside it say it.
+ */
+function Diverging(props: { percent: number; scale: number }) {
+  const size = () => Math.min(1, Math.abs(props.percent) / props.scale);
+  return (
+    <span class="mining-diverge" aria-hidden="true">
+      <span
+        class={[
+          "mining-diverge__bar",
+          props.percent < 0 ? "mining-diverge__bar--down" : "mining-diverge__bar--up",
+        ]}
+        style={{ "--size": String(size()) }}
+      />
+    </span>
   );
 }

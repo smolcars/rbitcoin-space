@@ -229,6 +229,15 @@ export function fetchStamped<T>(
   return cachedOrFetch<T>(`${apiBase(network)}${path}`, "json", options);
 }
 
+/** {@link fetchStamped} for the app's own API under the network's `/app`. */
+export function fetchAppStamped<T>(
+  network: Network,
+  path: string,
+  options: Ask = {},
+): Promise<Stamped<T>> {
+  return cachedOrFetch<T>(`${onNetwork(network, "")}/app${path}`, "json", options);
+}
+
 /** {@link fetchApi} for the app's own API under the network's `/app` (docs/FRONTEND.md). */
 export function fetchApp<T>(
   network: Network,

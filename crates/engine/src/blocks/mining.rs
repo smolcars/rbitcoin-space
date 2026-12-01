@@ -176,6 +176,25 @@ pub(super) fn pool_weeks_scan(sql: &Sql, from: u32, to: u32) -> Result<Vec<PoolW
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// One block's pool: `(time, height, pool)`.
+pub type BlockPool = (u64, u32, u16);
+
+/// Each block's pool in `from..=to`, lowest height first.
+pub async fn block_pools(store: &Store, from: u32, to: u32) -> Result<Vec<BlockPool>, Error> {
+    store
+        .read(Read::Mining, move |sql| {
+            let mut stmt = sql.prepare(
+                "SELECT time, height, pool FROM blocks WHERE height BETWEEN ?1 AND ?2 \
+                 ORDER BY height",
+            )?;
+            let rows = stmt.query_map(params![from, to], |r| {
+                Ok((get(r, 0)?, get(r, 1)?, get(r, 2)?))
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+}
+
 /// One difficulty retarget.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Retarget {

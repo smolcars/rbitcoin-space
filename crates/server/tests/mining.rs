@@ -23,6 +23,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const V1: &str = "/regtest/api/v1/mining";
+const APP: &str = "/regtest/app/mining";
 const TIP: u32 = 3023;
 /// Heights from here up have fee rates.
 const RATED: u32 = 2900;
@@ -593,6 +594,28 @@ async fn routes_answer_from_the_table_in_the_reference_shapes() {
     let v = get("/blocks/fee-rates/1m/precise").await.json();
     assert_eq!(v[0]["avgHeight"], 2906);
 
+    // Each block's pool over a week, lowest first; the pool ids are the ranking's.
+    let r = crate::get(&addr, &format!("{APP}/blocks/pools/1w")).await;
+    let v = r.json();
+    let rows = v.as_array().unwrap();
+    assert_eq!(rows.len(), 1008);
+    assert_eq!(rows.last().unwrap()[1], TIP);
+    let ranked = get("/pools/1w").await.json();
+    let id = |slug: &str| {
+        ranked["pools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["slug"] == slug)
+            .unwrap()["poolId"]
+            .clone()
+    };
+    // Foundry USA's tag is on the heights divisible by 3, AntPool's on the next ones.
+    let at = |h: u32| rows.iter().find(|b| b[1] == h).unwrap().clone();
+    assert_eq!(at(TIP - 2)[2], id("foundryusa"));
+    assert_eq!(at(TIP - 1)[2], id("antpool"));
+    assert_eq!(r.coverage(), (Some(TIP - 1007), Some("true")));
+
     let r = get(&format!("/blocks/timestamp/{}", now())).await;
     assert_eq!(r.json()["height"], TIP);
     assert!(r.json()["timestamp"].as_str().unwrap().ends_with(".000Z"));
@@ -786,6 +809,15 @@ async fn bad_parameters_are_refused_before_any_work() {
         assert_eq!(r.status, status, "{path}: {r:?}");
         assert!(r.json()["error"].is_string(), "{path}");
     }
+    for (interval, status) in [("3m", 400), ("all", 400), ("1W", 400), ("1m", 200)] {
+        let r = get(&addr, &format!("{APP}/blocks/pools/{interval}")).await;
+        assert_eq!(r.status, status, "{interval}: {r:?}");
+    }
+    assert_eq!(
+        get(&addr, &format!("{V1}/blocks/pools/1w")).await.status,
+        404,
+        "not on the reference's routes"
+    );
     let long = "a".repeat(10_000);
     assert_eq!(get(&addr, &format!("{V1}/pool/{long}")).await.status, 404);
     assert_eq!(

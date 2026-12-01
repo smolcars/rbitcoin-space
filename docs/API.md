@@ -545,6 +545,8 @@ Who mined each block, each pool's share, the network's hashrate and difficulty o
 | `GET /api/v1/mining/blocks/sizes-weights/:interval` | `{sizes: [{avgHeight, timestamp, avgSize}], weights: [{avgHeight, timestamp, avgWeight}]}` | yes |
 | `GET /api/v1/mining/blocks/timestamp/:timestamp` | `{height, hash, timestamp}`: the newest block stamped at or before a Unix time, its time as ISO 8601 | no: one indexed read |
 
+**Each block's pool,** for the mining page's weave, is a route of our own: `GET /app/mining/blocks/pools/:interval` (each network's `/app`) answers `[[timestamp, height, poolId]]`, lowest height first, the pool by the list's id as in `pools/:interval`. It takes only `24h`, `3d`, `1w` and `1m`, since a year would be 52,560 rows; a longer interval is `400 interval too long for a block each`. It is one indexed read of the period's rows, cached and refreshed with the answers above, with the same coverage headers.
+
 Hashrates are whole hashes a second and can pass 2⁶⁴ (mainnet's is about 9.5 × 10²⁰), so they are written as integers of up to 39 digits, as the reference writes them. Read them as floating point.
 
 #### Parameters

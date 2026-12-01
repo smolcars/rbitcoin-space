@@ -12,11 +12,13 @@ import { Link } from "../Link";
 import { chartColumns, chartCsv, csvFileName, saveCsv } from "./csv";
 import {
   areaPath,
+  columnPaths,
   extent,
   layerAt,
   linePath,
   maxGap,
   nearestIndex,
+  offScale,
   stackLayout,
   type Value,
 } from "./geometry";
@@ -43,13 +45,21 @@ export interface ChartAxis {
   domain?: readonly [number, number];
   /** Fee rates: the fee scale's colors run along the axis, as the fee key. */
   fee?: boolean;
+  /**
+   * Where the axis stops (linear only), below the largest value: a column above it is drawn to the
+   * top, marked, and the largest such are labelled with their value, "off the scale".
+   */
+  cap?: number | undefined;
 }
 
 export interface ChartSeries {
   name: string;
   values: readonly Value[];
-  /** `step-area`: a step with the area under it, for counts that change at a moment. */
-  draw: "line" | "area" | "step" | "step-area";
+  /**
+   * `step-area`: a step with the area under it, for counts that change at a moment. `columns`: a
+   * bar from zero at each point, as wide as the points' usual step.
+   */
+  draw: "line" | "area" | "step" | "step-area" | "columns";
   /** Which value axis; `right` needs the chart's `right` axis. */
   axis?: "left" | "right";
   /** 1 is the main series (solid, text color), 2 a second one (dashed, muted). */
@@ -70,6 +80,18 @@ export interface ChartSeries {
   marks?: boolean;
   /** A step holds its last value on to this time (a balance that has not changed since). */
   until?: number;
+  /** Columns: each point's fee band (1–12), which fills its column; null for none (muted). */
+  fees?: readonly (number | null)[];
+}
+
+/** A stretch of time shaded behind the plot, named at its top where it is wide enough. */
+export interface ChartSpan {
+  from: number;
+  to: number;
+  /** Shaded in series 1 or 2. */
+  tone: 1 | 2;
+  label: string;
+  sub?: string;
 }
 
 /** A band between two series, such as the 10th to 90th percentile. Bands lie under the lines. */
@@ -154,6 +176,8 @@ export interface ChartProps {
    * fixed step: wider is a gap. Three times the median step when not given.
    */
   gap?: number | undefined;
+  /** Stretches shaded behind everything (a difficulty period), oldest first. */
+  spans?: readonly ChartSpan[] | undefined;
   /** Vertical joins between the layers' bookkeepings ({@link ChartJoin}). */
   joins?: readonly ChartJoin[] | undefined;
   /** How a point's time reads: a day by default. */
@@ -245,7 +269,8 @@ function valueAxis(
   if (axis.domain) {
     return { scale: scale(axis.domain, range), ticks: linearAxis(...axis.domain, count).ticks };
   }
-  const [lo, hi] = extent(...values) ?? [0, 1];
+  const [lo, top] = extent(...values) ?? [0, 1];
+  const hi = axis.cap !== undefined && axis.cap > lo ? Math.min(top, axis.cap) : top;
   const log = axis.log === true || (axis.log === "auto" && lo > 0 && hi / lo > 1000);
   const { domain, ticks } = log ? logAxis(lo, hi) : linearAxis(lo, hi, count, axis.zero);
   return { scale: scale(domain, range, log), ticks };
@@ -399,12 +424,28 @@ export default function Chart(props: ChartProps) {
             )
           : "",
       ),
-      lines: series().map(
-        (s) =>
-          linePath(xs, s.values, sx, yOf(s), gap, s.draw === "step" || s.draw === "step-area") +
-          (s.draw === "step" && s.until !== undefined && typeof s.values.at(-1) === "number"
-            ? `H${Math.round(sx(s.until) * 10) / 10}`
-            : ""),
+      columns: series().flatMap((s) =>
+        s.draw === "columns" ? [columnPaths(xs, s, sx, yOf(s), maxGap(xs) / 3)] : [],
+      ),
+      over: series().flatMap((s) =>
+        s.draw === "columns"
+          ? offScale(xs, s, sx, yOf(s), (t) => labelWidth([t], box), left, right)
+          : [],
+      ),
+      spans: (props.spans ?? []).flatMap((p) => {
+        const x0 = Math.max(left, sx(p.from));
+        const x1 = Math.min(right, sx(p.to));
+        if (x1 <= x0) return [];
+        const wide = Math.max(labelWidth([p.label], box), p.sub ? labelWidth([p.sub], box) : 0);
+        return [{ ...p, x0, x1, named: x1 - x0 >= wide + 12 }];
+      }),
+      lines: series().map((s) =>
+        s.draw === "columns"
+          ? ""
+          : linePath(xs, s.values, sx, yOf(s), gap, s.draw === "step" || s.draw === "step-area") +
+            (s.draw === "step" && s.until !== undefined && typeof s.values.at(-1) === "number"
+              ? `H${Math.round(sx(s.until) * 10) / 10}`
+              : ""),
       ),
       marks: series().map((s) =>
         s.marks === true && spread >= MARK_SPACING
@@ -462,9 +503,9 @@ export default function Chart(props: ChartProps) {
       rare: false,
     })),
     ...series().map((s) => ({
-      kind: `line-${s.tone ?? 1}`,
+      kind: s.draw === "columns" ? "fee" : `line-${s.tone ?? 1}`,
       band: false,
-      style: undefined,
+      style: s.draw === "columns" ? columnStyle(s.fees?.[i]) : undefined,
       layer: -1,
       name: s.name,
       short: undefined,
@@ -800,6 +841,35 @@ export default function Chart(props: ChartProps) {
                   />
                 )}
               </For>
+              <For each={f().spans}>
+                {(p) => (
+                  <g class={`chart__span chart__span--${p.tone}`}>
+                    <rect
+                      x={p.x0}
+                      y={MARGIN.top}
+                      width={p.x1 - p.x0}
+                      height={f().bottom - MARGIN.top}
+                    />
+                    <line x1={p.x0} x2={p.x0} y1={MARGIN.top} y2={f().bottom} />
+                    <Show when={p.named}>
+                      <text class="chart__label chart__span-label" x={p.x0 + 6} y={MARGIN.top + 12}>
+                        {p.label}
+                      </text>
+                      <Show when={p.sub}>
+                        {(sub) => (
+                          <text
+                            class="chart__label chart__span-label"
+                            x={p.x0 + 6}
+                            y={MARGIN.top + 26}
+                          >
+                            {sub()}
+                          </text>
+                        )}
+                      </Show>
+                    </Show>
+                  </g>
+                )}
+              </For>
               <Show when={f().hatch}>
                 {(hatch) => (
                   <g class="chart__nodata">
@@ -844,6 +914,19 @@ export default function Chart(props: ChartProps) {
                 )}
               </For>
               <For each={f().areas}>{(d) => <path class="chart__area" d={d} />}</For>
+              <For each={f().columns}>
+                {(paths) => (
+                  <For each={paths}>
+                    {(b) => (
+                      <path
+                        class="chart__column"
+                        d={b.d}
+                        style={{ fill: b.band === null ? NO_RATE : `var(--fee-${b.band})` }}
+                      />
+                    )}
+                  </For>
+                )}
+              </For>
               <For each={f().lines}>
                 {(d, k) => (
                   <path class={`chart__line chart__line--${series()[k()]?.tone ?? 1}`} d={d} />
@@ -861,6 +944,27 @@ export default function Chart(props: ChartProps) {
                       />
                     )}
                   </For>
+                )}
+              </For>
+              <For each={f().over}>
+                {(o) => (
+                  <g class="chart__over">
+                    <path
+                      d={`M${o.x - 4} ${MARGIN.top + 5}L${o.x} ${MARGIN.top}L${o.x + 4} ${MARGIN.top + 5}Z`}
+                    />
+                    <Show when={o.label}>
+                      {(text) => (
+                        <text
+                          class="chart__label chart__over-label"
+                          x={o.end ? o.x - 7 : o.x + 7}
+                          y={MARGIN.top + 6}
+                          text-anchor={o.end ? "end" : "start"}
+                        >
+                          {text()}
+                        </text>
+                      )}
+                    </Show>
+                  </g>
                 )}
               </For>
               <line
@@ -918,7 +1022,7 @@ export default function Chart(props: ChartProps) {
                           <circle
                             class={`chart__dot chart__dot--${s.tone ?? 1}`}
                             cx={f().sx(t())}
-                            cy={f().yOf(s)(s.values[index()] ?? 0)}
+                            cy={Math.max(MARGIN.top, f().yOf(s)(s.values[index()] ?? 0))}
                             r="3.5"
                           />
                         </Show>
@@ -1004,3 +1108,11 @@ function Figure(props: { text: string }) {
     </Show>
   );
 }
+
+/** A column with no fee rate: pale, so it never reads as the lowest band's grey. */
+const NO_RATE = "color-mix(in oklab, var(--color-text-muted) 30%, transparent)";
+
+/** A column's fill: its fee band's colour, or pale with none. */
+const columnStyle = (band: number | null | undefined) => ({
+  "--fill": typeof band === "number" ? `var(--fee-${band})` : NO_RATE,
+});

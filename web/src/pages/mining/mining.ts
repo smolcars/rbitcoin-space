@@ -591,3 +591,110 @@ export function healthCoverage(
   const pct = shareOf(h.count, blocks);
   return `${pct.charAt(0).toUpperCase()}${pct.slice(1)} audited, from ${from}.`;
 }
+
+// The pools' weave, the fee columns' cut axis, the difficulty periods behind the hashrate and the
+// figures' sparklines.
+
+/** `/app/mining/blocks/pools`: `[timestamp, height, poolId]`, lowest height first. */
+export type BlockPool = readonly [time: number, height: number, pool: number];
+export const isBlockPools = listOf((v): v is BlockPool => numbers(v, 3));
+
+/**
+ * The weave's row: a day from a week up, three hours over a day (a day's row would be one line).
+ * Undefined past a month: a year of days is 365 rows, and the route answers a month at most.
+ */
+export function weaveRow(p: Period): number | undefined {
+  if (p.id === "24h") return 3 * 3600;
+  return p.id === "1w" || p.id === "1m" ? DAY : undefined;
+}
+
+export interface WeaveRow {
+  /** The row's start, unix seconds, on a UTC boundary of its length. */
+  start: number;
+  /** Its blocks in height order. */
+  blocks: BlockPool[];
+}
+
+/**
+ * Blocks into rows of `seconds` from UTC midnight, oldest first, each block in the row its time
+ * falls in. A block stamped before the one below it stays in that one's row, so rows keep height
+ * order and never repeat a time.
+ */
+export function weaveRows(blocks: readonly BlockPool[], seconds: number): WeaveRow[] {
+  const rows: WeaveRow[] = [];
+  for (const b of sorted(blocks, (x, y) => x[1] - y[1])) {
+    const start = Math.floor(b[0] / seconds) * seconds;
+    const last = rows.at(-1);
+    if (last && start <= last.start) last.blocks.push(b);
+    else rows.push({ start, blocks: [b] });
+  }
+  return rows;
+}
+
+/** The value at quantile `q` (0–1) of the numbers given, by nearest rank; undefined for none. */
+export function quantile(values: readonly number[], q: number): number | undefined {
+  const by = sorted(
+    values.filter((v) => Number.isFinite(v)),
+    (a, b) => a - b,
+  );
+  if (by.length === 0) return undefined;
+  return by[Math.min(by.length - 1, Math.max(0, Math.ceil(q * by.length) - 1))];
+}
+
+/**
+ * Where a column chart's axis stops, so one huge block does not flatten the rest: a quarter above
+ * the 99th percentile. Undefined when every value fits under it, or with too few to judge.
+ */
+export function axisCap(values: readonly number[]): number | undefined {
+  if (values.length < 20) return undefined;
+  const q = quantile(values, 0.99);
+  if (q === undefined || q <= 0) return undefined;
+  const cap = q * 1.25;
+  return values.some((v) => v > cap) ? cap : undefined;
+}
+
+/** A difficulty period: from its retarget to the next, the block that began it and its change. */
+export interface DifficultyPeriod {
+  from: number;
+  to: number;
+  height: number;
+  /** The retarget's change in percent. */
+  percent: number;
+}
+
+/**
+ * The difficulty periods over `[from, to]`, oldest first, from the past adjustments (newest
+ * first): each runs from its retarget to the next one, the last to `to`.
+ */
+export function difficultyPeriods(
+  adjustments: readonly Adjustment[],
+  from: number,
+  to: number,
+): DifficultyPeriod[] {
+  const by = sorted(adjustments, (a, b) => a[1] - b[1]);
+  const out: DifficultyPeriod[] = [];
+  by.forEach((a, k) => {
+    const end = by[k + 1]?.[0] ?? to;
+    if (end <= from || a[0] >= to) return;
+    out.push({
+      from: Math.max(from, a[0]),
+      to: Math.min(to, end),
+      height: a[1],
+      percent: adjustmentPercent(a[3]),
+    });
+  });
+  return out;
+}
+
+/** At most `n` points: each the mean of a run of neighbours, so a sparkline keeps its shape. */
+export function thin(values: readonly number[], n: number): number[] {
+  if (values.length <= n) return values.filter((v) => Number.isFinite(v));
+  const per = values.length / n;
+  const out: number[] = [];
+  for (let k = 0; k < n; k++) {
+    const run = values.slice(Math.floor(k * per), Math.floor((k + 1) * per));
+    const ok = run.filter((v) => Number.isFinite(v));
+    if (ok.length > 0) out.push(ok.reduce((s, v) => s + v, 0) / ok.length);
+  }
+  return out;
+}

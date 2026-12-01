@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  type Adjustment,
   adjustmentPercent,
+  axisCap,
+  type BlockPool,
   byTime,
   coverageNote,
+  difficultyPeriods,
   fillWeeks,
   hashrateInterval,
   hashrateSeries,
   healthCoverage,
   healthSeries,
   isAdjustments,
+  isBlockPools,
   isPredictions,
   isPoolStats,
   isRanking,
@@ -19,10 +24,14 @@ import {
   periodBlocks,
   periodDomain,
   poolLayers,
+  quantile,
   type Ranking,
   rewardFigures,
   safeLink,
   sharesOverTime,
+  thin,
+  weaveRow,
+  weaveRows,
 } from "./mining";
 
 const DAY = 86_400;
@@ -389,5 +398,101 @@ describe("difficulty adjustments and block health", () => {
     expect(periodBlocks(ranking("/v1/mining/pools/1w", undefined), week)).toBeUndefined();
     expect(periodBlocks(ranking("/v1/mining/pools/24h", true), week)).toBeUndefined();
     expect(periodBlocks(undefined, week)).toBeUndefined();
+  });
+});
+
+describe("the weave", () => {
+  it("has a row a day from a week to a month, three hours over a day, and none beyond", () => {
+    expect(weaveRow(parsePeriod("24h"))).toBe(3 * 3600);
+    expect(weaveRow(parsePeriod("1w"))).toBe(DAY);
+    expect(weaveRow(parsePeriod("1m"))).toBe(DAY);
+    expect(weaveRow(parsePeriod("1y"))).toBeUndefined();
+    expect(weaveRow(parsePeriod("all"))).toBeUndefined();
+  });
+  it("puts each block in its UTC day's row, in height order", () => {
+    const mid = 20 * DAY;
+    const blocks: BlockPool[] = [
+      [mid + 10, 102, 3],
+      [mid - 600, 100, 1],
+      [mid - 60, 101, 2],
+      [mid + DAY + 5, 103, 1],
+    ];
+    const rows = weaveRows(blocks, DAY);
+    expect(rows.map((r) => r.start)).toStrictEqual([19 * DAY, 20 * DAY, 21 * DAY]);
+    expect(rows.map((r) => r.blocks.map((b) => b[1]))).toStrictEqual([[100, 101], [102], [103]]);
+  });
+  it("keeps a block stamped before the one below it in that one's row", () => {
+    const rows = weaveRows(
+      [
+        [DAY + 5, 1, 0],
+        [DAY - 5, 2, 0],
+        [DAY + 9, 3, 0],
+      ],
+      DAY,
+    );
+    expect(rows.map((r) => r.blocks.map((b) => b[1]))).toStrictEqual([[1, 2, 3]]);
+  });
+  it("leaves a day with no block out, and reads only three whole numbers a block", () => {
+    const rows = weaveRows(
+      [
+        [DAY, 1, 0],
+        [3 * DAY, 2, 0],
+      ],
+      DAY,
+    );
+    expect(rows.map((r) => r.start)).toStrictEqual([DAY, 3 * DAY]);
+    expect(isBlockPools([[1, 2, 3]])).toBe(true);
+    expect(isBlockPools([[1, 2]])).toBe(false);
+    expect(isBlockPools([[1, 2, "Foundry"]])).toBe(false);
+  });
+});
+
+describe("the fee columns' axis", () => {
+  const ordinary = Array.from({ length: 200 }, (_, i) => 1_000_000 + (i % 50) * 100_000);
+  it("takes a quantile by nearest rank", () => {
+    expect(quantile([5, 1, 3, 2, 4], 0.5)).toBe(3);
+    expect(quantile([5, 1, 3, 2, 4], 1)).toBe(5);
+    expect(quantile([], 0.5)).toBeUndefined();
+  });
+  it("is not cut when every block fits", () => {
+    expect(axisCap(ordinary)).toBeUndefined();
+  });
+  it("is cut a quarter above the 99th percentile when a block is far above it", () => {
+    const cap = axisCap([...ordinary, 102_000_000]);
+    expect(cap).toBeCloseTo(5_900_000 * 1.25);
+    expect(102_000_000).toBeGreaterThan(cap ?? Infinity);
+  });
+  it("is not cut with too few blocks to judge", () => {
+    expect(axisCap([1, 2, 1000])).toBeUndefined();
+  });
+});
+
+describe("difficulty periods", () => {
+  // Newest first, as the route answers: [time, height, difficulty, ratio].
+  const past: Adjustment[] = [
+    [3000, 4032, 3, 1.1],
+    [2000, 2016, 2, 0.9],
+    [1000, 0, 1, 1],
+  ];
+  it("runs each from its retarget to the next, cut to the range", () => {
+    const periods = difficultyPeriods(past, 1500, 3500);
+    expect(periods.map((p) => [p.from, p.to, p.height])).toStrictEqual([
+      [1500, 2000, 0],
+      [2000, 3000, 2016],
+      [3000, 3500, 4032],
+    ]);
+    expect(periods[1]?.percent).toBeCloseTo(-10);
+    expect(periods[2]?.percent).toBeCloseTo(10);
+  });
+  it("leaves out periods outside the range", () => {
+    expect(difficultyPeriods(past, 3100, 3200).map((p) => p.height)).toStrictEqual([4032]);
+    expect(difficultyPeriods([], 0, 10)).toStrictEqual([]);
+  });
+});
+
+describe("sparklines", () => {
+  it("keep a short series whole and average a long one into runs", () => {
+    expect(thin([1, 2, 3], 5)).toStrictEqual([1, 2, 3]);
+    expect(thin([1, 3, 5, 7], 2)).toStrictEqual([2, 6]);
   });
 });

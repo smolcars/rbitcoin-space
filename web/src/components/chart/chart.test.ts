@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   areaPath,
+  columnPaths,
   extent,
   layerAt,
   linePath,
   maxGap,
   nearestIndex,
+  offScale,
+  OVER_LABELS,
   runs,
   stackLayout,
 } from "./geometry";
@@ -315,5 +318,63 @@ describe("small figures", () => {
     expect(formatSi(-0.0002, "H/s")).toBe("−2\u202F×\u202F10⁻⁴\u202FH/s");
     expect(formatSi(999e24, "H/s")).toBe("999\u202FYH/s");
     expect(formatSi(0.001, "")).toBe("0.001");
+  });
+});
+
+describe("columns on a cut axis", () => {
+  // Ten points a second apart over 100 px; values on an axis cut at 10, drawn 100 px tall.
+  const xs = Array.from({ length: 10 }, (_, i) => i);
+  const sx = scale([0, 9], [0, 90]);
+  const sy = scale([0, 10], [100, 0]);
+  const width = (t: string) => t.length * 6;
+
+  it("draws one path per fee band, a column stopping at the top when it is off the scale", () => {
+    const paths = columnPaths([0, 1, 2], { values: [5, 50, null], fees: [3, 3, null] }, sx, sy, 1);
+    expect(paths).toHaveLength(1);
+    expect(paths[0]?.band).toBe(3);
+    // The second column reaches the axis's top (y 0), never above it.
+    expect(paths[0]?.d).toContain("V50h");
+    expect(paths[0]?.d).toContain("V0h");
+  });
+
+  it("marks every column above the top and labels the largest with its value", () => {
+    const values = [1, 2, 30, 3, 4, 5, 6, 7, 8, 9];
+    const over = offScale(xs, { values, format: (v) => `${v} BTC` }, sx, sy, width, 0, 300);
+    expect(over).toStrictEqual([{ x: 20, label: "30 BTC, off the scale", end: false }]);
+  });
+
+  it("labels at most a few, never two that meet, and turns a label left at the right edge", () => {
+    const values = [11, 12, 13, 14, 15, 1, 1, 1, 1, 20];
+    const narrow = (t: string) => t.length * 3;
+    const over = offScale(xs, { values, format: (v) => `${v}` }, sx, sy, narrow, 0, 100);
+    expect(over).toHaveLength(6);
+    const labelled = over.filter((o) => o.label !== undefined);
+    // The largest, at the right edge, reads to its left, as its value alone: the whole label
+    // would reach over the marks at 0 to 40.
+    expect(over.at(-1)).toStrictEqual({ x: 90, label: "20", end: true });
+    // The next, at 40, has room for its value to its right; the third, at 30, has none either side.
+    expect(labelled.map((o) => [o.x, o.label])).toStrictEqual([
+      [40, "15"],
+      [90, "20"],
+    ]);
+    // Spread out, the three largest of four are labelled, never more.
+    const spread = [14, 1, 1, 13, 1, 1, 12, 1, 1, 11];
+    const wide = offScale(xs, { values: spread, format: (v) => `${v}` }, sx, sy, () => 1, 0, 100);
+    expect(wide.map((o) => o.label !== undefined)).toStrictEqual([true, true, true, false]);
+    expect(OVER_LABELS).toBe(3);
+    // A label never runs over another off-scale column's mark.
+    const marks = offScale(
+      xs,
+      { values: [20, 1, 1, 15, 1, 1, 1, 1, 1, 1], format: (v) => `${v}` },
+      sx,
+      sy,
+      () => 30,
+      0,
+      100,
+    );
+    expect(marks.map((m) => m.label)).toStrictEqual([undefined, "15, off the scale"]);
+    // Where the whole label has no room, the value alone.
+    const tight = offScale(xs, { values, format: (v) => `${v}` }, sx, sy, width, 0, 100);
+    expect(tight.at(-1)?.label).toBe("20");
   });
 });

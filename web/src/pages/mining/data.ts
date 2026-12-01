@@ -1,6 +1,6 @@
 // Loading a mining route: retried while the server is not ready, checked, with its coverage.
 import { type Accessor, createEffect, createSignal, onCleanup } from "solid-js";
-import { ApiError, type Coverage, fetchStamped } from "../../lib/api";
+import { ApiError, type Coverage, fetchAppStamped, fetchStamped } from "../../lib/api";
 import type { Network } from "../../lib/network";
 
 /** The server keeps no block table, so it has no mining history at all (docs/API.md "Mining"). */
@@ -33,12 +33,13 @@ export interface MiningData<T> {
 /**
  * One mining route on the page's network, fetched again whenever `path` changes. Return
  * undefined from `path` to wait. A 503 before the server's first answer is retried as it says
- * (`lib/api.ts`).
+ * (`lib/api.ts`). `app`: a route of our own under `/app`, not `/api`.
  */
 export function createMiningData<T>(
   network: Accessor<Network>,
   path: () => string | undefined,
   check: (v: unknown) => v is T,
+  app = false,
 ): MiningData<T> {
   const [answer, setAnswer] = createSignal<Answer<T>>();
   const [error, setError] = createSignal<unknown>();
@@ -54,7 +55,10 @@ export function createMiningData<T>(
     controller = c;
     setLoading(true);
     // Busy refusals are retried inside; a server without a table is not, since it will not grow one.
-    fetchStamped<unknown>(n, p, { signal: c.signal, cached: true }).then(
+    (app ? fetchAppStamped<unknown> : fetchStamped<unknown>)(n, p, {
+      signal: c.signal,
+      cached: true,
+    }).then(
       (r) => {
         if (c.signal.aborted) return;
         setLoading(false);

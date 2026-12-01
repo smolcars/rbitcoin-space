@@ -3,19 +3,22 @@ import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "s
 import type { JSX } from "@solidjs/web";
 import { Amount } from "../../components/Amount";
 import { formatDay, formatHashrate, formatMoment, formatShare } from "../../components/chart/scale";
+import type { ChartSpan } from "../../components/chart/Chart";
 import { DataTable } from "../../components/DataTable";
 import { Link } from "../../components/Link";
 import { More } from "../../components/More";
 import { SectionHeader } from "../../components/SectionHeader";
 import { useNow } from "../../lib/clock";
 import {
+  change,
   type DifficultyAdjustment,
   isDifficultyAdjustment,
   PERIOD,
   retargets,
   until,
 } from "../../lib/difficulty";
-import { formatFeeRate, formatUtc, groupDigits, isoTime, MISSING } from "../../lib/format";
+import { feeBand, formatFeeRate, formatUtc, groupDigits, isoTime, MISSING } from "../../lib/format";
+import { FeeKey } from "../../components/FeeRate";
 import { NETWORK_NAMES, type Network, paths } from "../../lib/network";
 import { useNetwork, usePageTitle } from "../../lib/page";
 import { poolColour } from "../../lib/pools";
@@ -27,10 +30,14 @@ import {
   byTime,
   competitive,
   coverageNote,
+  difficultyPeriods,
   hashrateInterval,
   hashrateSeries,
   type Hashrates,
+  axisCap,
+  type BlockPoint,
   isAdjustments,
+  isBlockPools,
   isHashrates,
   isPoints,
   isPoolWeeks,
@@ -54,6 +61,8 @@ import {
   type RewardStats,
   SHARES_DRAWN,
   sharesOverTime,
+  thin,
+  weaveRow,
 } from "./mining";
 import {
   btcFull,
@@ -72,6 +81,7 @@ import {
 import { Adjustments, Change } from "./Adjustments";
 import { HealthChart } from "./Health";
 import { RecentBlocks, tileAge } from "./RecentBlocks";
+import { Weave } from "./Weave";
 import "./MiningPage.css";
 import { dragScroll } from "../../components/dragScroll";
 import { owned } from "../../components/owned";
@@ -134,7 +144,12 @@ function Mining(props: { network: Network }) {
       />
       <div class="mining-grid">
         <div class="mining-col">
-          <HashrateChart period={period()} hashrates={hashrates} network={props.network} />
+          <HashrateChart
+            period={period()}
+            hashrates={hashrates}
+            network={props.network}
+            past={past}
+          />
           <OverTime period={period()} network={props.network} ranking={ranking} />
         </div>
         <div class="mining-col">
@@ -185,13 +200,76 @@ function Retry(props: { data: MiningData<unknown> }) {
 }
 
 /** A label, a large figure and a muted line under it. */
-function Fig(props: { label: string; children?: JSX.Element; sub?: JSX.Element; class?: string }) {
+function Fig(props: {
+  label: string;
+  children?: JSX.Element;
+  sub?: JSX.Element;
+  class?: string;
+  /** A sparkline or a bar under the figure; its line is held whether or not there is one. */
+  graphic?: JSX.Element;
+}) {
   return (
     <div class={["mining-fig", props.class]}>
       <dt class="mining-fig__label">{props.label}</dt>
       <dd class="mining-fig__value">{props.children}</dd>
       <dd class="mining-fig__sub">{props.sub}</dd>
+      <dd class="mining-fig__graphic">{props.graphic}</dd>
     </div>
+  );
+}
+
+/** Points a sparkline draws at most: enough for its shape at its width. */
+const SPARK_POINTS = 48;
+
+/**
+ * A figure's course over the period as a line, no area (its axis does not start at zero), in
+ * series 1, or a dashed series 2 step for the difficulty. Seen, not read: the figure says it.
+ */
+function Spark(props: { values: readonly number[]; step?: boolean }) {
+  const d = () => {
+    const v = thin(props.values, SPARK_POINTS);
+    if (v.length < 2) return "";
+    const lo = Math.min(...v);
+    const hi = Math.max(...v);
+    const y = (x: number) => (hi > lo ? 22 - ((x - lo) / (hi - lo)) * 20 : 12).toFixed(2);
+    const x = (k: number) => ((k / (v.length - 1)) * 100).toFixed(2);
+    return v
+      .map((p, k) =>
+        k === 0 ? `M0 ${y(p)}` : props.step === true ? `H${x(k)}V${y(p)}` : `L${x(k)} ${y(p)}`,
+      )
+      .join("");
+  };
+  return (
+    <Show when={d()}>
+      {(path) => (
+        <svg
+          class="mining-spark"
+          viewBox="0 0 100 24"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <path
+            class={props.step === true ? "mining-spark__step" : "mining-spark__line"}
+            d={path()}
+          />
+        </svg>
+      )}
+    </Show>
+  );
+}
+
+/** A bar of `done` (0–1) with a tick at `mark`: blocks into a period against their pace. */
+function Progress(props: { done: number; mark: number; label: string }) {
+  return (
+    <span
+      class="mining-epoch"
+      role="img"
+      aria-label={props.label}
+      style={{
+        "--done": String(Math.min(1, Math.max(0, props.done))),
+        "--pace": String(Math.min(1, Math.max(0, props.mark))),
+      }}
+    />
   );
 }
 
@@ -208,6 +286,27 @@ function Figures(props: {
 }) {
   const now = useNow();
   const h = () => props.hashrates.answer()?.value;
+  const course = createMemo(() => {
+    const v = h();
+    return v ? hashrateSeries(v) : undefined;
+  });
+  const rewardSeries = createMiningData(
+    () => props.network,
+    () => `/v1/mining/blocks/rewards/${props.period.id}`,
+    isPoints("avgRewards"),
+  );
+  const feeSeries = createMiningData(
+    () => props.network,
+    () => `/v1/mining/blocks/fees/${props.period.id}`,
+    isPoints("avgFees"),
+  );
+  /** A block series' values by time, only while it is of the period shown. */
+  const along = (d: MiningData<(BlockPoint & Record<string, unknown>)[]>, field: string) => {
+    const a = d.answer();
+    return answeredPeriod(a)?.id === props.period.id
+      ? (byTime(a?.value) ?? []).map((p) => Number(p[field]))
+      : [];
+  };
   // A failed load keeps the last answer: never show it as the new period's.
   const blocks = () => (props.ranking.error() === undefined ? props.ranking.answer() : undefined);
   const period = (): Period => answeredPeriod(blocks()) ?? props.period;
@@ -226,11 +325,14 @@ function Figures(props: {
   /** A figure that failed or has nothing to count reads as a dash; one still loading is blank. */
   const dash = (failed: unknown) => (failed === undefined ? "" : MISSING);
   const noPay = () => (props.ranking.answer() && props.rewardCount === 0 ? MISSING : "");
-  const target = () => {
+  /** Blocks the period would hold at one every ten minutes; none for all time or regtest. */
+  const targetBlocks = () => {
     const s = period().seconds;
-    return s !== undefined && competitive(props.network)
-      ? `Target ${groupDigits(Math.round(s / 600))}`
-      : undefined;
+    return s !== undefined && competitive(props.network) ? Math.round(s / 600) : undefined;
+  };
+  const target = () => {
+    const t = targetBlocks();
+    return t === undefined ? undefined : `Target ${groupDigits(t)}`;
   };
 
   return (
@@ -242,6 +344,11 @@ function Figures(props: {
         <Fig
           label="Hashrate"
           sub={competitive(props.network) ? nowWindow(period()).words : "Not meaningful on regtest"}
+          graphic={
+            <Show when={competitive(props.network)}>
+              <Spark values={course()?.hashrate ?? []} />
+            </Show>
+          }
         >
           <Show when={blocks()} fallback={dash(props.ranking.error())}>
             {(a) => (
@@ -253,6 +360,12 @@ function Figures(props: {
         </Fig>
         <Fig
           label="Difficulty"
+          graphic={
+            <Spark
+              values={(course()?.difficulty ?? []).filter((v): v is number => v !== null)}
+              step
+            />
+          }
           sub={
             <Show when={last()}>
               {(a) => (
@@ -283,6 +396,17 @@ function Figures(props: {
         >
           <Fig
             label="Next adjustment"
+            graphic={
+              <Show when={n()}>
+                {(d) => (
+                  <Progress
+                    done={(PERIOD - d().remainingBlocks) / PERIOD}
+                    mark={d().expectedBlocks / PERIOD}
+                    label={`${groupDigits(Math.min(PERIOD, Math.max(0, PERIOD - d().remainingBlocks)))} of ${groupDigits(PERIOD)} blocks of this period mined`}
+                  />
+                )}
+              </Show>
+            }
             sub={
               <Show
                 when={n()}
@@ -292,24 +416,12 @@ function Figures(props: {
                   </Show>
                 }
               >
-                {(d) => {
-                  const mined = () => Math.min(PERIOD, Math.max(0, PERIOD - d().remainingBlocks));
-                  return (
-                    <>
-                      <span
-                        class="mining-epoch"
-                        role="img"
-                        aria-label={`${groupDigits(mined())} of ${groupDigits(PERIOD)} blocks of this period mined`}
-                        style={{
-                          "--done": String(mined() / PERIOD),
-                          "--pace": String(Math.min(1, Math.max(0, d().expectedBlocks / PERIOD))),
-                        }}
-                      />
-                      {until(d().estimatedRetargetDate, now() * 1000)}, at{" "}
-                      <span class="num">{groupDigits(d().nextRetargetHeight)}</span>
-                    </>
-                  );
-                }}
+                {(d) => (
+                  <>
+                    {until(d().estimatedRetargetDate, now() * 1000)}, at{" "}
+                    <span class="num">{groupDigits(d().nextRetargetHeight)}</span>
+                  </>
+                )}
               </Show>
             }
           >
@@ -322,6 +434,21 @@ function Figures(props: {
           label="Blocks found"
           class="mining-fig--period"
           sub={coverageNote(blocks()?.coverage, period()) ?? target()}
+          graphic={
+            <Show when={targetBlocks() !== undefined && blocks()}>
+              {(r) => {
+                const found = () => r().value.blockCount;
+                const whole = () => Math.max(found(), targetBlocks() ?? 0, 1);
+                return (
+                  <Progress
+                    done={found() / whole()}
+                    mark={(targetBlocks() ?? 0) / whole()}
+                    label={`${groupDigits(found())} blocks found against a target of ${groupDigits(targetBlocks() ?? 0)}`}
+                  />
+                );
+              }}
+            </Show>
+          }
         >
           <Show when={blocks()} fallback={dash(props.ranking.error())}>
             {(r) => <span class="num">{groupDigits(r().value.blockCount)}</span>}
@@ -329,6 +456,7 @@ function Figures(props: {
         </Fig>
         <Fig
           label="Paid to miners"
+          graphic={<Spark values={along(rewardSeries, "avgRewards")} />}
           sub={
             <Show
               when={pay()}
@@ -353,7 +481,11 @@ function Figures(props: {
             {(f) => <Amount sats={f().reward} short />}
           </Show>
         </Fig>
-        <Fig label="Fees" sub={pay() && `${formatShare(pay()?.feeShare ?? 0)} of the reward`}>
+        <Fig
+          label="Fees"
+          sub={pay() && `${formatShare(pay()?.feeShare ?? 0)} of the reward`}
+          graphic={<Spark values={along(feeSeries, "avgFees")} />}
+        >
           <Show when={pay()} fallback={noPay() || dash(props.rewards.error())}>
             {(f) => <Amount sats={f().fees} short />}
           </Show>
@@ -367,6 +499,7 @@ function HashrateChart(props: {
   period: Period;
   hashrates: MiningData<Hashrates>;
   network: Network;
+  past: MiningData<Adjustment[]>;
 }) {
   const height = narrow() ? 170 : 220;
   const series = createMemo(() => {
@@ -375,6 +508,23 @@ function HashrateChart(props: {
   });
   // Hashrate is estimated over a week of blocks, so a day's view draws the last week.
   const shown = () => (props.period.id === "24h" ? parsePeriod("1w") : props.period);
+  const domain = () => periodDomain(shown(), series()?.x ?? [], Date.now() / 1000);
+  /** Each difficulty period behind the lines, by its change; all of history has too many. */
+  const spans = (): ChartSpan[] => {
+    const x = series()?.x ?? [];
+    const [from, to] = domain() ?? [x[0] ?? 0, x.at(-1) ?? 0];
+    if (shown().id === "all") return [];
+    return difficultyPeriods(props.past.answer()?.value ?? [], from, to).map((p) => {
+      const c = change(p.percent);
+      return {
+        from: p.from,
+        to: p.to,
+        tone: p.percent < 0 ? 2 : 1,
+        label: `From ${groupDigits(p.height)}`,
+        sub: `${c.arrow} ${c.text}`,
+      };
+    });
+  };
   return (
     <section class="mining-section" aria-labelledby="mining-hashrate-title">
       <SectionHeader title="Hashrate and difficulty" id="mining-hashrate-title">
@@ -401,8 +551,9 @@ function HashrateChart(props: {
           <ChartSlot
             label={`Hashrate and difficulty, ${shown().words}`}
             x={series()?.x ?? []}
-            domain={periodDomain(shown(), series()?.x ?? [], Date.now() / 1000)}
+            domain={domain()}
             dataFrom={props.hashrates.answer()?.coverage?.fromTime}
+            spans={spans()}
             height={height}
             left={{ format: (v) => formatHashrate(v), log: "auto" }}
             right={{ format: difficultyShort, log: "auto" }}
@@ -460,6 +611,24 @@ function Pools(props: {
     (r()?.pools ?? []).filter((p) => poolColour(p.name) > 0).slice(0, SHARES_DRAWN),
   );
   const swatch = (p: Ranked) => (drawn().includes(p) ? String(poolColour(p.name)) : "other");
+  const top = () => Math.max(...(r()?.pools ?? []).map((p) => share(p)), 0);
+  const row = () => weaveRow(props.period);
+  const weave = createMiningData(
+    () => props.network,
+    () => (row() === undefined ? undefined : `/mining/blocks/pools/${props.period.id}`),
+    isBlockPools,
+    true,
+  );
+  const byId = createMemo(() => new Map((r()?.pools ?? []).map((p) => [p.poolId, p])));
+  const poolOf = (id: number) => {
+    const p = byId().get(id);
+    return p ? { name: p.name, part: swatch(p) } : { name: "Unknown pool", part: "other" };
+  };
+  /** The weave stands in for the bar where the period has one; the bar comes back if it fails. */
+  const woven = () => row() !== undefined && weave.error() === undefined;
+  const weaveReady = () =>
+    answeredPeriod(weave.answer())?.id === props.period.id &&
+    answeredPeriod(props.ranking.answer())?.id === props.period.id;
 
   return (
     <section class="mining-section" aria-labelledby="mining-pools-title">
@@ -482,7 +651,18 @@ function Pools(props: {
           when={(r()?.blockCount ?? 0) > 0}
           fallback={<NothingStored what="blocks" period={period()} />}
         >
-          <ShareBar pools={r()?.pools ?? []} drawn={drawn()} share={share} />
+          <Show
+            when={woven()}
+            fallback={<ShareBar pools={r()?.pools ?? []} drawn={drawn()} share={share} />}
+          >
+            <Weave
+              data={weave}
+              ready={weaveReady()}
+              period={props.period}
+              seconds={row() ?? 86_400}
+              pool={poolOf}
+            />
+          </Show>
           <div class="mining-compact">
             <DataTable
               caption={`Pools ranked by blocks found in ${period().words}`}
@@ -514,7 +694,17 @@ function Pools(props: {
                 {
                   header: "Share",
                   numeric: true,
-                  cell: (p) => formatShare(share(p)),
+                  cell: (p) => (
+                    <span class="mining-share">
+                      <span class="mining-share__track" aria-hidden="true">
+                        <span
+                          class={`mining-period-shares__part mining-period-shares__part--${swatch(p)}`}
+                          style={{ "--p": String(top() > 0 ? share(p) / top() : 0) }}
+                        />
+                      </span>
+                      {formatShare(share(p))}
+                    </span>
+                  ),
                 },
                 { header: "Blocks", numeric: true, cell: (p) => groupDigits(p.blockCount) },
                 {
@@ -757,36 +947,66 @@ function FeesChart(props: TabProps) {
     () => `/v1/mining/blocks/fees/${props.period.id}`,
     isPoints("avgFees"),
   );
+  // Each column's colour: the median fee rate of its blocks, from the same buckets by height.
+  const rates = createMiningData(
+    () => props.network,
+    () => `/v1/mining/blocks/fee-rates/${props.period.id}/precise`,
+    isRatePoints,
+  );
   // Points come in height order, and block times can run backwards: charts need them by time.
   const points = createMemo(() => byTime(data.answer()?.value));
+  const median = createMemo(
+    () => new Map((rates.answer()?.value ?? []).map((p) => [p.avgHeight, p.avgFee_50])),
+  );
+  const values = () => (points() ?? []).map((p) => Number(p["avgFees"]));
+  const bands = () =>
+    (points() ?? []).map((p) => {
+      const m = median().get(p.avgHeight);
+      return m === undefined ? null : feeBand(m);
+    });
+  /** Drawn once the rates are here too, or have failed: columns never change colour under you. */
+  const count = () =>
+    rates.answer() === undefined && rates.error() === undefined ? undefined : points()?.length;
   return (
-    <Slot
-      data={data}
-      what="the block figures"
-      nothing="blocks"
-      period={props.period}
-      height={props.height}
-      count={points()?.length}
-    >
-      <ChartSlot
-        {...blockChart(
-          props,
-          (points() ?? []).map((p) => p.timestamp),
-          "Average fees per block",
-          data,
-        )}
-        left={{ format: btcShort, zero: true }}
-        series={[
-          {
-            name: "Fees per block",
-            draw: "area",
-            values: (points() ?? []).map((p) => Number(p["avgFees"])),
-            format: btcFull,
-            rawUnit: "sat",
-          },
-        ]}
-      />
-    </Slot>
+    <>
+      <Slot
+        data={data}
+        what="the block figures"
+        nothing="blocks"
+        period={props.period}
+        height={props.height}
+        count={count()}
+      >
+        <ChartSlot
+          {...blockChart(
+            props,
+            (points() ?? []).map((p) => p.timestamp),
+            "Average fees per block",
+            data,
+          )}
+          left={{ format: btcShort, zero: true, cap: axisCap(values()) }}
+          series={[
+            {
+              name: "Fees per block",
+              draw: "columns",
+              values: values(),
+              fees: bands(),
+              format: btcFull,
+              rawUnit: "sat",
+            },
+          ]}
+        />
+      </Slot>
+      <div class="mining-feekey">
+        <p class="mining-feekey__title">
+          Coloured by the median fee rate, sat/vB
+          <Show when={(count() ?? 0) > 0 && bands().includes(null)}>
+            ; pale where no rate is stored
+          </Show>
+        </p>
+        <FeeKey />
+      </div>
+    </>
   );
 }
 

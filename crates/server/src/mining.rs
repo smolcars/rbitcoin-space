@@ -106,6 +106,7 @@ enum Key {
     FeeRates(Interval),
     FeeRatesPrecise(Interval),
     SizesWeights(Interval),
+    BlockPools(Interval),
 }
 
 /// How far back an answer reaches.
@@ -165,6 +166,7 @@ pub fn routes() -> Router<Arc<NetworkContext>> {
             "/api/v1/mining/blocks/sizes-weights/{interval}",
             get(sizes_weights),
         )
+        .route("/app/mining/blocks/pools/{interval}", get(block_pools))
         .route(
             "/api/v1/mining/blocks/timestamp/{timestamp}",
             get(timestamp),
@@ -274,6 +276,18 @@ series_route!(rewards, Rewards, "mining_block_rewards");
 series_route!(fee_rates, FeeRates, "mining_block_fee_rates");
 series_route!(fee_rates_precise, FeeRatesPrecise, "mining_block_fee_rates");
 series_route!(sizes_weights, SizesWeights, "mining_block_sizes_weights");
+
+/// Each block's pool, for the mining page's weave: our own route, for periods short enough that
+/// a block each is a small answer.
+async fn block_pools(State(ctx): Ctx, Path(i): Path<String>) -> Response {
+    match interval(&i) {
+        Ok(i @ (Interval::Day | Interval::ThreeDays | Interval::Week | Interval::Month)) => {
+            cached(&ctx, Key::BlockPools(i), "mining_block_pools").await
+        }
+        Ok(_) => ApiError::bad_request("interval too long for a block each").into_response(),
+        Err(e) => e.into_response(),
+    }
+}
 
 /// The table, or why there is none to answer from.
 fn ready(ctx: &NetworkContext) -> Result<(&Store, Table), ApiError> {
@@ -1178,6 +1192,18 @@ async fn compute_unchecked(
         | Key::SizesWeights(i)
         | Key::FeeRates(i)
         | Key::FeeRatesPrecise(i) => block_series(store, table, i, now).await?,
+        Key::BlockPools(i) => {
+            let r = since(store, span, i.start(now)).await?;
+            let body = if r.is_empty() {
+                Vec::new()
+            } else {
+                blocks::block_pools(store, r.lo, r.hi).await?
+            };
+            vec![(
+                key,
+                answer(table, &body, Some(coverage(store, span, &r).await?)),
+            )]
+        }
     })
 }
 

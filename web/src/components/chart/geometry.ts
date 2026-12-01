@@ -1,5 +1,7 @@
 // Paths, gaps, the stacked layout and hit testing for the charts. Pure.
 
+import type { Scale } from "./scale";
+
 /** A value, or null where there is no data: the line breaks there rather than dropping to zero. */
 export type Value = number | null;
 
@@ -195,4 +197,87 @@ export function extent(...lists: readonly (readonly Value[])[]): [number, number
     }
   }
   return lo <= hi ? [lo, hi] : undefined;
+}
+
+/**
+ * Columns from zero, one path per fee band so a thousand columns are a dozen elements, each as
+ * wide as the points' usual step less a hair, so neighbours stay apart. Over the axis's top a
+ * column stops at it.
+ */
+export function columnPaths(
+  xs: readonly number[],
+  s: { values: readonly Value[]; fees?: readonly (number | null)[] | undefined },
+  sx: Scale,
+  sy: Scale,
+  step: number,
+): { band: number | null; d: string }[] {
+  const px = Number.isFinite(step) ? Math.abs(sx(xs[0] ?? 0) - sx((xs[0] ?? 0) + step)) : 8;
+  const w = Math.max(0.5, Math.min(12, px * 0.85));
+  const floor = sy(Math.max(0, sy.domain[0]));
+  const top = sy(sy.domain[1]);
+  const by = new Map<number | null, string>();
+  xs.forEach((x, i) => {
+    const v = s.values[i];
+    if (typeof v !== "number" || v <= 0) return;
+    const band = s.fees?.[i] ?? null;
+    const y = Math.max(top, sy(v));
+    by.set(
+      band,
+      `${by.get(band) ?? ""}M${n(sx(x) - w / 2)} ${n(floor)}V${n(y)}h${n(w)}V${n(floor)}Z`,
+    );
+  });
+  return [...by].map(([band, d]) => ({ band, d }));
+}
+
+/** Labels at most this many off-scale columns, the largest first; the rest are marked only. */
+export const OVER_LABELS = 3;
+
+/**
+ * The columns above the axis's top: each marked, and the largest labelled with its value where a
+ * label fits inside the plot without meeting another, on its column's right or else its left, and
+ * as its value alone where the whole label does not.
+ */
+export function offScale(
+  xs: readonly number[],
+  s: { values: readonly Value[]; format: (v: number) => string },
+  sx: Scale,
+  sy: Scale,
+  width: (text: string) => number,
+  left: number,
+  right: number,
+): { x: number; label: string | undefined; end: boolean }[] {
+  const top = sy.domain[1];
+  const over = xs.flatMap((x, i) => {
+    const v = s.values[i];
+    return typeof v === "number" && v > top ? [{ x: sx(x), v }] : [];
+  });
+  const taken: [number, number][] = [];
+  const labels = new Map<number, { text: string; end: boolean }>();
+  for (const o of sorted(over, (a, b) => b.v - a.v).slice(0, OVER_LABELS)) {
+    // The value alone where the whole label has no room (a phone).
+    const fit = [`${s.format(o.v)}, off the scale`, s.format(o.v)].flatMap((text) => {
+      const w = width(text) + 7;
+      // To the column's right where that is free and inside the plot, else to its left.
+      const side = [false, true].find((end) => {
+        const a = end ? o.x - w : o.x;
+        const b = end ? o.x : o.x + w;
+        return (
+          a >= left &&
+          b <= right &&
+          !taken.some(([p, q]) => a < q + 8 && b > p - 8) &&
+          // Nor over another off-scale column's mark.
+          !over.some((m) => m.x !== o.x && m.x > a - 6 && m.x < b + 6)
+        );
+      });
+      return side === undefined ? [] : [{ text, w, end: side }];
+    })[0];
+    if (!fit) continue;
+    taken.push(fit.end ? [o.x - fit.w, o.x] : [o.x, o.x + fit.w]);
+    labels.set(o.x, { text: fit.text, end: fit.end });
+  }
+  return over.map((o) => ({
+    x: o.x,
+    label: labels.get(o.x)?.text,
+    end: labels.get(o.x)?.end ?? false,
+  }));
 }
