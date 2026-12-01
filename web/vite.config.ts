@@ -70,7 +70,7 @@ export default defineConfig({
           groups: [
             {
               name: "app",
-              test: /\/src\/(index\.tsx|lib\/(live|blocks-topic|projected-topic|clock)\.ts|components\/(Amount|DataTable|FeeRate|Hash|Note|SectionHeader|Strata|Time|qr\/QrButton)\.tsx)$/,
+              test: /\/src\/(index\.tsx|lib\/(live|blocks-topic|projected-topic|clock|pools)\.ts|components\/(Amount|DataTable|FeeRate|Hash|Note|PoolName|SectionHeader|Strata|Time|qr\/QrButton)\.tsx)$/,
             },
           ],
         },

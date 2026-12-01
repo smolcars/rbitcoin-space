@@ -314,8 +314,11 @@
     position: absolute;
     inset: 0;
     opacity: var(--tile-tint);
+    transition: opacity var(--dur-slow) var(--ease-out);
   }
-  .strip-tile--projected .strip-tile__tint {
+  /* A block crossing the line stays provisional until it sets, then deepens with its faces. */
+  .strip-tile--projected .strip-tile__tint,
+  .strip-tile--crossing .strip-tile__tint {
     opacity: var(--tile-tint-projected);
   }
   /* Clipped here, not on the gauge, whose right face reaches outside it. No seams to run through
