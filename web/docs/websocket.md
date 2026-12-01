@@ -86,7 +86,7 @@ The backend's details, as `GET /api/v1/backend-info` gives them, and the difficu
     "hostname": null,
     "lightning": true,
     "osVersion": null,
-    "version": "0.6.0"
+    "version": "0.5.0"
   },
   "da": {
     "adjustedTimeAvg": 550385,
