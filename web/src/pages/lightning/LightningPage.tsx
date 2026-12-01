@@ -517,6 +517,15 @@ function History(props: {
           )}
         </Show>
       </Show>
+      {/* There from the first render, the chart loaded or not, filled only on a failure of the
+          channels' opens and closes, so a screen reader hears it once. */}
+      <Show when={props.figure.key === "channels"}>
+        <p class="visually-hidden ln-lane-live" role="status">
+          {props.flows === undefined && props.flowsRetry !== undefined
+            ? "The opens and closes under the line did not load."
+            : ""}
+        </p>
+      </Show>
     </section>
   );
 }
@@ -714,10 +723,6 @@ function HistoryChart(props: {
             </span>
           </p>
         </div>
-        {/* Always there, filled only on a failure, so a screen reader hears it once. */}
-        <p class="visually-hidden ln-lane-live" role="status">
-          {failed() ? "The opens and closes under the line did not load." : ""}
-        </p>
       </Show>
     </div>
   );

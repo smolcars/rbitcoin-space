@@ -437,6 +437,18 @@ describe("the overview", () => {
     await waitFor(() => expect(el.querySelector(".chart__lane")).toBeNull());
   });
 
+  it("announces failed flows even when the history chart never loaded", async () => {
+    delete replies["/app/lightning/statistics/1w"];
+    replies["/app/lightning/flows?period=1w"] = json({ error: "broken" }, 500);
+    const el = mount(() => <LightningPage />, "/regtest/lightning");
+    await waitFor(() =>
+      expect(el.querySelector(".ln-lane-live")?.textContent).toBe(
+        "The opens and closes under the line did not load.",
+      ),
+    );
+    expect(el.querySelector(".chart__lane")).toBeNull();
+  });
+
   it("says when the flows did not load, and asks again on Try again, the lane's room held", async () => {
     const step = 21_600;
     const last = Math.floor((T0 + 60) / step) * step;
