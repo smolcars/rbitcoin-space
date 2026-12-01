@@ -1,13 +1,22 @@
-import { type Accessor, createEffect, createMemo, createSignal, For, onCleanup } from "solid-js";
-import { fetchAppStamped, withRetry } from "../../lib/api";
-import { type DifficultyAdjustment, PERIOD } from "../../lib/difficulty";
+import {
+  type Accessor,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  untrack,
+} from "solid-js";
+import { fetchAppStamped } from "../../lib/api";
+import { PERIOD } from "../../lib/difficulty";
 import type { Network } from "../../lib/network";
 import {
+  type Accepted,
   barsSummary,
-  type DifficultyBlocks,
+  drawable,
   groupBars,
   isDifficultyBlocks,
-  sameTip,
+  retryDelay,
   SPACING,
 } from "./difficulty-bars";
 
@@ -19,20 +28,21 @@ const BAR = 4.6;
 const HEIGHT = 72;
 /** A slot still to come is a stub this tall. */
 const STUB = 3;
-/** The blocks' times trail a new answer by a moment; ask again this often, this many times. */
-export const BEHIND_RETRY_MS = 1_500;
-const BEHIND_TRIES = 4;
 
 /**
  * The period so far as bars, each the average time between a few blocks in a row: `--series-1`
  * when faster than ten minutes, `--series-2` when slower, over a dashed ten-minute line, with a
- * stub for each group still to come. Asked again whenever the answer moves to a new tip, and drawn
- * only when stamped with that same tip. A phone's width groups twice as many blocks to a bar.
+ * stub for each group still to come. A phone's width groups twice as many blocks to a bar.
+ *
+ * The bars are drawn only from block times accepted for the very tip, by hash, of the answer
+ * shown beside them; otherwise only the stubs (`drawable`). Each new hash is asked for once, then
+ * again on `retryDelay`'s schedule while the replies are of another tip or fail, waiting while
+ * the page is hidden; a new hash, or the panel leaving, cancels what is pending. An answer of
+ * unknown tip asks for nothing.
  */
 export function DifficultyBars(props: {
   network: Network;
-  answer: Accessor<DifficultyAdjustment | undefined>;
-  /** The hash of the tip the answer is as of. */
+  /** The hash of the tip the answer shown is as of. */
   tip: Accessor<string | undefined>;
 }) {
   const narrow = typeof matchMedia === "function" ? matchMedia("(max-width: 40em)") : undefined;
@@ -44,54 +54,61 @@ export function DifficultyBars(props: {
     onCleanup(() => narrow.removeEventListener("change", follow));
   }
   const perBar = () => (phone() ? 24 : 12);
-  const [data, setData] = createSignal<DifficultyBlocks>();
-  let controller: AbortController | undefined;
-  let behind: ReturnType<typeof setTimeout> | undefined;
-  let tries = 0;
+  const [accepted, setAccepted] = createSignal<Accepted>();
 
-  const load = (want: string | undefined) => {
+  let controller: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onVisible: (() => void) | undefined;
+  const cancel = () => {
     controller?.abort();
-    clearTimeout(behind);
+    controller = undefined;
+    clearTimeout(timer);
+    timer = undefined;
+    if (onVisible) document.removeEventListener("visibilitychange", onVisible);
+    onVisible = undefined;
+  };
+  /** Runs `f` now, or once the page is shown again. */
+  const whenVisible = (f: () => void) => {
+    if (!document.hidden) return f();
+    onVisible = () => {
+      if (document.hidden) return;
+      if (onVisible) document.removeEventListener("visibilitychange", onVisible);
+      onVisible = undefined;
+      f();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+  };
+  /** Ask number `asked + 1` for the times of `want`. */
+  const ask = (want: string, asked: number) => {
     const c = new AbortController();
     controller = c;
+    const again = () => {
+      if (c.signal.aborted) return;
+      const wait = retryDelay(asked + 1);
+      if (wait === undefined) return;
+      timer = setTimeout(() => whenVisible(() => ask(want, asked + 1)), wait);
+    };
     // Never the page's cache: an answer from it carries no tip to compare.
-    withRetry(
-      () => fetchAppStamped<unknown>(props.network, "/difficulty/blocks", { signal: c.signal }),
-      c.signal,
-    ).then(
+    fetchAppStamped<unknown>(props.network, "/difficulty/blocks", { signal: c.signal }).then(
       ({ value, tip }) => {
-        if (c.signal.aborted || !isDifficultyBlocks(value)) return;
-        if (sameTip(tip?.hash, want)) {
-          setData(value);
-          tries = 0;
-        } else if (tries < BEHIND_TRIES) {
-          // Times from another tip than the answer's: the server is still reading, or the reply
-          // is from a branch that left the chain. The last bars drawn stay while it is asked again.
-          tries++;
-          behind = setTimeout(() => load(want), BEHIND_RETRY_MS);
-        } else {
-          // Still not the answer's tip: the bars drawn may be of a branch that left the chain.
-          setData(undefined);
-        }
+        if (c.signal.aborted) return;
+        if (isDifficultyBlocks(value) && tip?.hash === want)
+          setAccepted({ hash: want, blocks: value });
+        else again();
       },
-      // The bars are a picture beside the figures: a failure leaves the last ones, or the stubs.
-      () => undefined,
+      again,
     );
   };
-  createEffect(
-    () => (props.answer() ? { want: props.tip() } : undefined),
-    (asked) => {
-      if (asked === undefined) return;
-      tries = 0;
-      load(asked.want);
-    },
-  );
-  onCleanup(() => {
-    controller?.abort();
-    clearTimeout(behind);
+  // Keyed on the hash: the same tip answered again asks for nothing.
+  createEffect(props.tip, (want) => {
+    cancel();
+    if (want !== undefined && untrack(accepted)?.hash !== want) whenVisible(() => ask(want, 0));
   });
+  onCleanup(cancel);
 
-  const bars = createMemo(() => groupBars(data()?.intervals ?? [], perBar()));
+  const bars = createMemo(() =>
+    groupBars(drawable(accepted(), props.tip())?.intervals ?? [], perBar()),
+  );
   const height = (seconds: number) =>
     Math.max(STUB, (Math.min(TOP, Math.max(0, seconds)) / TOP) * HEIGHT);
   const width = () => Math.ceil(PERIOD / perBar()) * SLOT;

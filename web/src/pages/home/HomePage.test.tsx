@@ -7,7 +7,6 @@ import { groupDigits } from "../../lib/format";
 import { type BlockSummary, clearSummaries } from "../../lib/summary";
 import HomePage from "./HomePage";
 import { FEES_CONFIRM_MS, FEES_POLL_MS } from "./fees";
-import { BEHIND_RETRY_MS } from "./DifficultyBars";
 import { PACE_MS } from "./RecentTxs";
 
 const chain = (from: number, to: number, branch = "a") =>
@@ -1564,7 +1563,7 @@ describe("colour where it carries meaning", () => {
     // which a tap or a key opens to every band's share.
     const more = el.querySelector<HTMLDetailsElement>("details.home-waiting__more");
     const summary = more?.querySelector("summary");
-    expect(summary?.textContent).toBe("Most at < 0.12 sat/vB: 40%All bands");
+    expect(summary?.textContent).toBe("Most at < 0.12 sat/vB: 40%Bands waiting");
     expect(more?.open).toBe(false);
     summary?.click();
     expect(more?.open).toBe(true);
@@ -1604,10 +1603,13 @@ describe("colour where it carries meaning", () => {
   });
   // Blocks 973 728 to the tip, 975 523: the first twelve at 9 minutes, the rest at 11.
   const intervals = Array.from({ length: 1796 }, (_, i) => (i < 12 ? 540 : 660));
+  /** The strip's tip: an answer as of it is not asked again. */
+  const TIP = fakeBlock(10).id;
 
   it("draws the period so far as bars, faster and slower in their own colours", async () => {
-    replies["/v1/difficulty-adjustment"] = () => Response.json(ADJUSTMENT);
-    replies["/signet/app/difficulty/blocks"] = () => Response.json({ start: 973_728, intervals });
+    replies["/v1/difficulty-adjustment"] = () => Response.json(ADJUSTMENT, { headers: stamp(TIP) });
+    replies["/signet/app/difficulty/blocks"] = () =>
+      Response.json({ start: 973_728, intervals }, { headers: stamp(TIP) });
     const el = mount(() => <HomePage />, "/signet/");
     const plot = () => el.querySelector(".home-diffbars__plot");
     await waitFor(() => expect(plot()?.querySelectorAll(".home-diffbars__bar")).toHaveLength(150));
@@ -1621,33 +1623,61 @@ describe("colour where it carries meaning", () => {
     expect(el.querySelector(".home-difficulty .difficulty__bar")).toBeNull();
   });
 
-  it("never draws block times stamped with another tip than the answer's, by hash", async () => {
+  it("drops the bars at once when the answer moves to another block at the same height", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const tip = fakeBlock(10).id;
-      // The same height on a branch that left the chain: only its hash tells them apart.
+      // The first answers are as of a block that then left the chain (the first, and the one asked
+      // when the strip's tip arrives); the retry after them is as of the strip's.
       const orphan = "cd".repeat(32);
+      let answers = 0;
       replies["/v1/difficulty-adjustment"] = () =>
-        Response.json(ADJUSTMENT, { headers: stamp(tip) });
-      let asks = 0;
+        Response.json(ADJUSTMENT, { headers: stamp(answers++ < 2 ? orphan : TIP) });
       let served = orphan;
+      let asks = 0;
       replies["/signet/app/difficulty/blocks"] = () => {
         asks++;
         return Response.json({ start: 973_728, intervals }, { headers: stamp(served) });
       };
       const el = mount(() => <HomePage />, "/signet/");
       const bars = () => el.querySelectorAll(".home-diffbars__bar");
-      await waitFor(() => expect(asks).toBe(1));
-      await vi.advanceTimersByTimeAsync(50);
-      expect(bars()).toHaveLength(0);
-      // Asked again, and drawn once the times are of the answer's own tip.
-      served = tip;
-      await vi.advanceTimersByTimeAsync(BEHIND_RETRY_MS + 100);
+      // Drawn beside the answer as of the orphan, whose times they are.
       await waitFor(() => expect(bars()).toHaveLength(150));
-      expect(asks).toBe(2);
-      // Caught up: no more asking.
-      await vi.advanceTimersByTimeAsync(10 * BEHIND_RETRY_MS);
-      expect(asks).toBe(2);
+      // The answer moves to the strip's block; the server still has the orphan's times.
+      expect(asks).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_600);
+      await waitFor(() => expect(answers).toBe(3));
+      await waitFor(() => expect(asks).toBe(2));
+      expect(bars()).toHaveLength(0);
+      // The server catches up: drawn again at the next ask.
+      served = TIP;
+      await vi.advanceTimersByTimeAsync(1_600);
+      await waitFor(() => expect(bars()).toHaveLength(150));
+      expect(asks).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks for the bars once while the answer keeps its hash", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // The answer lags the strip, so it is asked again and again, always as of the same block.
+      const behind = "ab".repeat(32);
+      let answers = 0;
+      replies["/v1/difficulty-adjustment"] = () => {
+        answers++;
+        return Response.json(ADJUSTMENT, { headers: stamp(behind) });
+      };
+      let asks = 0;
+      replies["/signet/app/difficulty/blocks"] = () => {
+        asks++;
+        return Response.json({ start: 973_728, intervals }, { headers: stamp(behind) });
+      };
+      const el = mount(() => <HomePage />, "/signet/");
+      await waitFor(() => expect(el.querySelectorAll(".home-diffbars__bar")).toHaveLength(150));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(answers).toBeGreaterThanOrEqual(5);
+      expect(asks).toBe(1);
     } finally {
       vi.useRealTimers();
     }
@@ -1661,8 +1691,9 @@ describe("colour where it carries meaning", () => {
       addEventListener: (_: string, f: (e: { matches: boolean }) => void) => listeners.push(f),
       removeEventListener: () => undefined,
     }));
-    replies["/v1/difficulty-adjustment"] = () => Response.json(ADJUSTMENT);
-    replies["/signet/app/difficulty/blocks"] = () => Response.json({ start: 973_728, intervals });
+    replies["/v1/difficulty-adjustment"] = () => Response.json(ADJUSTMENT, { headers: stamp(TIP) });
+    replies["/signet/app/difficulty/blocks"] = () =>
+      Response.json({ start: 973_728, intervals }, { headers: stamp(TIP) });
     const el = mount(() => <HomePage />, "/signet/");
     const slots = () => el.querySelectorAll(".home-diffbars__plot rect");
     await waitFor(() => expect(el.querySelectorAll(".home-diffbars__bar")).toHaveLength(150));

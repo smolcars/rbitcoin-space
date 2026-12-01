@@ -97,12 +97,12 @@ impl Difficulty {
 /// the last answer and is retried with backoff.
 pub async fn run(ctx: Arc<NetworkContext>, mut events: broadcast::Receiver<electrum::Event>) {
     let network = ctx.config.network;
-    let mut failures = 0u32;
+    let mut streaks = Streaks::default();
     let mut retries = 0u32;
     loop {
         let retry = match refresh(&ctx).await {
             Ok(()) => {
-                failures = 0;
+                streaks = Streaks::default();
                 retries = 0;
                 None
             }
@@ -116,7 +116,7 @@ pub async fn run(ctx: Arc<NetworkContext>, mut events: broadcast::Receiver<elect
                 if retries.is_power_of_two() {
                     logging::emit(&DifficultyRetried {
                         network: network.name(),
-                        stage,
+                        stage: stage.label(),
                         height,
                         retries,
                     });
@@ -128,11 +128,11 @@ pub async fn run(ctx: Arc<NetworkContext>, mut events: broadcast::Receiver<elect
                 height,
                 error,
             }) => {
-                failures = failures.saturating_add(1);
+                let failures = streaks.fail(stage);
                 if failures.is_power_of_two() {
                     logging::emit(&DifficultyRefreshFailed {
                         network: network.name(),
-                        stage,
+                        stage: stage.label(),
                         height,
                         error,
                         failures,
@@ -181,10 +181,52 @@ async fn chain_changed(
     }
 }
 
+/// The two parts a refresh computes, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// The answer to `/api/v1/difficulty-adjustment`.
+    Adjustment,
+    /// The period's block times, read after the answer is published.
+    BlockTimes,
+}
+
+impl Stage {
+    fn label(self) -> &'static str {
+        match self {
+            Stage::Adjustment => "adjustment",
+            Stage::BlockTimes => "block_times",
+        }
+    }
+}
+
+/// Failures in a row, per stage, so a streak of one never hides the other's first warning.
+#[derive(Debug, Default)]
+struct Streaks {
+    adjustment: u32,
+    block_times: u32,
+}
+
+impl Streaks {
+    /// Counts a failure of `stage` and returns its streak. The block times are read only once the
+    /// answer is current, so their failure ends the answer's streak.
+    fn fail(&mut self, stage: Stage) -> u32 {
+        match stage {
+            Stage::Adjustment => {
+                self.adjustment = self.adjustment.saturating_add(1);
+                self.adjustment
+            }
+            Stage::BlockTimes => {
+                self.adjustment = 0;
+                self.block_times = self.block_times.saturating_add(1);
+                self.block_times
+            }
+        }
+    }
+}
+
 /// Why a refresh failed: which part, at the tip of what height, and the error's label.
 struct Failure {
-    /// `adjustment` or `block_times`.
-    stage: &'static str,
+    stage: Stage,
     height: u32,
     error: &'static str,
 }
@@ -197,7 +239,7 @@ async fn refresh(ctx: &NetworkContext) -> Result<(), Failure> {
     };
     if ctx.difficulty.current().is_none_or(|a| a.tip != tip.hash) {
         answer(ctx, &tip).await.map_err(|(height, error)| Failure {
-            stage: "adjustment",
+            stage: Stage::Adjustment,
             height,
             error,
         })?;
@@ -208,7 +250,7 @@ async fn refresh(ctx: &NetworkContext) -> Result<(), Failure> {
         let times = period_times(ctx, start, &tip)
             .await
             .map_err(|error| Failure {
-                stage: "block_times",
+                stage: Stage::BlockTimes,
                 height: tip.height,
                 error,
             })?;
@@ -389,6 +431,19 @@ mod tests {
             topic: Topic::Outpoint(OutPoint::null()),
             status: Status::ScriptHash(None),
         }
+    }
+
+    #[test]
+    fn each_stage_keeps_its_own_streak() {
+        let mut s = Streaks::default();
+        assert_eq!(s.fail(Stage::BlockTimes), 1);
+        assert_eq!(s.fail(Stage::BlockTimes), 2);
+        // The answer's first failure after two of the block times is its first: it warns.
+        assert_eq!(s.fail(Stage::Adjustment), 1);
+        assert_eq!(s.fail(Stage::Adjustment), 2);
+        // The block times keep counting where they were; their failure means the answer is current.
+        assert_eq!(s.fail(Stage::BlockTimes), 3);
+        assert_eq!(s.fail(Stage::Adjustment), 1);
     }
 
     #[tokio::test(start_paused = true)]

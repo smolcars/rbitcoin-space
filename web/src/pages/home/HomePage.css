@@ -228,7 +228,7 @@
     font-size: var(--text-xs);
     color: var(--color-text-muted);
   }
-  /* The largest band in words; a tap or a key opens every band's share. */
+  /* The largest band in words; a tap or a key opens the share of every band that holds any. */
   .home-waiting__summary {
     display: flex;
     flex-wrap: wrap;

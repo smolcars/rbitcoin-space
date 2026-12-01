@@ -54,11 +54,35 @@ export function barsSummary(bars: readonly Bar[], perBar: number): string {
   } so far, ${faster} faster than 10 minutes.`;
 }
 
+/** Block times as accepted: the tip hash they were stamped with. */
+export interface Accepted {
+  hash: string;
+  blocks: DifficultyBlocks;
+}
+
 /**
- * Whether block times stamped with `reply`'s tip may be drawn beside an answer as of `want`: only
- * the same block, by hash, so times from a branch that left the chain, or from before a rollback,
- * are never drawn as current. An answer of unknown tip (read from the page's cache) takes any.
+ * The times to draw beside an answer as of `shown`: only those accepted for that very block, by
+ * hash. Times from a branch that left the chain, from before a rollback, or beside an answer whose
+ * tip is unknown are never drawn as current; the bars show their empty slots instead.
  */
-export function sameTip(reply: string | undefined, want: string | undefined): boolean {
-  return want === undefined || reply === want;
+export function drawable(
+  accepted: Accepted | undefined,
+  shown: string | undefined,
+): DifficultyBlocks | undefined {
+  return shown !== undefined && accepted?.hash === shown ? accepted.blocks : undefined;
+}
+
+/** A quick burst while the server finishes reading, then a slow ask until about a block passes. */
+const QUICK_MS = 1_500;
+const QUICK_TRIES = 4;
+const SLOW_MS = [30_000, ...Array.from({ length: 9 }, () => 60_000)];
+
+/**
+ * How long to wait before ask number `asked + 1` for times of one tip, after `asked` answers that
+ * were not of it (another tip, or a failure); undefined once the schedule is spent, about ten
+ * minutes in, when the next block normally brings a new tip to ask for.
+ */
+export function retryDelay(asked: number): number | undefined {
+  if (asked <= QUICK_TRIES) return QUICK_MS;
+  return SLOW_MS[asked - QUICK_TRIES - 1];
 }

@@ -12,9 +12,7 @@ export function DifficultyPanel(props: { network: Network; tip: Accessor<string 
       <DifficultyAdjustment
         network={props.network}
         tip={props.tip}
-        picture={(answer, tip) => (
-          <DifficultyBars network={props.network} answer={answer} tip={tip} />
-        )}
+        picture={(tip) => <DifficultyBars network={props.network} tip={tip} />}
       />
     </section>
   );

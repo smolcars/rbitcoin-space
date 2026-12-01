@@ -1,0 +1,174 @@
+// The bars' state machine (docs/DESIGN.md "Home"): what is drawn beside which answer, and which
+// request or timer runs, for each event.
+import { createSignal } from "solid-js";
+import { render } from "@solidjs/web";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { waitFor } from "../../components/test-utils";
+import { clearApiCache } from "../../lib/api";
+import { DifficultyBars } from "./DifficultyBars";
+
+const A = "aa".repeat(32);
+const B = "bb".repeat(32);
+/** 1 796 blocks into the period at 11 minutes: 150 bars drawn of 168. */
+const BLOCKS = { start: 973_728, intervals: Array.from({ length: 1796 }, () => 660) };
+
+/** What the server stamps its next answers with, and every ask it was sent. */
+let served: string;
+let asks: number;
+let hidden: boolean;
+let dispose: (() => void) | undefined;
+
+function serve() {
+  vi.stubGlobal("fetch", async (url: string) => {
+    expect(url).toBe("/signet/app/difficulty/blocks");
+    asks++;
+    return Response.json(BLOCKS, {
+      headers: { "x-bitcoin-chain-tip": served, "x-bitcoin-chain-tip-height": "975523" },
+    });
+  });
+}
+
+function mountBars(tip: string | undefined) {
+  const [shown, setShown] = createSignal(tip);
+  const el = document.createElement("div");
+  document.body.append(el);
+  dispose = render(() => <DifficultyBars network="signet" tip={shown} />, el);
+  const bars = () => el.querySelectorAll(".home-diffbars__bar").length;
+  return { setShown, bars };
+}
+
+/** Lets timers and the replies they cause run. */
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  clearApiCache();
+  served = A;
+  asks = 0;
+  hidden = false;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  serve();
+});
+afterEach(() => {
+  dispose?.();
+  dispose = undefined;
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  document.body.replaceChildren();
+});
+
+describe("the difficulty bars", () => {
+  it("draw times only beside the answer of the same hash, through a same-height reorg", async () => {
+    const { setShown, bars } = mountBars(A);
+    await waitFor(() => expect(bars()).toBe(150));
+    // The answer moves to B at the same height; the server's times are still A's.
+    setShown(B);
+    await pass(0);
+    expect(bars()).toBe(0);
+    await waitFor(() => expect(asks).toBe(2));
+    expect(bars()).toBe(0);
+    // The server catches up: the next ask draws them.
+    served = B;
+    await pass(1_600);
+    await waitFor(() => expect(bars()).toBe(150));
+    expect(asks).toBe(3);
+    // Back to A (the reorg undone): only the last times accepted are kept, so A's are asked again.
+    setShown(A);
+    await pass(0);
+    expect(bars()).toBe(0);
+    await waitFor(() => expect(asks).toBe(4));
+  });
+
+  it("draw nothing and ask nothing beside an answer of unknown tip", async () => {
+    const { bars } = mountBars(undefined);
+    await pass(120_000);
+    expect(asks).toBe(0);
+    expect(bars()).toBe(0);
+  });
+
+  it("ask the same hash once however often it is answered again", async () => {
+    const { setShown, bars } = mountBars(A);
+    await waitFor(() => expect(bars()).toBe(150));
+    setShown(A);
+    setShown(A);
+    await pass(60_000);
+    expect(asks).toBe(1);
+  });
+
+  it("keep asking slowly after the quick burst, and draw once the times match", async () => {
+    served = B;
+    const { bars } = mountBars(A);
+    // One ask, then four 1.5 s apart.
+    await pass(7_000);
+    expect(asks).toBe(5);
+    expect(bars()).toBe(0);
+    // Then 30 s on: the server has caught up.
+    served = A;
+    await pass(29_000);
+    expect(asks).toBe(6);
+    await waitFor(() => expect(bars()).toBe(150));
+    // Matched: no more asking.
+    await pass(15 * 60_000);
+    expect(asks).toBe(6);
+  });
+
+  it("give up about ten minutes in, until the hash changes", async () => {
+    served = B;
+    const { setShown } = mountBars(A);
+    await pass(20 * 60_000);
+    // 1 + 4 quick + 10 slow (30 s, then 60 s nine times).
+    expect(asks).toBe(15);
+    await pass(20 * 60_000);
+    expect(asks).toBe(15);
+    setShown(B);
+    await waitFor(() => expect(asks).toBe(16));
+  });
+
+  it("stop asking when the hash changes or the panel leaves", async () => {
+    served = "cc".repeat(32);
+    const { setShown } = mountBars(A);
+    await pass(7_000);
+    expect(asks).toBe(5);
+    // A new hash cancels A's slow timer and starts B's schedule.
+    setShown(B);
+    await pass(0);
+    expect(asks).toBe(6);
+    await pass(7_000);
+    expect(asks).toBe(10);
+    // The panel leaves during the slow phase: nothing more.
+    dispose?.();
+    dispose = undefined;
+    await pass(30 * 60_000);
+    expect(asks).toBe(10);
+  });
+
+  it("wait while the page is hidden, and ask once it is shown", async () => {
+    served = B;
+    mountBars(A);
+    await pass(100);
+    expect(asks).toBe(1);
+    hidden = true;
+    await pass(10 * 60_000);
+    // The timer due 1.5 s in found the page hidden, and waits.
+    expect(asks).toBe(1);
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await pass(0);
+    expect(asks).toBe(2);
+  });
+
+  it("regroup on a breakpoint change without asking again", async () => {
+    const listeners: ((e: { matches: boolean }) => void)[] = [];
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: (_: string, f: (e: { matches: boolean }) => void) => listeners.push(f),
+      removeEventListener: () => undefined,
+    }));
+    const { bars } = mountBars(A);
+    await waitFor(() => expect(bars()).toBe(150));
+    for (const f of listeners) f({ matches: true });
+    await waitFor(() => expect(bars()).toBe(75));
+    expect(asks).toBe(1);
+  });
+});

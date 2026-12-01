@@ -27,7 +27,7 @@ const BEHIND_TRIES = 4;
 /**
  * The period's progress bar and the expected, next and previous change. Fetched once, then again
  * whenever `tip` moves. On a network that never retargets it says so instead. `picture` draws the
- * period in the bar's place, from the answer shown and the hash of the tip it is as of.
+ * period in the bar's place, from the hash of the tip the answer shown is as of.
  */
 export function DifficultyAdjustment(props: {
   network: Network;
@@ -49,10 +49,8 @@ export function DifficultyAdjustment(props: {
   );
 }
 
-type Picture = (
-  answer: Accessor<Reply | undefined>,
-  tip: Accessor<string | undefined>,
-) => JSX.Element;
+/** Draws the period from the hash of the tip the answer shown is as of. */
+type Picture = (tip: Accessor<string | undefined>) => JSX.Element;
 
 function Stat(props: { label: string; children: JSX.Element }) {
   return (
@@ -104,6 +102,11 @@ function Adjustment(props: {
         } else setError(new Error("The server sent a reply that could not be read."));
         answeredAt = tip?.hash;
         setAnswerTip(tip?.hash);
+        // From the page's cache, with no tip: a picture drawn by the tip's hash needs one now.
+        if (!tip && !fresh && props.picture) {
+          load();
+          return;
+        }
         // The answer is as of an older tip than the strip shows: the server is still recomputing.
         const want = props.tip();
         if (want && tip && tip.hash !== want && behindTries < BEHIND_TRIES) {
@@ -154,7 +157,7 @@ function Adjustment(props: {
       {/* The home page shows the count and figures only: the sentence stays in the title. */}
       <figure class="difficulty__period" title={paceTitle()}>
         {props.picture ? (
-          props.picture(d, answerTip)
+          props.picture(answerTip)
         ) : (
           <div class="difficulty__bar">
             <span

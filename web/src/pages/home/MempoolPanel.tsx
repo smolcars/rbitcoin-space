@@ -60,7 +60,7 @@ export function largestBand(bands: readonly FeeBandShare[]): FeeBandShare | unde
 /**
  * The whole mempool's virtual size as one bar by fee band, cheapest at the left, each band as wide
  * as its share. A band that holds any is at least a sliver, so none is lost to rounding. Under it,
- * the largest band in words, which opens every band's share: the figures are a tap or a key away,
+ * the largest band in words, which opens the share of every band that holds any: the figures are a tap or a key away,
  * never only in a hover title.
  */
 function WaitingBar(props: { bands: readonly FeeBandShare[] | undefined }) {
@@ -97,7 +97,7 @@ function WaitingBar(props: { bands: readonly FeeBandShare[] | undefined }) {
                   Most at <span class="num">{rangeLabel(m())}</span> sat/vB:{" "}
                   <span class="num">{percent(m().share)}</span>
                 </span>
-                <span class="home-waiting__toggle">All bands</span>
+                <span class="home-waiting__toggle">Bands waiting</span>
               </summary>
               <ul class="home-waiting__list">
                 <For each={held()}>

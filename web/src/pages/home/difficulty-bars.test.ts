@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { barsSummary, groupBars, isDifficultyBlocks, sameTip } from "./difficulty-bars";
+import {
+  barsSummary,
+  drawable,
+  groupBars,
+  isDifficultyBlocks,
+  retryDelay,
+} from "./difficulty-bars";
 
 describe("groupBars", () => {
   it("averages each group of blocks, and leaves the groups to come empty", () => {
@@ -42,14 +48,26 @@ describe("isDifficultyBlocks", () => {
   });
 });
 
-describe("sameTip", () => {
-  it("takes block times only from the answer's own tip, by hash", () => {
+describe("drawable", () => {
+  const blocks = { start: 0, intervals: [600] };
+  it("gives the times only beside an answer of the very hash they were accepted for", () => {
     const tip = "ab".repeat(32);
-    expect(sameTip(tip, tip)).toBe(true);
-    // The same height on another branch, a rollback's older tip, or no stamp at all.
-    expect(sameTip("cd".repeat(32), tip)).toBe(false);
-    expect(sameTip(undefined, tip)).toBe(false);
-    // An answer of unknown tip has nothing to compare with.
-    expect(sameTip("cd".repeat(32), undefined)).toBe(true);
+    expect(drawable({ hash: tip, blocks }, tip)).toBe(blocks);
+    // The same height on another branch, or a rollback's older tip.
+    expect(drawable({ hash: "cd".repeat(32), blocks }, tip)).toBeUndefined();
+    // Nothing accepted yet, or an answer of unknown tip.
+    expect(drawable(undefined, tip)).toBeUndefined();
+    expect(drawable({ hash: tip, blocks }, undefined)).toBeUndefined();
+  });
+});
+
+describe("retryDelay", () => {
+  it("asks four times quickly, then slowly for about ten minutes, then gives up", () => {
+    const delays = Array.from({ length: 16 }, (_, i) => retryDelay(i + 1));
+    expect(delays.slice(0, 4)).toStrictEqual([1_500, 1_500, 1_500, 1_500]);
+    expect(delays[4]).toBe(30_000);
+    expect(delays.slice(5, 14)).toStrictEqual(Array.from({ length: 9 }, () => 60_000));
+    expect(delays[14]).toBeUndefined();
+    expect(delays.slice(0, 14).reduce((a, b) => (a ?? 0) + (b ?? 0), 0)).toBe(576_000);
   });
 });

@@ -629,3 +629,42 @@ async fn a_failed_read_of_the_block_times_is_logged_as_such_and_its_recovery_too
     let read = logged(|v| v["event"] == "difficulty_block_times_read" && v["height"] == 6050).await;
     assert_eq!(read["headers"], 3);
 }
+
+#[tokio::test]
+async fn each_stage_warns_at_its_own_first_failure() {
+    let esplora = Esplora::default();
+    // Heights 8063 to 8067: the tip is three blocks into the period starting at 8064.
+    let c = chain(BlockHash::all_zeros(), 5, T0 - 600, 600, LIMIT, 11);
+    esplora.add(8064, &c[1]);
+    esplora.add(6048, &header(T0 - 1_209_600, LIMIT));
+    let (app, electrum) = start(&esplora).await;
+    let mut peer = Peer::accept(&electrum).await;
+    peer.handshake(8066, &c[3]).await;
+    answer_at(&app, 8066).await;
+    // The block times fail twice in a row.
+    for failures in [1, 2] {
+        let req = peer.expect("blockchain.block.headers").await;
+        peer.send(
+            json!({"jsonrpc": "2.0", "id": req["id"], "error": {"code": 1, "message": "busy"}}),
+        )
+        .await;
+        logged(|v| {
+            v["event"] == "difficulty_refresh_failed"
+                && v["height"] == 8066
+                && v["stage"] == "block_times"
+                && v["failures"] == failures
+        })
+        .await;
+    }
+    // Then the answer fails at the next block: its own first failure, so it warns.
+    esplora.down.store(true, Ordering::SeqCst);
+    peer.push_tip(8067, &c[4]).await;
+    let failed = logged(|v| {
+        v["event"] == "difficulty_refresh_failed"
+            && v["height"] == 8067
+            && v["stage"] == "adjustment"
+    })
+    .await;
+    assert_eq!(failed["failures"], 1);
+    assert_eq!(failed["level"], "warn");
+}
