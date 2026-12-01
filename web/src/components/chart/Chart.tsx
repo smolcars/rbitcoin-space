@@ -170,6 +170,8 @@ export interface ChartLaneReading {
   name: string;
   fill: string;
   text: (i: number) => string;
+  /** The widest words it is expected to take, held in the readout before its data has come. */
+  reserve?: string;
 }
 
 /**
@@ -194,6 +196,11 @@ export interface ChartLane {
   time: (t: number) => string;
   /** The caption of the spans' table. */
   caption: string;
+  /**
+   * Its counts have not come yet: its room in the drawing and the readout is held, unseen and
+   * unannounced, so their arrival moves nothing. It has no spans, stops or figures until then.
+   */
+  pending?: boolean;
 }
 
 export interface ChartProps {
@@ -708,7 +715,7 @@ export default function Chart(props: ChartProps) {
   /** The lane's spans a reader can read: the drawn ones, at least partly inside the domain. */
   const laneSpans = createMemo((): number[] => {
     const l = props.lane;
-    if (!l || props.x.length === 0) return [];
+    if (!l || l.pending === true || props.x.length === 0) return [];
     const [lo, hi] = drawnRange();
     return l.x.flatMap((t, i) =>
       t + l.step > lo && t < hi && (l.from === undefined || t + l.step > l.from) ? [i] : [],
@@ -746,10 +753,17 @@ export default function Chart(props: ChartProps) {
   const laneForms = createMemo(() => {
     const l = props.lane;
     if (!l) return { time: [] as string[], values: [] as string[][] };
+    // Every span the domain can hold, whether or not its counts have come: the same before and after.
+    const [lo, hi] = drawnRange();
+    const times: string[] = [];
+    for (let t = Math.floor(lo / l.step) * l.step; t < hi && times.length < 1000; t += l.step) {
+      const form = l.time(t);
+      if (!times.includes(form)) times.push(form);
+    }
     return {
-      time: [...new Set(l.x.map((t) => l.time(t)))],
+      time: times,
       values: l.readings.map((r) => {
-        const forms = ["no data"];
+        const forms = r.reserve === undefined ? ["no data"] : ["no data", r.reserve];
         for (const i of laneSpans()) {
           const t = r.text(i);
           if (!forms.includes(t)) forms.push(t);
@@ -779,6 +793,12 @@ export default function Chart(props: ChartProps) {
   };
   const laneReading = () => {
     const l = props.lane;
+    if (l?.pending === true) {
+      return {
+        time: laneForms().time[0] ?? "",
+        values: l.readings.map((r) => ({ name: r.name, fill: r.fill, value: "no data" })),
+      };
+    }
     const s = laneSpan();
     if (!l || !s) return undefined;
     return {
@@ -793,7 +813,7 @@ export default function Chart(props: ChartProps) {
 
   const valueText = () => {
     const i = index();
-    const lane = laneReading();
+    const lane = props.lane?.pending === true ? undefined : laneReading();
     return `${when(i)}: ${readings(i)
       .filter((r) => !(r.rare && r.empty))
       .map((r) => `${r.name} ${r.value}`)
@@ -1001,7 +1021,12 @@ export default function Chart(props: ChartProps) {
         </ul>
         {/* Read from the memo, never a Show's accessor: the lane can go while a period changes. */}
         <Show when={laneReading() !== undefined}>
-          <p class="chart__lane-readout">
+          <p
+            class={[
+              "chart__lane-readout",
+              { "chart__lane--pending": props.lane?.pending === true },
+            ]}
+          >
             {/* Each field over all its forms, unseen: as wide as the widest, so no line is added. */}
             <span class="chart__when num">
               <Stacked forms={laneForms().time} now={laneReading()?.time ?? ""} />
@@ -1243,7 +1268,12 @@ export default function Chart(props: ChartProps) {
               />
               <Show when={f().lane}>
                 {(l) => (
-                  <g class="chart__lane">
+                  <g
+                    class={[
+                      "chart__lane",
+                      { "chart__lane--pending": props.lane?.pending === true },
+                    ]}
+                  >
                     <Show when={l().hatch}>
                       {(w) => (
                         <rect
@@ -1401,7 +1431,7 @@ export default function Chart(props: ChartProps) {
               >
                 {(t) => t()()}
               </Show>
-              <Show when={props.lane !== undefined}>
+              <Show when={props.lane !== undefined && props.lane.pending !== true}>
                 <DataTable
                   caption={props.lane?.caption ?? ""}
                   columns={laneColumns()}

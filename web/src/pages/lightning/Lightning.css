@@ -3154,6 +3154,10 @@
     font-size: var(--text-xs);
     color: var(--color-text-muted);
   }
+  /* Before the flows come: its room held, nothing shown. */
+  .ln-lane-key--pending {
+    visibility: hidden;
+  }
   .ln-lane-key__item {
     display: inline-flex;
     align-items: center;

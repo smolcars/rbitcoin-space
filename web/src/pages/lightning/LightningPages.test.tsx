@@ -525,13 +525,26 @@ describe("the overview", () => {
     const rows = [...table.querySelectorAll("tbody tr")].map((r) => text(r as HTMLElement));
     expect(rows).toHaveLength(24);
     expect(rows.find((r) => r.includes("01:00 to 02:00"))).toContain("713, 3 by force");
-    // With the figures open, a period whose lane is not there (yet) takes the lane and its table.
+    // With the figures open, a period whose flows have not come: the lane's room is held, unseen
+    // and unannounced, its spans' table gone; nothing breaks.
     el.querySelector<HTMLAnchorElement>(".periods a[href*='1w']")?.click();
     flush();
     await shows(el, "Channels, over time");
-    await waitFor(() => expect(el.querySelector(".chart__lane")).toBeNull());
+    await waitFor(() =>
+      expect(el.querySelector(".chart__lane")?.classList.contains("chart__lane--pending")).toBe(
+        true,
+      ),
+    );
     expect(text(el)).not.toContain("could not be shown");
-    expect(el.querySelector(".chart__lane-readout")).toBeNull();
+    expect(el.querySelector(".chart__lane-readout.chart__lane--pending")).not.toBeNull();
+    expect(el.querySelector(".ln-lane-key--pending")?.getAttribute("aria-hidden")).toBe("true");
+    const week = el.querySelector(".ln-history [role=slider]");
+    expect(week?.getAttribute("aria-valuetext")).not.toContain(";");
+    expect(
+      [...el.querySelectorAll(".ln-history caption")].some((c) =>
+        c.textContent?.startsWith("Channels opened and closed"),
+      ),
+    ).toBe(false);
   });
 
   it("starts a period's chart with nothing picked, never a point of one period beside a span of another", async () => {

@@ -292,6 +292,10 @@
     gap: var(--space-1) var(--space-3);
     margin: var(--space-1) 0 0;
   }
+  /* A lane whose counts have not come: its room held, nothing shown. */
+  .chart__lane--pending {
+    visibility: hidden;
+  }
   .chart__stack {
     display: inline-grid;
     justify-items: start;

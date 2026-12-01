@@ -549,6 +549,12 @@ export function spanTime(t: number, step: number): string {
   return `${formatMoment(t).replace(/ UTC$/, "")} to ${end} UTC`;
 }
 
+/** Each period's lane span, seconds, as `/flows` answers it. */
+const LANE_STEP: Record<string, number> = { "24h": 3600, "1w": 21_600, "1m": 86_400 };
+
+/** A lane span in a sentence: "hour", "6 hours", "day". */
+const spanWord = (step: number) => SPAN_WORDS[step]?.replace(/^(that|those) /, "") ?? "span";
+
 /** How long a lane's span is, in its readout's words. */
 const SPAN_WORDS: Record<number, string> = {
   3600: "that hour",
@@ -573,13 +579,20 @@ function HistoryChart(props: {
   const f = () => props.figure;
   const col = (key: keyof Stats) => props.s.points.map((p) => p[key]);
   const from = () => dataFrom(props.s);
+  /** Each period's span: what the flows answer for it, known before they come. */
+  const laneStep = () => LANE_STEP[props.s.interval] ?? 86_400;
+  /**
+   * Under the channels a lane, from the first draw: pending, unseen and unannounced, until the
+   * period's flows come, so their arrival moves nothing at any width. Other figures have none.
+   */
   const lane = () => {
+    if (f().key !== "channels") return undefined;
     const fl = props.flows;
-    if (fl === undefined) return undefined;
-    const sp = fl.spans;
+    const sp = fl?.spans ?? [];
+    const step = fl?.step ?? laneStep();
     return {
       x: sp.map((s) => s.time),
-      step: fl.step,
+      step,
       up: [{ name: "Opened", values: sp.map((s) => s.opened), fill: "var(--ln-age)" }],
       down: [
         {
@@ -596,6 +609,7 @@ function HistoryChart(props: {
           name: "Opened",
           fill: "var(--ln-age)",
           text: (i: number) => groupDigits(sp[i]?.opened ?? 0),
+          reserve: groupDigits(9999),
         },
         {
           name: "Closed",
@@ -604,10 +618,13 @@ function HistoryChart(props: {
             const span = sp[i];
             return span === undefined ? "–" : closedWords(span);
           },
+          // The widest a span's closes are expected to read, held before they come.
+          reserve: `${groupDigits(9999)}, ${groupDigits(999)} by force`,
         },
       ],
-      time: (t: number) => spanTime(t, fl.step),
-      caption: `Channels opened and closed each ${SPAN_WORDS[fl.step]?.replace(/^(that|those) /, "") ?? "span"}, ${props.period.words}`,
+      time: (t: number) => spanTime(t, step),
+      caption: `Channels opened and closed each ${spanWord(step)}, ${props.period.words}`,
+      pending: fl === undefined,
     };
   };
   const time = () =>
@@ -618,7 +635,7 @@ function HistoryChart(props: {
         <Chart
           label={`Lightning ${f().label.toLowerCase()}, ${props.period.words}`}
           // Only the chart with a lane clears its reading for a new view: its span must match its point.
-          view={props.flows === undefined ? undefined : `${props.period.id}|${f().key}`}
+          view={f().key === "channels" ? `${props.period.id}|${f().key}` : undefined}
           x={props.s.points.map((p) => p.time)}
           domain={[props.s.from, props.s.to]}
           dataFrom={dataFrom(props.s)}
@@ -654,24 +671,26 @@ function HistoryChart(props: {
           time={time()}
         />
       </Pending>
-      <Show when={props.flows}>
-        {(fl) => (
-          <p class="ln-lane-key">
-            Under the line, each {SPAN_WORDS[fl().step]?.replace(/^(that|those) /, "") ?? "span"}:{" "}
-            <span class="ln-lane-key__item">
-              <span class="ln-lane-key__swatch ln-lane--opened" aria-hidden="true" />
-              opened
-            </span>{" "}
-            <span class="ln-lane-key__item">
-              <span class="ln-lane-key__swatch ln-lane--closed" aria-hidden="true" />
-              closed
-            </span>{" "}
-            <span class="ln-lane-key__item">
-              <span class="ln-lane-key__swatch ln-lane--force" aria-hidden="true" />
-              of them by force
-            </span>
-          </p>
-        )}
+      {/* There from the first draw, unseen and unannounced until the flows come: nothing moves. */}
+      <Show when={f().key === "channels"}>
+        <p
+          class={["ln-lane-key", { "ln-lane-key--pending": props.flows === undefined }]}
+          aria-hidden={props.flows === undefined ? "true" : undefined}
+        >
+          Under the line, each {spanWord(props.flows?.step ?? laneStep())}:{" "}
+          <span class="ln-lane-key__item">
+            <span class="ln-lane-key__swatch ln-lane--opened" aria-hidden="true" />
+            opened
+          </span>{" "}
+          <span class="ln-lane-key__item">
+            <span class="ln-lane-key__swatch ln-lane--closed" aria-hidden="true" />
+            closed
+          </span>{" "}
+          <span class="ln-lane-key__item">
+            <span class="ln-lane-key__swatch ln-lane--force" aria-hidden="true" />
+            of them by force
+          </span>
+        </p>
       </Show>
     </div>
   );
