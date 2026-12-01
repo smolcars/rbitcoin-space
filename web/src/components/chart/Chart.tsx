@@ -793,15 +793,18 @@ export default function Chart(props: ChartProps) {
   };
   const laneReading = () => {
     const l = props.lane;
-    if (l?.pending === true) {
+    if (!l) return undefined;
+    const s = l.pending === true ? undefined : laneSpan();
+    // Pending, or no span holds the point: the line keeps its room, unseen, so nothing moves.
+    if (!s) {
       return {
+        hidden: true,
         time: laneForms().time[0] ?? "",
         values: l.readings.map((r) => ({ name: r.name, fill: r.fill, value: "no data" })),
       };
     }
-    const s = laneSpan();
-    if (!l || !s) return undefined;
     return {
+      hidden: false,
       time: l.time(l.x[s.i] ?? 0),
       values: l.readings.map((r) => ({
         name: r.name,
@@ -813,7 +816,8 @@ export default function Chart(props: ChartProps) {
 
   const valueText = () => {
     const i = index();
-    const lane = props.lane?.pending === true ? undefined : laneReading();
+    const read = laneReading();
+    const lane = read?.hidden === true ? undefined : read;
     return `${when(i)}: ${readings(i)
       .filter((r) => !(r.rare && r.empty))
       .map((r) => `${r.name} ${r.value}`)
@@ -1024,7 +1028,7 @@ export default function Chart(props: ChartProps) {
           <p
             class={[
               "chart__lane-readout",
-              { "chart__lane--pending": props.lane?.pending === true },
+              { "chart__lane--pending": laneReading()?.hidden === true },
             ]}
           >
             {/* Each field over all its forms, unseen: as wide as the widest, so no line is added. */}
@@ -1372,7 +1376,9 @@ export default function Chart(props: ChartProps) {
                     x1={pointPx(f().slots, props.x, f().sx, index())}
                     x2={pointPx(f().slots, props.x, f().sx, index())}
                     y1={MARGIN.top}
-                    y2={f().lane?.bottom ?? f().bottom}
+                    y2={
+                      props.lane?.pending === true ? f().bottom : (f().lane?.bottom ?? f().bottom)
+                    }
                   />
                   <For each={series()}>
                     {(s) => (
