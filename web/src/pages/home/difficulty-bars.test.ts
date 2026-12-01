@@ -4,6 +4,7 @@ import {
   drawable,
   groupBars,
   isDifficultyBlocks,
+  offScaleText,
   retryDelay,
 } from "./difficulty-bars";
 
@@ -34,6 +35,18 @@ describe("barsSummary", () => {
       "Average time between blocks this period, 1 blocks to a bar: 3 bars so far, 1 faster than 10 minutes.",
     );
     expect(barsSummary(groupBars([540], 12), 12)).toContain("1 bar so far");
+  });
+});
+
+describe("offScaleText", () => {
+  it("names what reaches past the 20-minute top in words, and nothing else", () => {
+    expect(offScaleText(groupBars([600, 1200], 1))).toBeUndefined();
+    expect(offScaleText(groupBars([3_600, 600], 1))).toBe(
+      "One group averaged 60 min, off the scale.",
+    );
+    expect(offScaleText(groupBars([1_500, 3_480, 600], 1))).toBe(
+      "2 groups off the scale, the longest averaging 58 min.",
+    );
   });
 });
 

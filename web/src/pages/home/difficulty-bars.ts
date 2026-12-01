@@ -45,13 +45,33 @@ export function groupBars(intervals: readonly (number | null)[], perBar: number)
   });
 }
 
+/** The top of the bars' scale, seconds: twice the target spacing, so ten minutes is half way up. */
+export const TOP = 2 * SPACING;
+
+/** Whether a bar's average reaches past the scale, so it is drawn cut, with a mark. */
+export const offScale = (b: Bar): boolean => (b.average ?? 0) > TOP;
+
+/**
+ * The bars past the scale in words, so they are never told by shape alone: `One group averaged
+ * 60 min, off the scale.`; undefined when none is.
+ */
+export function offScaleText(bars: readonly Bar[]): string | undefined {
+  const over = bars.filter((b) => offScale(b));
+  if (over.length === 0) return undefined;
+  const longest = `${Math.round(Math.max(...over.map((b) => b.average ?? 0)) / 60)} min`;
+  return over.length === 1
+    ? `One group averaged ${longest}, off the scale.`
+    : `${over.length} groups off the scale, the longest averaging ${longest}.`;
+}
+
 /** The bars in words, for a screen reader: `52 bars so far, 30 faster than 10 minutes`. */
 export function barsSummary(bars: readonly Bar[], perBar: number): string {
   const drawn = bars.filter((b) => b.average !== undefined);
   const faster = drawn.filter((b) => (b.average ?? 0) < SPACING).length;
+  const off = offScaleText(bars);
   return `Average time between blocks this period, ${perBar} blocks to a bar: ${drawn.length} ${
     drawn.length === 1 ? "bar" : "bars"
-  } so far, ${faster} faster than 10 minutes.`;
+  } so far, ${faster} faster than 10 minutes.${off ? ` ${off}` : ""}`;
 }
 
 /** Block times as accepted: the tip hash they were stamped with. */

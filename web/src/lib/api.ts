@@ -143,9 +143,12 @@ async function request<T>(
   signal?: AbortSignal,
   fresh = false,
   sent?: string,
+  whenShown = false,
 ): Promise<Stamped<T>> {
   const until = notBefore.get(url) ?? 0;
   if (until > Date.now()) await pause(until - Date.now(), signal);
+  // A caller that asks only while the page is shown: the wait above may have ended while hidden.
+  if (whenShown) await shown(signal);
   notBefore.delete(url);
   let res: Response;
   try {
@@ -206,14 +209,18 @@ async function request<T>(
 export interface Ask {
   signal?: AbortSignal;
   cached?: boolean;
-  /** One request, a busy refusal not retried: for a caller whose own schedule is the retry. */
+  /**
+   * One request, a busy refusal not retried, and made only while the page is shown: for a caller
+   * whose own schedule is the retry.
+   */
   once?: boolean;
 }
 
 /** Every request is a GET, safe to repeat, so a busy refusal is retried as it says ({@link withRetry}). */
 function cachedOrFetch<T>(url: string, kind: ReplyKind, ask: Ask): Promise<Stamped<T>> {
   if (cache.has(url)) return Promise.resolve({ value: cache.get(url) as T, tip: undefined });
-  const call = () => request<T>(url, kind, ask.signal, ask.cached !== true);
+  const once = ask.once === true;
+  const call = () => request<T>(url, kind, ask.signal, ask.cached !== true, undefined, once);
   return ask.once === true ? call() : withRetry(call, ask.signal);
 }
 
@@ -352,6 +359,29 @@ export async function withRetry<T>(call: () => Promise<T>, signal?: AbortSignal)
 }
 
 /** Waits `ms`, or rejects with the abort reason as soon as `signal` aborts. */
+/** Resolves at once while the page is shown, else once it is shown again; rejects on abort. */
+function shown(signal: AbortSignal | undefined): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
+  if (typeof document === "undefined" || !document.hidden) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const done = () => {
+      document.removeEventListener("visibilitychange", seen);
+      signal?.removeEventListener("abort", stop);
+    };
+    const seen = () => {
+      if (document.hidden) return;
+      done();
+      resolve();
+    };
+    const stop = () => {
+      done();
+      reject(signal ? abortReason(signal) : new DOMException("Aborted", "AbortError"));
+    };
+    document.addEventListener("visibilitychange", seen);
+    signal?.addEventListener("abort", stop, { once: true });
+  });
+}
+
 function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
   if (signal?.aborted) return Promise.reject(abortReason(signal));
   return new Promise<void>((resolve, reject) => {

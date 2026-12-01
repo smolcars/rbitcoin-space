@@ -201,6 +201,68 @@ describe("the difficulty bars", () => {
     await waitFor(() => expect(bars()).toBe(150));
   });
 
+  it("never ask while hidden, even when a Retry-After wait ends hidden", async () => {
+    let requests = 0;
+    let whileHidden = 0;
+    vi.stubGlobal("fetch", async () => {
+      requests++;
+      if (hidden) whileHidden++;
+      return requests === 1
+        ? Response.json({ error: "busy" }, { status: 503, headers: { "retry-after": "20" } })
+        : Response.json(BLOCKS, {
+            headers: { "x-bitcoin-chain-tip": B, "x-bitcoin-chain-tip-height": "975523" },
+          });
+    });
+    const { setShown, bars } = mountBars(A);
+    await pass(100);
+    expect(requests).toBe(1);
+    // A new tip while shown: its ask starts at once and waits out the server's 20 s.
+    await pass(4_900);
+    setShown(B);
+    await pass(5_000);
+    // Hidden before the wait ends: nothing is sent when it does.
+    hidden = true;
+    await pass(5 * 60_000);
+    expect(requests).toBe(1);
+    // Shown again: exactly one request, and the bars.
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await pass(0);
+    await waitFor(() => expect(bars()).toBe(150));
+    await pass(60_000);
+    expect(requests).toBe(2);
+    expect(whileHidden).toBe(0);
+  });
+
+  it("cut a group past the scale short, mark it, and say its average in words", async () => {
+    // The first twelve blocks an hour apart: a group averaging 60 minutes, three times the top.
+    const blocks = {
+      start: BLOCKS.start,
+      intervals: BLOCKS.intervals.map((s, i) => (i < 12 ? 3_600 : s)),
+    };
+    vi.stubGlobal("fetch", async () =>
+      Response.json(blocks, {
+        headers: { "x-bitcoin-chain-tip": A, "x-bitcoin-chain-tip-height": "975523" },
+      }),
+    );
+    const { bars } = mountBars(A);
+    await waitFor(() => expect(bars()).toBe(150));
+    const plot = document.querySelector(".home-diffbars__plot");
+    const caps = plot?.querySelectorAll(".home-diffbars__cap") ?? [];
+    expect(caps).toHaveLength(1);
+    // The cap sits at the top over the first slot; its bar stops below it, leaving a gap.
+    expect([caps[0]?.getAttribute("x"), caps[0]?.getAttribute("y")]).toStrictEqual(["0", "0"]);
+    const first = plot?.querySelector(".home-diffbars__bar");
+    expect(Number(first?.getAttribute("y"))).toBeGreaterThan(
+      Number(caps[0]?.getAttribute("height")),
+    );
+    // An ordinary bar has no cap.
+    expect(plot?.querySelectorAll(".home-diffbars__bar--slow")).toHaveLength(150);
+    const words = "One group averaged 60 min, off the scale.";
+    expect(document.querySelector(".home-diffbars__off")?.textContent).toBe(words);
+    expect(plot?.getAttribute("aria-label")).toContain(words);
+  });
+
   it("regroup on a breakpoint change without asking again", async () => {
     const listeners: ((e: { matches: boolean }) => void)[] = [];
     vi.stubGlobal("matchMedia", (query: string) => ({

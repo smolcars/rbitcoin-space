@@ -395,6 +395,10 @@
   .home-diffbars__bar--slow {
     fill: var(--series-2);
   }
+  /* A bar past the scale: its mark, in the slower colour, over a gap at the top. */
+  .home-diffbars__cap {
+    fill: var(--series-2);
+  }
   .home-diffbars__slot {
     fill: var(--color-line);
   }

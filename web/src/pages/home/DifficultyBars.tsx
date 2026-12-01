@@ -15,19 +15,23 @@ import {
   barsSummary,
   drawable,
   groupBars,
+  offScale,
+  offScaleText,
   isDifficultyBlocks,
   retryDelay,
   SPACING,
+  TOP,
 } from "./difficulty-bars";
 
-/** The bars' scale tops out at twice the target spacing, so ten minutes is half way up. */
-const TOP = 2 * SPACING;
 /** Each slot's width in the drawing's units, and the bar's within it. */
 const SLOT = 6;
 const BAR = 4.6;
 const HEIGHT = 72;
 /** A slot still to come is a stub this tall. */
 const STUB = 3;
+/** A bar past the scale stops this far below the top, and a cap of its colour sits above the gap. */
+const CUT = 5;
+const CAP = 2.5;
 
 /**
  * The period so far as bars, each the average time between a few blocks in a row: `--series-1`
@@ -130,21 +134,23 @@ export function DifficultyBars(props: {
       >
         <For each={bars()}>
           {(b, i) => {
-            const h = b.average === undefined ? STUB : height(b.average);
+            const cut = offScale(b);
+            const h = b.average === undefined ? STUB : cut ? HEIGHT - CUT : height(b.average);
+            const tone =
+              b.average === undefined
+                ? "home-diffbars__slot"
+                : b.average < SPACING
+                  ? "home-diffbars__bar home-diffbars__bar--fast"
+                  : "home-diffbars__bar home-diffbars__bar--slow";
             return (
-              <rect
-                class={
-                  b.average === undefined
-                    ? "home-diffbars__slot"
-                    : b.average < SPACING
-                      ? "home-diffbars__bar home-diffbars__bar--fast"
-                      : "home-diffbars__bar home-diffbars__bar--slow"
-                }
-                x={i() * SLOT}
-                y={HEIGHT - h}
-                width={BAR}
-                height={h}
-              />
+              <>
+                <rect class={tone} x={i() * SLOT} y={HEIGHT - h} width={BAR} height={h} />
+                {/* Past the scale (always slower than ten minutes): cut short, a gap, and a cap of
+                    its colour at the top. */}
+                {cut ? (
+                  <rect class="home-diffbars__cap" x={i() * SLOT} y={0} width={BAR} height={CAP} />
+                ) : undefined}
+              </>
             );
           }}
         </For>
@@ -160,6 +166,9 @@ export function DifficultyBars(props: {
           Slower
         </span>
         <span>Each bar is {perBar()} blocks</span>
+        {offScaleText(bars()) ? (
+          <span class="home-diffbars__off">{offScaleText(bars())}</span>
+        ) : undefined}
       </p>
     </div>
   );
