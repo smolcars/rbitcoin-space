@@ -1004,6 +1004,7 @@ function FeesChart(
     const x: number[] = [];
     const values: number[] = [];
     const bands: (number | null)[] = [];
+    const rates: (number | null)[] = [];
     let pale = false;
     for (const p of points) {
       const v = Number(p["avgFees"]);
@@ -1011,10 +1012,11 @@ function FeesChart(
       x.push(p.timestamp);
       values.push(v);
       bands.push(m === undefined ? null : feeBand(m));
+      rates.push(m ?? null);
       // Only a drawn column: an empty block has no fees and no rate, and no column.
       if (m === undefined && v > 0) pale = true;
     }
-    return { x, values, bands, pale, ratesFailed: st.rates === undefined };
+    return { x, values, bands, rates, pale, ratesFailed: st.rates === undefined };
   });
   return (
     <>
@@ -1037,6 +1039,15 @@ function FeesChart(
               fees: columns()?.bands ?? [],
               format: btcFull,
               rawUnit: "sat",
+            },
+          ]}
+          // The rate each column's colour stands for, in words too: never colour alone.
+          notes={[
+            {
+              name: "Median fee rate",
+              values: columns()?.rates ?? [],
+              format: (v) => `${formatFeeRate(v)} sat/vB`,
+              rawUnit: "sat/vB",
             },
           ]}
         />

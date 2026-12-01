@@ -99,10 +99,7 @@ export function Weave(props: {
 
   return (
     <div
-      class={[
-        "mining-weave",
-        { "mining-weave--many": many(), "mining-weave--loading": flat().length === 0 },
-      ]}
+      class={["mining-weave", { "mining-weave--many": many() }]}
       style={{ "--rows": String(weaveRowsFor(props.period, props.seconds)) }}
     >
       <Show when={flat().length > 0}>

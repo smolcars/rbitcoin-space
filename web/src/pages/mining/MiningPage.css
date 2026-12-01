@@ -582,15 +582,13 @@
     outline-offset: 1px;
   }
 
-  /* The period woven by pool: a row a day, each block a stripe, the period's rows held while it
-     loads (a period with fewer then shrinks to them). */
+  /* The period woven by pool: a row a day, each block a stripe, the most rows its period can draw
+     held while it loads and after, so a period with fewer moves nothing below it. */
   .mining-weave {
     --row: 12px;
     --gap: 3px;
-    margin-bottom: var(--space-3);
-  }
-  .mining-weave--loading {
     min-height: calc(var(--rows) * (var(--row) + var(--gap)) + 1.6em);
+    margin-bottom: var(--space-3);
   }
   .mining-weave--many {
     --row: 6px;
