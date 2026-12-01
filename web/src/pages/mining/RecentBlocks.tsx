@@ -2,6 +2,7 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { FeeRate } from "../../components/FeeRate";
 import { Link } from "../../components/Link";
+import { PoolName } from "../../components/PoolName";
 import { SectionHeader } from "../../components/SectionHeader";
 import { ErrorState } from "../../components/States";
 import { Strata, strataLayers, strataSide } from "../../components/Strata";
@@ -135,7 +136,7 @@ function Tile(props: { block: Block; facts: BlockSummary | undefined }) {
       </Link>
       {/* Its line is always there, so the name lands without moving anything; the link says it. */}
       <span class="mining-tile__pool" aria-hidden="true" title={miner()}>
-        {miner()}
+        <PoolName name={miner()} />
       </span>
     </li>
   );

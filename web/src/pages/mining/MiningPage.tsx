@@ -18,6 +18,7 @@ import {
 import { formatFeeRate, formatUtc, groupDigits, isoTime, MISSING } from "../../lib/format";
 import { NETWORK_NAMES, type Network, paths } from "../../lib/network";
 import { useNetwork, usePageTitle } from "../../lib/page";
+import { poolColour } from "../../lib/pools";
 import { createMiningData, type MiningData } from "./data";
 import {
   type Adjustment,
@@ -45,7 +46,6 @@ import {
   type Period,
   periodDomain,
   PERIODS,
-  poolColour,
   poolLayers,
   type Ranked,
   type Ranking,

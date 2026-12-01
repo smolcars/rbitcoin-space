@@ -4,6 +4,7 @@ import type { Coverage } from "../../lib/api";
 import { sorted } from "../../components/chart/geometry";
 import { formatDay, formatMoment } from "../../components/chart/scale";
 import type { Network } from "../../lib/network";
+import { poolColour } from "../../lib/pools";
 
 const DAY = 86_400;
 const WEEK = 7 * DAY;
@@ -314,36 +315,8 @@ export function hashrateSeries(h: Hashrates): {
 
 export const OTHER_POOLS = "Other pools";
 
-/**
- * Pools with a colour of their own, the same at every period and in every share graphic, so a
- * colour always names one pool: the twelve that reach a period's top six, over the last year and
- * all of history, as of November 2026. A period draws its own six largest of them, so the share
- * graphics agree with the table's top rows, and counts every other pool in "Other pools", in
- * grey; the table names them all.
- * shortcut: a fixed list, revise it when a pool outside it reaches a period's top six.
- */
-export const COLOURED_POOLS = [
-  "Foundry USA",
-  "AntPool",
-  "F2Pool",
-  "ViaBTC",
-  "SpiderPool",
-  "MARA Pool",
-  "Luxor",
-  "SecPool",
-  "Ocean.xyz",
-  "Poolin",
-  "BTC.com",
-  "Binance Pool",
-] as const;
-
 /** How many pools a share graphic draws on their own; the rest are "Other pools". */
 export const SHARES_DRAWN = 6;
-
-/** A pool's colour, 1–12, or 0 for the grey every other pool shares. */
-export function poolColour(name: string): number {
-  return (COLOURED_POOLS as readonly string[]).indexOf(name) + 1;
-}
 
 /**
  * Weekly pool shares as stacked layers: the period's six largest pools that have a colour, the

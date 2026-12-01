@@ -16,6 +16,7 @@ import { Amount } from "../Amount";
 import { FeeRate } from "../FeeRate";
 import { Link } from "../Link";
 import { Note } from "../Note";
+import { PoolName } from "../PoolName";
 import { type Layer, Strata, strataLayers, strataMark, strataSide } from "../Strata";
 import "../BlockBox.css";
 import { ErrorState } from "../States";
@@ -1055,7 +1056,7 @@ function MinedTile(props: {
       </Link>
       {/* Its line is always there, so the name lands without moving anything; the link says it. */}
       <span class="strip-tile__pool" aria-hidden="true" title={miner()}>
-        {miner()}
+        <PoolName name={miner()} />
       </span>
     </li>
   );
