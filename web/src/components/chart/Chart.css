@@ -279,6 +279,34 @@
   .chart__mark--2 {
     fill: var(--series-2);
   }
+  /* A lane of counts under the plot (ChartLane): its colours are the page's, by layer. */
+  .chart__lane-at {
+    fill: color-mix(in srgb, var(--color-text) 8%, transparent);
+  }
+  /* The span read, on a line of its own under the points' readout. */
+  .chart__lane-readout {
+    flex: 1 1 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+    margin: var(--space-1) 0 0;
+  }
+  .chart__stack {
+    display: inline-grid;
+    justify-items: start;
+  }
+  .chart__stack > * {
+    grid-area: 1 / 1;
+  }
+  .chart__stack-form {
+    visibility: hidden;
+  }
+  .chart__lane-zero {
+    stroke: var(--color-line-strong);
+    stroke-width: 1;
+    shape-rendering: crispEdges;
+  }
 
   .chart__caption {
     margin-top: var(--space-2);

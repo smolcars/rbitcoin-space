@@ -1,0 +1,108 @@
+// When a chart keeps the reader's selection and when it starts afresh (Chart's `view`).
+import { createSignal, flush } from "solid-js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mount, waitFor } from "../test-utils";
+import Chart, { type ChartLane } from "./Chart";
+
+const H = 3600;
+const T = 1_794_441_600;
+
+beforeEach(() => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+});
+
+const lane = (): ChartLane => ({
+  x: Array.from({ length: 5 }, (_, i) => T + i * H),
+  step: H,
+  up: [{ name: "Opened", values: [1, 2, 3, 4, 5], fill: "red" }],
+  down: [],
+  labels: ["opened", "closed"],
+  readings: [{ name: "Opened", fill: "red", text: (i) => String(i + 1) }],
+  time: (t) => `span ${(t - T) / H}`,
+  caption: "Spans",
+});
+
+/** A chart over samples at 0, 2 and 4 hours, with or without the lane, its props in signals. */
+function setup(withLane: boolean) {
+  const [label, setLabel] = createSignal("Channels, the last day");
+  const [hi, setHi] = createSignal(T + 4 * H);
+  const [view, setView] = createSignal("24h");
+  const el = mount(() => (
+    <Chart
+      label={label()}
+      view={view()}
+      x={[T, T + 2 * H, T + 4 * H]}
+      domain={[T, hi()]}
+      left={{ format: String }}
+      series={[{ name: "Channels", values: [10, 20, 30], draw: "line", format: String }]}
+      lane={withLane ? lane() : undefined}
+    />
+  ));
+  const key = (slider: HTMLElement, k: string) => {
+    slider.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+    flush();
+  };
+  return { el, setLabel, setHi, setView, key };
+}
+
+const slider = (el: HTMLElement) =>
+  waitFor(() => {
+    const s = el.querySelector<HTMLElement>("[role=slider]");
+    expect(s?.querySelector("svg")).not.toBeNull();
+    expect(s).not.toBeNull();
+    return s as HTMLElement;
+  });
+
+describe("a chart's selection", () => {
+  it("is kept when only the label or the domain's end changes, without a lane as on master", async () => {
+    const { el, setLabel, setHi, key } = setup(false);
+    const s = await slider(el);
+    key(s, "Home");
+    expect(s.getAttribute("aria-valuenow")).toBe("0");
+    // A name arriving late, as a pool's does, and a newer end: the reader stays where they were.
+    setLabel("Foundry USA, the last day");
+    setHi(T + 5 * H);
+    flush();
+    expect(s.getAttribute("aria-valuenow")).toBe("0");
+  });
+
+  it("with a lane, is one time: kept as the domain's end moves on, cleared by another view", async () => {
+    const { el, setLabel, setHi, setView, key } = setup(true);
+    const s = await slider(el);
+    // Stops: the samples and the spans' starts, merged: 0 to 4 hours, five of them.
+    expect(s.getAttribute("aria-valuemax")).toBe("4");
+    key(s, "Home");
+    key(s, "ArrowRight");
+    expect(s.getAttribute("aria-valuenow")).toBe("1");
+    expect(s.getAttribute("aria-valuetext")).toContain("; span 1: Opened 2");
+    setLabel("Channels, as of later");
+    setHi(T + 4 * H + 600);
+    flush();
+    expect(s.getAttribute("aria-valuenow")).toBe("1");
+    expect(s.getAttribute("aria-valuetext")).toContain("; span 1: Opened 2");
+    // Another period: nothing picked, so the latest sample (4 hours) and its span.
+    setView("1w");
+    flush();
+    expect(s.getAttribute("aria-valuenow")).toBe("4");
+    expect(s.getAttribute("aria-valuetext")).toContain("; span 4: Opened 5");
+  });
+
+  it("stops at a span the domain cuts where the span is first drawn, so Home reaches it", async () => {
+    const [lo] = createSignal(T + 600);
+    const el = mount(() => (
+      <Chart
+        label="Channels"
+        x={[T + 600, T + 2 * H]}
+        domain={[lo(), T + 4 * H]}
+        left={{ format: String }}
+        series={[{ name: "Channels", values: [10, 20], draw: "line", format: String }]}
+        lane={lane()}
+      />
+    ));
+    const s = await slider(el);
+    s.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    flush();
+    expect(s.getAttribute("aria-valuenow")).toBe("0");
+    expect(s.getAttribute("aria-valuetext")).toContain("; span 0: Opened 1");
+  });
+});

@@ -61,6 +61,7 @@ import {
 } from "./lightning";
 import {
   Alias,
+  NodeMark,
   ask,
   BlockLink,
   ChannelId,
@@ -392,6 +393,7 @@ export function OpenList(props: ListProps) {
               noscroll
               title="Show only this peer's channels"
             >
+              <NodeMark colour={c.peer.color} />
               <Alias alias={c.peer.alias} max={24} />
             </Link>
             <span class="ln-key" title={c.peer.id}>
@@ -679,6 +681,7 @@ function OpenCard(props: {
           noscroll
           title="Show only this peer's channels"
         >
+          <NodeMark colour={c().peer.color} />
           <Alias alias={c().peer.alias} max={22} />
         </Link>
         <Show when={c().with_peer > 1}>
@@ -827,6 +830,7 @@ export function ClosedList(props: { node: ClosedOf; network: Network; now: numbe
               noscroll
               title="Show only closes with this peer"
             >
+              <NodeMark colour={c.peer.color} />
               <Alias alias={c.peer.alias} max={24} />
             </Link>
             <span class="ln-key" title={c.peer.id}>
@@ -1090,6 +1094,7 @@ function ClosedCard(props: { c: ClosedChannel; peerHref: string }) {
     <li class="ln-node-card">
       <p class="ln-node-card__id">
         <Link class="ln-node-peer" href={props.peerHref} noscroll>
+          <NodeMark colour={c().peer.color} />
           <Alias alias={c().peer.alias} max={22} />
         </Link>
         <span class="ln-node-card__chan">

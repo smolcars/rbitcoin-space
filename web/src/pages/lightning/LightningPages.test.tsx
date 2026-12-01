@@ -161,6 +161,12 @@ describe("the Lightning section's states", () => {
   });
 });
 
+/** The lane's line in the readout as shown: its live text, not the unseen forms under it. */
+const laneRead = (el: Element) =>
+  [...el.querySelectorAll(".chart__lane-readout :is(.chart__stack-now, .chart__name)")]
+    .map((e) => e.textContent)
+    .join("");
+
 describe("the overview", () => {
   beforeEach(() => {
     replies["/app/lightning/overview"] = json(
@@ -391,6 +397,210 @@ describe("the overview", () => {
     const el = mount(() => <LightningPage />, "/regtest/lightning?interval=24h");
     await shows(el, "No change in this period");
     expect(text(el)).toContain("None in this period");
+  });
+
+  it("draws each span's opens and closes under the channels, and reads them out", async () => {
+    const step = 21_600;
+    const last = Math.floor((T0 + 60) / step) * step;
+    const spans = Array.from({ length: 29 }, (_, i) => ({
+      time: last - (28 - i) * step,
+      opened: i === 28 ? 4 : 9,
+      cooperative: i === 28 ? 2 : 9,
+      force: i === 28 ? 1 : 0,
+      penalty: 0,
+      other: 0,
+    }));
+    replies["/app/lightning/flows?period=1w"] = json({ period: "1w", time: T0, step, spans });
+    const el = mount(() => <LightningPage />, "/regtest/lightning");
+    const lane = await waitFor(() => {
+      const g = el.querySelector(".chart__lane") as SVGGElement;
+      expect(g).not.toBeNull();
+      return g;
+    });
+    // Only the span the record reaches is drawn: opened up, then the closes and the force close.
+    const fills = [...lane.querySelectorAll<SVGRectElement>(".chart__lane-bar")].map((r) =>
+      r.style.getPropertyValue("fill"),
+    );
+    expect(fills).toStrictEqual(["var(--ln-age)", "var(--color-line-strong)", "var(--ln-caution)"]);
+    expect(lane.textContent).toBe("openedclosed");
+    // The latest point's span is read out on a line of its own, its force closes in words.
+    expect(laneRead(el)).toBe("12 Nov 2026, 18:00 to 00:00 UTCOpened4Closed3, 1 by force");
+    expect(el.querySelector("[role=slider]")?.getAttribute("aria-valuetext")).toContain(
+      "; 12 Nov 2026, 18:00 to 00:00 UTC: Opened 4, Closed 3, 1 by force",
+    );
+    await shows(el, "Under the line, each 6 hours: opened closed of them by force");
+    // Another figure draws no lane.
+    [...el.querySelectorAll<HTMLButtonElement>(".ln-ov-fig")]
+      .find((b) => b.textContent?.startsWith("Nodes"))
+      ?.click();
+    flush();
+    await waitFor(() => expect(el.querySelector(".chart__lane")).toBeNull());
+  });
+
+  it("reads a span between two samples by its own time: under the pointer, by the keyboard and in the figures", async () => {
+    // Samples at 00:00 and 04:00 only; seven opens and thirteen closes, three forced, at 01:00.
+    const day = Math.floor(T0 / 86_400) * 86_400;
+    const H = 3600;
+    replies["/app/lightning/statistics/24h"] = json(
+      series({
+        interval: "24h",
+        from: day,
+        to: day + 86_400,
+        first: day,
+        points: [at(day), at(day + 4 * H)],
+      }),
+    );
+    const spans = Array.from({ length: 25 }, (_, i) => ({
+      time: day + i * H,
+      opened: i === 1 ? 7 : 0,
+      cooperative: i === 1 ? 10 : 0,
+      force: i === 1 ? 2 : 0,
+      penalty: i === 1 ? 1 : 0,
+      other: 0,
+    }));
+    replies["/app/lightning/flows?period=24h"] = json({ period: "24h", time: T0, step: H, spans });
+    const el = mount(() => <LightningPage />, "/regtest/lightning?interval=24h");
+    const chart = await waitFor(() => {
+      const c = el.querySelector<HTMLElement>(".ln-history [role=slider]");
+      expect(c).not.toBeNull();
+      expect(c?.querySelector(".chart__lane-bar")).not.toBeNull();
+      return c as HTMLElement;
+    });
+    const read = () => laneRead(el);
+    const hour1 = "Opened7Closed13, 3 by force";
+    // The pointer at 01:30, nearer the 00:00 sample: the lane reads the span under it.
+    const svg = chart.querySelector("svg") as SVGSVGElement;
+    svg.dispatchEvent(
+      new PointerEvent("pointermove", {
+        clientX: 66 + (1.5 / 24) * (800 - 14 - 66),
+        clientY: 250,
+        bubbles: true,
+        pointerType: "mouse",
+      }),
+    );
+    flush();
+    expect(read()).toContain("01:00 to 02:00 UTC");
+    expect(read()).toContain(hour1);
+    expect(chart.querySelector(".chart__lane-at")).not.toBeNull();
+    // The keyboard steps through the samples and the spans' starts: 00:00, then 01:00.
+    const key = (k: string) => {
+      chart.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+      flush();
+    };
+    // The slider counts the stops, the samples and the drawn spans' starts merged: 24 here
+    // (00:00 and 04:00 are spans' starts too). With nothing picked it is on the latest, 04:00.
+    const aria = () => [chart.getAttribute("aria-valuenow"), chart.getAttribute("aria-valuemax")];
+    key("Escape");
+    expect(aria()).toStrictEqual(["4", "23"]);
+    expect(read()).toContain("04:00 to 05:00 UTC");
+    key("Home");
+    expect(aria()).toStrictEqual(["0", "23"]);
+    expect(read()).toContain("00:00 to 01:00 UTC");
+    expect(read()).toContain("Opened0Closed0");
+    key("PageUp");
+    expect(aria()).toStrictEqual(["10", "23"]);
+    key("End");
+    expect(aria()).toStrictEqual(["23", "23"]);
+    key("Home");
+    key("ArrowRight");
+    expect(aria()).toStrictEqual(["1", "23"]);
+    expect(read()).toContain(hour1);
+    expect(chart.getAttribute("aria-valuetext")).toContain("Opened 7, Closed 13, 3 by force");
+    // The points' readout stays on the sample nearest, 00:00.
+    expect(chart.getAttribute("aria-valuetext")).toMatch(/^\d+ \w+ \d{4}, 00:00 UTC: /);
+    key("ArrowRight");
+    expect(read()).toContain("02:00 to 03:00 UTC");
+    // Every drawn span has its row in the figures, with its forced closes in words.
+    const details = el.querySelector(".ln-history .chart__figures") as HTMLDetailsElement;
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+    flush();
+    const table = await waitFor(() => {
+      const t = [...el.querySelectorAll(".ln-history table")].find((x) =>
+        x.querySelector("caption")?.textContent?.startsWith("Channels opened and closed each hour"),
+      );
+      expect(t).toBeDefined();
+      return t as HTMLTableElement;
+    });
+    const rows = [...table.querySelectorAll("tbody tr")].map((r) => text(r as HTMLElement));
+    expect(rows).toHaveLength(24);
+    expect(rows.find((r) => r.includes("01:00 to 02:00"))).toContain("713, 3 by force");
+    // With the figures open, a period whose lane is not there (yet) takes the lane and its table.
+    el.querySelector<HTMLAnchorElement>(".periods a[href*='1w']")?.click();
+    flush();
+    await shows(el, "Channels, over time");
+    await waitFor(() => expect(el.querySelector(".chart__lane")).toBeNull());
+    expect(text(el)).not.toContain("could not be shown");
+    expect(el.querySelector(".chart__lane-readout")).toBeNull();
+  });
+
+  it("starts a period's chart with nothing picked, never a point of one period beside a span of another", async () => {
+    const day = Math.floor(T0 / 86_400) * 86_400;
+    const H = 3600;
+    replies["/app/lightning/statistics/24h"] = json(
+      series({
+        interval: "24h",
+        from: day,
+        to: day + 86_400,
+        first: day,
+        points: [at(day), at(day + 4 * H)],
+      }),
+    );
+    const hours = Array.from({ length: 25 }, (_, i) => ({
+      time: day + i * H,
+      opened: i === 1 ? 7 : 0,
+      cooperative: 0,
+      force: 0,
+      penalty: 0,
+      other: 0,
+    }));
+    replies["/app/lightning/flows?period=24h"] = json({
+      period: "24h",
+      time: T0,
+      step: H,
+      spans: hours,
+    });
+    // The week: samples from 12 Nov, 18:30 (the record's start), in six-hour spans.
+    const six = 21_600;
+    const last = Math.floor((T0 + 60) / six) * six;
+    const spans = Array.from({ length: 29 }, (_, i) => ({
+      time: last - (28 - i) * six,
+      opened: 2,
+      cooperative: 1,
+      force: 0,
+      penalty: 0,
+      other: 0,
+    }));
+    replies["/app/lightning/flows?period=1w"] = json({ period: "1w", time: T0, step: six, spans });
+    const el = mount(() => <LightningPage />, "/regtest/lightning?interval=24h");
+    const slider = async () =>
+      waitFor(() => {
+        const c = el.querySelector<HTMLElement>(".ln-history [role=slider]");
+        expect(c).not.toBeNull();
+        expect(c?.querySelector(".chart__lane-bar")).not.toBeNull();
+        return c as HTMLElement;
+      });
+    const chart = await slider();
+    for (const k of ["Home", "ArrowRight"]) {
+      chart.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+      flush();
+    }
+    expect(chart.getAttribute("aria-valuetext")).toContain("01:00 to 02:00 UTC: Opened 7");
+    // Another period: nothing picked, so the latest point and the span holding it.
+    el.querySelector<HTMLAnchorElement>(".periods a[href*='1w']")?.click();
+    flush();
+    await waitFor(() =>
+      expect(el.querySelector(".ln-history [role=slider]")?.getAttribute("aria-label")).toContain(
+        "the last week",
+      ),
+    );
+    const week = await slider();
+    await waitFor(() =>
+      expect(week.getAttribute("aria-valuetext")?.replaceAll(/[\u00A0\u202F]/g, " ")).toBe(
+        "12 Nov 2026, 18:30 UTC: Channels 36 228; 12 Nov 2026, 18:00 to 00:00 UTC: Opened 2, Closed 1",
+      ),
+    );
+    expect(laneRead(el)).toContain("18:00 to 00:00 UTC");
   });
 
   it("draws closes from the first recorded day, a week at least, and gives the same days' figures", async () => {
@@ -1813,6 +2023,29 @@ describe("hostile names", () => {
     await waitFor(() => expect(el.querySelector(".ln-alias")).not.toBeNull());
     return el;
   };
+
+  it("draws a node's colour only from a checked #rrggbb, as a custom property", async () => {
+    const markOf = async (color: unknown) => {
+      replies["/app/lightning/search?q=acinq"] = json({
+        nodes: [{ ...impostor("ACINQ"), color }],
+        channels: [],
+      });
+      clearApiCache();
+      const el = mount(() => <SearchPage />, "/lightning/search?q=acinq");
+      await waitFor(() => expect(el.querySelector(".ln-alias")).not.toBeNull());
+      return el.querySelector<HTMLElement>(".ln-mark");
+    };
+    const good = await markOf("#A1b2C3");
+    expect(good?.style.getPropertyValue("--node")).toBe("#a1b2c3");
+    expect(good?.classList.contains("ln-mark--none")).toBe(false);
+    expect(good?.getAttribute("aria-hidden")).toBe("true");
+    for (const bad of ["red", "#fff", "#12345g", "url(x)", "#a1b2c3;background:url(x)", null]) {
+      const mark = await markOf(bad);
+      // Anything else is a node that announced no colour: the ring alone, nothing set.
+      expect(mark?.classList.contains("ln-mark--none")).toBe(true);
+      expect(mark?.getAttribute("style") ?? "").toBe("");
+    }
+  });
 
   it("shows markup as text and builds no element from it", async () => {
     const el = await searchFor("<b>ACINQ</b><img src=x>");

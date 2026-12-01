@@ -54,6 +54,8 @@ const MARKS = [
   ...range("series", 3),
   "ln-caution",
   "ln-age",
+  "ln-coop",
+  "ln-tor",
   ...range("pool", 12),
   "pool-other",
   "network-signet",

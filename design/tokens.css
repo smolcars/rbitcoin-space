@@ -94,6 +94,11 @@
   --ln-age-3: color-mix(in srgb, var(--ln-age) 52%, var(--color-surface));
   --ln-age-4: color-mix(in srgb, var(--ln-age) 34%, var(--color-surface));
   --ln-age-5: color-mix(in srgb, var(--ln-age) 20%, var(--color-surface));
+  /* A cooperative close: a calm teal, greyer and bluer than the age's, so a plain close reads as
+     ordinary next to the orange of a force close. */
+  --ln-coop: #41797f;
+  /* Nodes reached over Tor: a violet of its own, apart from the series blue of clearnet. */
+  --ln-tor: #7750b1;
 
   /* Mining pools by name (src/lib/pools.ts), then the rest: the one small set of categories on the
      site, always with names beside them. */
@@ -254,6 +259,8 @@
     --ln-ppm-5: #a9a5ff;
     --ln-ppm-6: #d8aeff;
     --ln-age: #26b3a1;
+    --ln-coop: #6db2b6;
+    --ln-tor: #b191ea;
     --pool-1: #6cb0dc;
     --pool-2: #d9a24c;
     --pool-3: #c193d6;
@@ -327,6 +334,8 @@
   --ln-ppm-5: #a9a5ff;
   --ln-ppm-6: #d8aeff;
   --ln-age: #26b3a1;
+  --ln-coop: #6db2b6;
+  --ln-tor: #b191ea;
   --pool-1: #6cb0dc;
   --pool-2: #d9a24c;
   --pool-3: #c193d6;

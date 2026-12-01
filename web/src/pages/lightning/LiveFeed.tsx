@@ -16,6 +16,7 @@ import {
   type FeedFilter,
   feedTopic,
   isFeed,
+  capacityShare,
   KEEP,
   place,
   readFeed,
@@ -261,11 +262,13 @@ export function LiveFeed(props: { network: Network }) {
 function FeedRow(props: { ev: FeedEvent }) {
   // A row is one event for its life (the list is keyed by it), so it is read once.
   const ev = untrack(() => props.ev);
+  // The event's colour, for its icon's chip and its capacity bar (Lightning.css `.ln-ev--*`).
+  const tone = ev.event === "closed" ? ev.kind : ev.event;
   return (
     <>
       {/* What happened and when: on a narrow row the time drops below when the two do not fit. */}
       <span class="ln-feed__head">
-        <span class="ln-feed__kind">
+        <span class={`ln-feed__kind ln-ev--${tone}`}>
           <Switch>
             <Match when={ev.event === "opened"}>
               <Tag icon="plus" tone="positive">
@@ -294,7 +297,18 @@ function FeedRow(props: { ev: FeedEvent }) {
         <ChannelLink id={ev.id} />
       </span>
       <span class="ln-feed__fig">
-        <Show when={ev.event === "fee" && ev} fallback={<Amount sats={ev.capacity} short />}>
+        <Show
+          when={ev.event === "fee" && ev}
+          fallback={
+            <>
+              <Amount sats={ev.capacity} short />
+              {/* The amount on a log scale, so a 1 BTC channel and a 0.01 BTC one both show. */}
+              <span class={`ln-feed__cap ln-ev--${tone}`} aria-hidden="true">
+                <span style={{ "--share": String(capacityShare(ev.capacity)) }} />
+              </span>
+            </>
+          }
+        >
           {(f) => <Moved before={f().before} after={f().after} />}
         </Show>
       </span>
