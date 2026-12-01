@@ -12,7 +12,7 @@ import {
 } from "../../lib/mempool-topics";
 import type { Network } from "../../lib/network";
 import { projectedTopic } from "../../lib/projected-topic";
-import { createPoll, type Feed } from "./feeds";
+import { createPoll, type Feed } from "../../lib/feeds";
 import {
   figuresFromSummary,
   figuresFromTopic,
@@ -20,7 +20,7 @@ import {
   isRecentList,
   type MempoolFigures,
 } from "./mempool";
-import { EMPTY_MODEL, type ProjectionModel, receive } from "./projection";
+import { EMPTY_MODEL, type ProjectionModel, receive } from "../../components/strip/projection";
 
 /** How often the fallback asks. Tip and mempool answers are cached for a second on the server. */
 const MEMPOOL_MS = 10_000;

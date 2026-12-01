@@ -1,6 +1,6 @@
 import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { waitFor } from "../../components/test-utils";
+import { waitFor } from "../test-utils";
 import { clearApiCache } from "../../lib/api";
 import type { Block } from "../../lib/esplora";
 import { fakeBlock } from "../../lib/fakes";

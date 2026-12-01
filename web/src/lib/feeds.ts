@@ -1,6 +1,6 @@
 // The home page's data: the block list kept live over the socket, and the panels polled over HTTP.
 import { type Accessor, createEffect, createSignal, onCleanup } from "solid-js";
-import { fetchApi } from "../../lib/api";
+import { fetchApi } from "./api";
 import {
   applyBlock,
   applyReorg,
@@ -8,10 +8,10 @@ import {
   blocksTopic,
   differsFrom,
   isBlock,
-} from "../../lib/blocks-topic";
-import type { Block } from "../../lib/esplora";
-import { type LiveStatus, useTopic } from "../../lib/live";
-import type { Network } from "../../lib/network";
+} from "./blocks-topic";
+import type { Block } from "./esplora";
+import { type LiveStatus, useTopic } from "./live";
+import type { Network } from "./network";
 
 /** Mined blocks kept in the strip: what `/blocks` answers with. */
 export const STRIP_MAX = 10;

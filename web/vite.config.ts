@@ -13,7 +13,7 @@ const domUnitTests = [
   "src/lib/chunks.test.ts",
   "src/lib/live.test.ts",
   "src/lib/summary.test.ts",
-  "src/pages/home/past.test.ts",
+  "src/components/strip/past.test.ts",
   "src/pages/tx/flash.test.ts",
   "src/palette/match.test.ts",
   "src/shell/Header.test.ts",

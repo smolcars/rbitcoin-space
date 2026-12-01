@@ -8,7 +8,7 @@ import { Empty, ErrorState } from "../../components/States";
 import type { RecentTx } from "../../lib/esplora";
 import { feeRate, formatSize } from "../../lib/format";
 import { paths } from "../../lib/network";
-import type { Feed } from "./feeds";
+import type { Feed } from "../../lib/feeds";
 import { enqueueTxs } from "./mempool";
 
 /**

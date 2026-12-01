@@ -141,7 +141,7 @@ test.describe("block page", () => {
 
 test.describe("home page's block strip", () => {
   const newest = (page: Page) =>
-    page.locator(".home-strip__lane > li[data-id]:not(.home-tile--leaving)").first();
+    page.locator(".block-strip__lane > li[data-id]:not(.strip-tile--leaving)").first();
 
   test("a block found before the page follows shows", async ({ page, rpc, request }) => {
     const tip = await rpc<string>("getbestblockhash");

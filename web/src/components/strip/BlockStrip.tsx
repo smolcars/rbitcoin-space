@@ -1,3 +1,4 @@
+import "./BlockStrip.css";
 import {
   type Accessor,
   createEffect,
@@ -11,13 +12,13 @@ import {
   Switch,
   untrack,
 } from "solid-js";
-import { Amount } from "../../components/Amount";
-import { FeeRate } from "../../components/FeeRate";
-import { Link } from "../../components/Link";
-import { Note } from "../../components/Note";
-import { type Layer, Strata, strataLayers, strataMark, strataSide } from "../../components/Strata";
-import "../../components/BlockBox.css";
-import { ErrorState } from "../../components/States";
+import { Amount } from "../Amount";
+import { FeeRate } from "../FeeRate";
+import { Link } from "../Link";
+import { Note } from "../Note";
+import { type Layer, Strata, strataLayers, strataMark, strataSide } from "../Strata";
+import "../BlockBox.css";
+import { ErrorState } from "../States";
 import { useNow } from "../../lib/clock";
 import type { Block } from "../../lib/esplora";
 import {
@@ -34,7 +35,7 @@ import {
 import type { LiveStatus } from "../../lib/live";
 import type { ProjectedBlock } from "../../lib/projected-topic";
 import { type Network, paths } from "../../lib/network";
-import { STRIP_MAX } from "./feeds";
+import { STRIP_MAX } from "../../lib/feeds";
 import {
   createPastBlocks,
   EXTENT_AHEAD,
@@ -59,12 +60,12 @@ import {
 } from "./projection";
 import { ProjectedTile, projectedLayers, sameLayers, TILE_LAYER_MIN } from "./ProjectedTile";
 import { createSummaries, type TileFacts } from "./summaries";
-import { dragScroll } from "../../components/dragScroll";
-import { owned } from "../../components/owned";
+import { dragScroll } from "../dragScroll";
+import { owned } from "../owned";
 
 const MAX_WEIGHT = 4_000_000;
 /** Projected tiles on screen, not the ones fading out. */
-const PROJECTED = ".home-tile--projected[data-key]:not(.home-tile--leaving)";
+const PROJECTED = ".strip-tile--projected[data-key]:not(.strip-tile--leaving)";
 
 /** How full a block is, as tile text: `99.9% full`, `under 1% full`. */
 export function fullness(weight: number): string {
@@ -251,8 +252,8 @@ export function BlockStrip(props: {
     ghosts.clear();
     for (const t of timers) clearTimeout(t);
     timers.clear();
-    for (const el of lane?.querySelectorAll<HTMLElement>(".home-tile--landing") ?? []) {
-      el.classList.remove("home-tile--landing", "home-tile--crossing");
+    for (const el of lane?.querySelectorAll<HTMLElement>(".strip-tile--landing") ?? []) {
+      el.classList.remove("strip-tile--landing", "strip-tile--crossing");
     }
   };
 
@@ -331,7 +332,7 @@ export function BlockStrip(props: {
     // First: where everything is now, mid-animation included.
     const first = new Map<string, DOMRect>();
     const tiles = [...lane.children, ...upcoming.querySelectorAll(PROJECTED)].filter(
-      (el) => !el.classList.contains("home-tile--leaving"),
+      (el) => !el.classList.contains("strip-tile--leaving"),
     );
     for (const el of tiles as HTMLElement[]) {
       const id = el.dataset["id"] ?? (el.dataset["key"] ? `p${el.dataset["key"]}` : undefined);
@@ -339,7 +340,7 @@ export function BlockStrip(props: {
     }
     // Where a crossing block leaves from when it had no tile of its own: the next block's place.
     const from = (
-      upcoming.querySelector(".home-tile--projected") ?? upcoming
+      upcoming.querySelector(".strip-tile--projected") ?? upcoming
     ).getBoundingClientRect();
     const keep = new Set([
       ...list.map((b) => b.id),
@@ -412,7 +413,7 @@ export function BlockStrip(props: {
     // Tiles that leave fade where they stood.
     for (const { g, parent, left } of out) {
       if (!parent) continue;
-      g.classList.add("home-tile--leaving");
+      g.classList.add("strip-tile--leaving");
       g.setAttribute("aria-hidden", "true");
       g.inert = true;
       g.style.setProperty("left", `${left}px`);
@@ -507,17 +508,17 @@ export function BlockStrip(props: {
         landers.get(id)?.();
         landers.delete(id);
       };
-      el.classList.add("home-tile--landing");
+      el.classList.add("strip-tile--landing");
       if (m.reduced) {
         play(el, [{ opacity: 0 }, { opacity: 1 }], { duration: m.fade, delay, fill: "backwards" });
         later(delay + m.fade, land);
         // Nothing travels, but the accent still marks the new block for about as long.
-        later(delay + m.fade * 6, () => el.classList.remove("home-tile--landing"));
+        later(delay + m.fade * 6, () => el.classList.remove("strip-tile--landing"));
         return;
       }
       // Provisional while it travels; it sets, solid, at the top of its arc.
-      el.classList.add("home-tile--crossing");
-      later(delay + m.block * 0.45, () => el.classList.remove("home-tile--crossing"));
+      el.classList.add("strip-tile--crossing");
+      later(delay + m.block * 0.45, () => el.classList.remove("strip-tile--crossing"));
       const start = first.get(`p${el.dataset["height"] ?? ""}`) ?? from;
       const dx = start.left - el.getBoundingClientRect().left;
       const arc = play(
@@ -529,7 +530,7 @@ export function BlockStrip(props: {
         ],
         { duration: m.block, easing: m.easeInOut, delay, fill: "backwards" },
       );
-      const body = el.querySelector(".home-tile__body");
+      const body = el.querySelector(".strip-tile__body");
       if (body) {
         play(
           body,
@@ -545,7 +546,7 @@ export function BlockStrip(props: {
       // Its projected figures and layers give way to its own as it touches down.
       later(delay + m.block * 0.82, land);
       void arc.finished.then(
-        () => el.classList.remove("home-tile--landing"),
+        () => el.classList.remove("strip-tile--landing"),
         () => {
           // Cancelled: whoever cancelled it cleans up.
         },
@@ -579,7 +580,7 @@ export function BlockStrip(props: {
   /** Reads the layout facts the window is computed from. */
   const layout = () => {
     if (!scroller || !lane || !minedBox || !nowLine) return;
-    const tile = lane.querySelector<HTMLElement>(":scope > .home-tile:not(.home-tile--leaving)");
+    const tile = lane.querySelector<HTMLElement>(":scope > .strip-tile:not(.strip-tile--leaving)");
     const gap = Number.parseFloat(getComputedStyle(lane).columnGap) || 0;
     pitch = tile ? Number.parseFloat(getComputedStyle(tile).width) + gap : 0;
     laneLeft = minedBox.offsetLeft;
@@ -617,7 +618,7 @@ export function BlockStrip(props: {
   };
   // A focused tile is kept in the page (`pinned`), so scrolling away never drops focus.
   const onFocusIn = (e: FocusEvent) => {
-    const li = (e.target as Element).closest<HTMLElement>(".home-strip__lane > li[data-height]");
+    const li = (e.target as Element).closest<HTMLElement>(".block-strip__lane > li[data-height]");
     setFocused(li ? Number(li.dataset["height"]) : undefined);
   };
   const onFocusOut = (e: FocusEvent) => {
@@ -627,7 +628,7 @@ export function BlockStrip(props: {
   // now, to the newest block, from however far in the past.
   const onKey = (e: KeyboardEvent) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    const li = (e.target as Element).closest<HTMLElement>(".home-strip__lane > li[data-height]");
+    const li = (e.target as Element).closest<HTMLElement>(".block-strip__lane > li[data-height]");
     if (!li) return;
     if (e.key === "Home") {
       e.preventDefault();
@@ -699,21 +700,21 @@ export function BlockStrip(props: {
   };
 
   return (
-    <section class="home-strip" aria-labelledby="strip-title">
-      <div class="home-strip__head wrap">
-        <h1 id="strip-title" class="home-strip__title">
+    <section class="block-strip" aria-labelledby="strip-title">
+      <div class="block-strip__head wrap">
+        <h1 id="strip-title" class="block-strip__title">
           Blocks
         </h1>
-        <p class="home-strip__legend">
-          <span class="home-strip__key">
+        <p class="block-strip__legend">
+          <span class="block-strip__key">
             {view().mode === "off" ? "Next block" : "Projected from the mempool"}
           </span>
-          <span class="home-strip__key home-strip__key--mined">Mined</span>
+          <span class="block-strip__key block-strip__key--mined">Mined</span>
         </p>
         <Show when={away()}>
           <button
             type="button"
-            class="btn home-strip__back"
+            class="btn block-strip__back"
             aria-label="Back to now"
             // A keypress (no pointer, detail 0) moves focus on to the newest block.
             onClick={(e) => toNow(e.detail === 0)}
@@ -724,33 +725,33 @@ export function BlockStrip(props: {
         <LiveIndicator status={props.status} stale={props.stale} />
       </div>
       <div
-        class="home-strip__scroller"
+        class="block-strip__scroller"
         ref={owned((el) => {
           scroller = el;
           stopGlide = dragScroll(el);
         })}
       >
-        <div class="home-strip__track">
-          <div class="home-strip__upcoming" ref={upcoming}>
-            <p class="home-strip__pending">{note()}</p>
+        <div class="block-strip__track">
+          <div class="block-strip__upcoming" ref={upcoming}>
+            <p class="block-strip__pending">{note()}</p>
             <Show
               when={keys().length > 0}
               fallback={
-                <div class="home-tile home-tile--projected" ref={next}>
-                  <div class="home-tile__body block-box">
-                    <span class="home-tile__title">Next block</span>
-                    <span class="home-tile__waiting">
-                      <span class="home-tile__since num">{sinceTip() ?? ""}</span>
-                      <span class="home-tile__since-label">
+                <div class="strip-tile strip-tile--projected" ref={next}>
+                  <div class="strip-tile__body block-box">
+                    <span class="strip-tile__title">Next block</span>
+                    <span class="strip-tile__waiting">
+                      <span class="strip-tile__since num">{sinceTip() ?? ""}</span>
+                      <span class="strip-tile__since-label">
                         {sinceTip() ? "since last block" : ""}
                       </span>
                     </span>
                   </div>
-                  <span class="home-tile__pool" />
+                  <span class="strip-tile__pool" />
                 </div>
               }
             >
-              <ol class="home-strip__projected" aria-label="Projected blocks, next first">
+              <ol class="block-strip__projected" aria-label="Projected blocks, next first">
                 <For each={keys()}>
                   {(key) => (
                     <ProjectedTile tile={tileAt(key)} network={props.network} settle={settleNew} />
@@ -759,15 +760,15 @@ export function BlockStrip(props: {
               </ol>
             </Show>
           </div>
-          <div class="home-strip__now" ref={nowLine} aria-hidden="true">
-            <span class="home-strip__flash" ref={flash} />
-            <span class="home-strip__now-label">now</span>
+          <div class="block-strip__now" ref={nowLine} aria-hidden="true">
+            <span class="block-strip__flash" ref={flash} />
+            <span class="block-strip__now-label">now</span>
           </div>
-          <div class="home-strip__mined" ref={minedBox}>
+          <div class="block-strip__mined" ref={minedBox}>
             <Show
               when={shown() ?? props.error() === undefined}
               fallback={
-                <div class="home-strip__error">
+                <div class="block-strip__error">
                   <ErrorState
                     title="Could not load the latest blocks"
                     error={props.error()}
@@ -777,7 +778,7 @@ export function BlockStrip(props: {
               }
             >
               <ol
-                class="home-strip__lane"
+                class="block-strip__lane"
                 ref={lane}
                 aria-label="Mined blocks, newest first"
                 aria-busy={shown() ? "false" : "true"}
@@ -811,7 +812,7 @@ export function BlockStrip(props: {
                       if (s.kind === "wait") return <SkeletonTile skip={skip()} />;
                       if (s.kind === "end") {
                         return (
-                          <li class="home-strip__end" style={{ "--skip": String(skip()) }}>
+                          <li class="block-strip__end" style={{ "--skip": String(skip()) }}>
                             Older blocks are on the{" "}
                             <Link href={paths.blocks(Math.max(0, floor() - 1))}>Blocks page</Link>.
                           </li>
@@ -820,10 +821,10 @@ export function BlockStrip(props: {
                       const failed = () => slot() as Extract<Slot, { kind: "failed" }>;
                       return (
                         <li
-                          class="home-strip__gap"
+                          class="block-strip__gap"
                           style={{ "--skip": String(skip()), "--span": String(failed().span) }}
                         >
-                          <div class="home-strip__gap-note">
+                          <div class="block-strip__gap-note">
                             <ErrorState
                               title={`Blocks ${groupDigits(failed().top)} to ${groupDigits(failed().bottom)} could not be loaded`}
                               error={failed().error}
@@ -937,7 +938,7 @@ function MinedTile(props: {
       .join(", ");
   return (
     <li
-      class={["home-tile home-tile--mined", { "home-tile--guessing": guessing() }]}
+      class={["strip-tile strip-tile--mined", { "strip-tile--guessing": guessing() }]}
       style={{ "--skip": String(props.skip) }}
       aria-posinset={props.place}
       aria-setsize={props.of}
@@ -946,33 +947,33 @@ function MinedTile(props: {
       data-height={b().height}
     >
       <Link
-        class="home-tile__body block-box"
+        class="strip-tile__body block-box"
         href={paths.block(b().id)}
         aria-label={label()}
         tabindex={props.stop ? 0 : -1}
       >
         {/* First, so the figures paint over the layers it fills the box with. */}
         <span
-          class="home-tile__strata block-box__core"
+          class="strip-tile__strata block-box__core"
           style={{ "--core-side": side(), ...strataMark(shown(), full()) }}
           aria-hidden="true"
         >
           {/* The neutral gauge: how full the block is, until its layers arrive and settle over it. */}
           <Show when={(layers().length === 0 && !guessing()) || settle}>
             <span
-              class={["home-tile__fill", { "home-tile__fill--gone": layers().length > 0 }]}
+              class={["strip-tile__fill", { "strip-tile__fill--gone": layers().length > 0 }]}
 
               style={{ "--fill": String(full()) }}
             />
           </Show>
-          <span class="home-tile__tint">
+          <span class="strip-tile__tint">
             {/* What it was projected to be, fading as the real layers grow out of it. */}
             <Show when={guess}>
               {(g) => (
                 <span
                   class={[
-                    "home-tile__layers home-tile__guess",
-                    { "home-tile__guess--gone": !guessing() },
+                    "strip-tile__layers strip-tile__guess",
+                    { "strip-tile__guess--gone": !guessing() },
                   ]}
                 >
                   <Strata layers={g()} />
@@ -980,15 +981,15 @@ function MinedTile(props: {
               )}
             </Show>
             <Show when={layers().length > 0}>
-              <span class="home-tile__layers">
+              <span class="strip-tile__layers">
                 <Strata layers={layers()} settle={settle} from={guess} />
               </span>
             </Show>
           </span>
         </span>
-        <span class="home-tile__title num">{groupDigits(b().height)}</span>
-        <span class="home-tile__fee num">
-          <Switch fallback={<span class="home-tile__bone home-tile__bone--line" />}>
+        <span class="strip-tile__title num">{groupDigits(b().height)}</span>
+        <span class="strip-tile__fee num">
+          <Switch fallback={<span class="strip-tile__bone strip-tile__bone--line" />}>
             <Match when={rates()}>{(r) => <FeeRate rate={r().median} />}</Match>
             <Match when={guessing() && projected}>
               {(p) => <FeeRate rate={p().medianRate} approx />}
@@ -997,9 +998,11 @@ function MinedTile(props: {
             <Match when={facts() === "failed"}>{formatSize(b().size, "B")}</Match>
           </Switch>
         </span>
-        <span class="home-tile__range num">
+        <span class="strip-tile__range num">
           <Switch
-            fallback={<span class="home-tile__bone home-tile__bone--line home-tile__bone--short" />}
+            fallback={
+              <span class="strip-tile__bone strip-tile__bone--line strip-tile__bone--short" />
+            }
           >
             <Match when={rates()}>
               {(r) => <>{`${formatFeeRate(r().min)} – ${formatFeeRate(r().max)}`}</>}
@@ -1011,7 +1014,7 @@ function MinedTile(props: {
             <Match when={facts() === "failed"}>{fullness(b().weight)}</Match>
           </Switch>
         </span>
-        <span class="home-tile__fees">
+        <span class="strip-tile__fees">
           <Switch>
             <Match when={summary()}>{(f) => <Amount sats={f().fees} short />}</Match>
             <Match when={guessing() && projected}>
@@ -1019,7 +1022,7 @@ function MinedTile(props: {
             </Match>
           </Switch>
         </span>
-        <span class="home-tile__foot">
+        <span class="strip-tile__foot">
           <span class="num">
             {guessing() && projected
               ? `~${groupDigits(projected.txs)} tx`
@@ -1051,7 +1054,7 @@ function MinedTile(props: {
         </span>
       </Link>
       {/* Its line is always there, so the name lands without moving anything; the link says it. */}
-      <span class="home-tile__pool" aria-hidden="true" title={miner()}>
+      <span class="strip-tile__pool" aria-hidden="true" title={miner()}>
         {miner()}
       </span>
     </li>
@@ -1061,16 +1064,16 @@ function MinedTile(props: {
 function SkeletonTile(props: { skip?: number }) {
   return (
     <li
-      class="home-tile home-tile--skeleton"
+      class="strip-tile strip-tile--skeleton"
       aria-hidden="true"
       style={{ "--skip": String(props.skip ?? 0) }}
     >
-      <span class="home-tile__body block-box">
-        <span class="home-tile__bone home-tile__bone--title" />
-        <span class="home-tile__bone" />
-        <span class="home-tile__bone home-tile__bone--short" />
+      <span class="strip-tile__body block-box">
+        <span class="strip-tile__bone strip-tile__bone--title" />
+        <span class="strip-tile__bone" />
+        <span class="strip-tile__bone strip-tile__bone--short" />
       </span>
-      <span class="home-tile__pool" />
+      <span class="strip-tile__pool" />
     </li>
   );
 }

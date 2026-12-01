@@ -1,10 +1,10 @@
 import { type Accessor, createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
-import { Amount } from "../../components/Amount";
-import { FeeRate } from "../../components/FeeRate";
-import { type Layer, Strata, strataLayers, strataMark, strataSide } from "../../components/Strata";
-import "../../components/BlockBox.css";
+import { Amount } from "../Amount";
+import { FeeRate } from "../FeeRate";
+import { type Layer, Strata, strataLayers, strataMark, strataSide } from "../Strata";
+import "../BlockBox.css";
 import { formatFeeRate, groupDigits } from "../../lib/format";
-import { Link } from "../../components/Link";
+import { Link } from "../Link";
 import { type Network, paths } from "../../lib/network";
 import type { ProjectedTile as Tile } from "./projection";
 
@@ -68,51 +68,51 @@ export function ProjectedTile(props: {
     <Show when={t()}>
       {(tile) => (
         <li
-          class={["home-tile home-tile--projected", { "home-tile--empty": tile().txs === 0 }]}
+          class={["strip-tile strip-tile--projected", { "strip-tile--empty": tile().txs === 0 }]}
 
           data-key={tile().key}
         >
           <Link
-            class="home-tile__body block-box"
+            class="strip-tile__body block-box"
             href={paths.projected(tile().slot + 1)}
             aria-label={projectedLabel(tile(), props.network)}
           >
             {/* First, so the figures paint over the layers it fills the box with. */}
             <span
-              class="home-tile__strata block-box__core"
+              class="strip-tile__strata block-box__core"
               style={{ "--core-side": strataSide(layers()), ...strataMark(layers()) }}
             >
               <Show
                 when={layers().length > 0}
-                fallback={<span class="home-tile__fill home-tile__fill--floor" />}
+                fallback={<span class="strip-tile__fill strip-tile__fill--floor" />}
               >
-                <span class="home-tile__tint">
-                  <span class="home-tile__layers">
+                <span class="strip-tile__tint">
+                  <span class="strip-tile__layers">
                     <Strata layers={layers()} settle={settling()} />
                   </span>
                 </span>
               </Show>
             </span>
-            <span class="home-tile__title">{projectedTitle(tile(), props.network)}</span>
-            <span class="home-tile__fee num">
+            <span class="strip-tile__title">{projectedTitle(tile(), props.network)}</span>
+            <span class="strip-tile__fee num">
               <Show when={tile().txs > 0} fallback="Nothing waiting">
                 <FeeRate rate={tile().medianRate} approx />
               </Show>
             </span>
             <Show when={tile().txs > 0}>
-              <span class="home-tile__range num">
+              <span class="strip-tile__range num">
                 {`${formatFeeRate(tile().minRate)} – ${formatFeeRate(tile().maxRate)}`}
               </span>
-              <span class="home-tile__fees">
+              <span class="strip-tile__fees">
                 <Amount sats={tile().fees} short approx />
               </span>
             </Show>
-            <span class="home-tile__foot">
+            <span class="strip-tile__foot">
               <span class="num">{groupDigits(tile().txs)} tx</span>
               <span>{tile().slot === 0 && props.network !== "regtest" ? "~10 min" : ""}</span>
             </span>
           </Link>
-          <span class="home-tile__pool" />
+          <span class="strip-tile__pool" />
         </li>
       )}
     </Show>

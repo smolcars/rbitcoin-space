@@ -1,6 +1,6 @@
 import type { Accessor } from "solid-js";
 import type { LiveStatus } from "../../lib/live";
-import { FALLBACK_POLL_MS } from "./feeds";
+import { FALLBACK_POLL_MS } from "../../lib/feeds";
 
 /** What the indicator shows: the socket's state, or that the node behind a live socket is silent. */
 export type Shown = LiveStatus | "stale";
@@ -33,13 +33,13 @@ export function LiveIndicator(props: { status: Accessor<LiveStatus>; stale: Acce
   const shown = (): Shown =>
     props.status() === "live" && props.stale() ? "stale" : props.status();
   return (
-    <p class={`home-live home-live--${shown()}`} role="status">
-      <svg class="home-live__icon" viewBox="0 0 12 12" aria-hidden="true">
-        <circle class="home-live__dot" cx="6" cy="6" r="4" />
-        <path class="home-live__cross" d="M3.5 3.5l5 5M8.5 3.5l-5 5" />
+    <p class={`live-state live-state--${shown()}`} role="status">
+      <svg class="live-state__icon" viewBox="0 0 12 12" aria-hidden="true">
+        <circle class="live-state__dot" cx="6" cy="6" r="4" />
+        <path class="live-state__cross" d="M3.5 3.5l5 5M8.5 3.5l-5 5" />
       </svg>
-      <span class="home-live__label">{LABELS[shown()]}</span>
-      <span class="home-live__detail">{detail(shown())}</span>
+      <span class="live-state__label">{LABELS[shown()]}</span>
+      <span class="live-state__detail">{detail(shown())}</span>
     </p>
   );
 }

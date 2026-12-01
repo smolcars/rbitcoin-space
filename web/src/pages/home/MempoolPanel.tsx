@@ -7,7 +7,7 @@ import { SectionHeader } from "../../components/SectionHeader";
 import { ErrorState } from "../../components/States";
 import { formatSize, groupDigits } from "../../lib/format";
 import { type Network, paths } from "../../lib/network";
-import type { Feed } from "./feeds";
+import type { Feed } from "../../lib/feeds";
 import {
   depthRows,
   type FeeBandShare,
