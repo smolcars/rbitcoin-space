@@ -95,6 +95,12 @@
   .chart__now {
     align-self: baseline;
   }
+  /* A lane reading's forms take the same cell as the figure's reserve, on its baseline, not the
+     row under it. */
+  .chart__figure > .chart__stack {
+    grid-area: 1 / 1;
+    align-self: baseline;
+  }
   .chart__figure::before,
   .chart__figure::after {
     content: attr(data-widest);
