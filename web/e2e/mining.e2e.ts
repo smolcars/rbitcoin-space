@@ -99,11 +99,11 @@ test.describe("in a wide prose font", () => {
         const notes = page.locator(".mining-pool__empty");
         // Regtest's answer in place of the routed one would pass having drawn no large count.
         // Regtest's own count moves from 98 to 109 once the backfill's 11 oldest blocks reach the
-        // mining cache, so match its real count's shape rather than one point of that refresh.
+        // mining cache (each side is written whole), so either may be on the page.
         await expect(notes).toHaveText(
           counts === "large"
             ? [/^52\s560\sempty$/, /^12\s345\sempty$/, /^98\sempty$/]
-            : [/^[1-9]\d{0,2}(?:\s\d{3})*\sempty$/],
+            : [/^(?:98|109)\sempty$/],
           { timeout: 30_000 },
         );
         // Hidden notes match their text and give no boxes, so every check below would pass on none.
