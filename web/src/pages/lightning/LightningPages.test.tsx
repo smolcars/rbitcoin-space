@@ -450,7 +450,15 @@ describe("the overview", () => {
     }));
     replies["/app/lightning/flows?period=1w"] = json({ error: "broken" }, 500);
     const el = mount(() => <LightningPage />, "/regtest/lightning");
-    await shows(el, "The opens and closes under the line did not load.");
+    // Announced once, through a live region there from the first draw, and shown in the key's room.
+    await waitFor(() =>
+      expect(el.querySelector(".ln-lane-live")?.textContent).toBe(
+        "The opens and closes under the line did not load.",
+      ),
+    );
+    expect(el.querySelector(".ln-lane-failed")?.classList.contains("ln-lane-key--pending")).toBe(
+      false,
+    );
     // The lane stays held, unseen, while the key's room says what happened.
     await waitFor(() => expect(el.querySelector(".chart__lane--pending")).not.toBeNull());
     replies["/app/lightning/flows?period=1w"] = json({ period: "1w", time: T0, step, spans });
@@ -459,7 +467,11 @@ describe("the overview", () => {
     flush();
     await shows(el, "Under the line, each 6 hours: opened closed of them by force");
     await waitFor(() => expect(el.querySelector(".chart__lane-bar")).not.toBeNull());
-    expect(text(el)).not.toContain("did not load");
+    // The failure line is held unseen again, and the live region says nothing.
+    expect(el.querySelector(".ln-lane-failed")?.classList.contains("ln-lane-key--pending")).toBe(
+      true,
+    );
+    expect(el.querySelector(".ln-lane-live")?.textContent).toBe("");
   });
 
   it("reads a span between two samples by its own time: under the pointer, by the keyboard and in the figures", async () => {

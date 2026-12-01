@@ -3145,12 +3145,26 @@
   }
 
   /* The key to the lane under the channels' chart. */
+  /* The key and the failure line stacked in one cell: as tall as the taller, whichever shows. */
+  .ln-lane-keys {
+    display: grid;
+    margin: var(--space-2) 0 0;
+  }
+  .ln-lane-keys > * {
+    grid-area: 1 / 1;
+  }
+  /* Plain text, so its Try again is a link in a sentence: inline, like any other. */
+  .ln-lane-failed {
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
   .ln-lane-key {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-1) var(--space-3);
-    margin: var(--space-2) 0 0;
+    margin: 0;
     font-size: var(--text-xs);
     color: var(--color-text-muted);
   }
@@ -3168,6 +3182,14 @@
     text-decoration: underline;
     text-underline-offset: 0.2em;
     cursor: pointer;
+  }
+  /* A button is never inline text, so on a touch screen it takes a thumb's whole target; the cell
+     it shares with the key holds that room from the first draw. */
+  @media (pointer: coarse) {
+    .ln-lane-retry {
+      min-width: var(--touch);
+      min-height: var(--touch);
+    }
   }
   .ln-lane-key__item {
     display: inline-flex;

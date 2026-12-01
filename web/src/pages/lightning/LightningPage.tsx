@@ -582,6 +582,7 @@ function HistoryChart(props: {
   flowsRetry?: (() => void) | undefined;
 }) {
   const f = () => props.figure;
+  const failed = () => props.flows === undefined && props.flowsRetry !== undefined;
   const col = (key: keyof Stats) => props.s.points.map((p) => p[key]);
   const from = () => dataFrom(props.s);
   /** Each period's span: what the flows answer for it, known before they come. */
@@ -676,37 +677,46 @@ function HistoryChart(props: {
           time={time()}
         />
       </Pending>
-      {/* There from the first draw, unseen and unannounced until the flows come: nothing moves. */}
+      {/* The key and the failure line share one cell from the first draw, each unseen until it
+          is the one that applies: the cell is as tall as the taller, so neither moves anything. */}
       <Show when={f().key === "channels"}>
-        {/* Failed for good: said in the key's room, with a way to ask again, the lane still held. */}
-        <Show when={props.flows === undefined ? props.flowsRetry : undefined}>
-          {(retry) => (
-            <p class="ln-lane-key" role="status">
-              The opens and closes under the line did not load.{" "}
-              <button class="ln-lane-retry" type="button" onClick={() => retry()()}>
-                Try again
-              </button>
-            </p>
-          )}
-        </Show>
-        <p
-          hidden={props.flows === undefined && props.flowsRetry !== undefined}
-          class={["ln-lane-key", { "ln-lane-key--pending": props.flows === undefined }]}
-          aria-hidden={props.flows === undefined ? "true" : undefined}
-        >
-          Under the line, each {spanWord(props.flows?.step ?? laneStep())}:{" "}
-          <span class="ln-lane-key__item">
-            <span class="ln-lane-key__swatch ln-lane--opened" aria-hidden="true" />
-            opened
-          </span>{" "}
-          <span class="ln-lane-key__item">
-            <span class="ln-lane-key__swatch ln-lane--closed" aria-hidden="true" />
-            closed
-          </span>{" "}
-          <span class="ln-lane-key__item">
-            <span class="ln-lane-key__swatch ln-lane--force" aria-hidden="true" />
-            of them by force
-          </span>
+        <div class="ln-lane-keys">
+          <p
+            class={["ln-lane-failed", { "ln-lane-key--pending": !failed() }]}
+            aria-hidden={failed() ? undefined : "true"}
+          >
+            The opens and closes under the line did not load.{" "}
+            <button
+              class="ln-lane-retry"
+              type="button"
+              tabindex={failed() ? undefined : -1}
+              onClick={() => props.flowsRetry?.()}
+            >
+              Try again
+            </button>
+          </p>
+          <p
+            class={["ln-lane-key", { "ln-lane-key--pending": props.flows === undefined }]}
+            aria-hidden={props.flows === undefined ? "true" : undefined}
+          >
+            Under the line, each {spanWord(props.flows?.step ?? laneStep())}:{" "}
+            <span class="ln-lane-key__item">
+              <span class="ln-lane-key__swatch ln-lane--opened" aria-hidden="true" />
+              opened
+            </span>{" "}
+            <span class="ln-lane-key__item">
+              <span class="ln-lane-key__swatch ln-lane--closed" aria-hidden="true" />
+              closed
+            </span>{" "}
+            <span class="ln-lane-key__item">
+              <span class="ln-lane-key__swatch ln-lane--force" aria-hidden="true" />
+              of them by force
+            </span>
+          </p>
+        </div>
+        {/* Always there, filled only on a failure, so a screen reader hears it once. */}
+        <p class="visually-hidden ln-lane-live" role="status">
+          {failed() ? "The opens and closes under the line did not load." : ""}
         </p>
       </Show>
     </div>
