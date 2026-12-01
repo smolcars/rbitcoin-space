@@ -59,6 +59,10 @@ const RETRY_MAX: Duration = Duration::from_secs(300);
 /// Answers for a period ending now are recomputed at least this often, blocks or not.
 const MAX_AGE: Duration = Duration::from_secs(600);
 const DAY: u64 = 86_400;
+/// The most blocks `/app/mining/blocks/pools` lists: mainnet's month is about 4,320, so this is
+/// a month of blocks coming 2.3 times as fast. A test network's minimum-difficulty bursts can pass
+/// it; then the page draws its share bar instead. About 250 KB of JSON at most.
+pub const MAX_BLOCK_POOLS: u32 = 10_000;
 
 /// One network's mining answers, held in [`NetworkContext`].
 #[derive(Default)]
@@ -126,6 +130,8 @@ struct Answer {
     tip_height: u32,
     computed: SystemTime,
     coverage: Option<Coverage>,
+    /// `200`, or a refusal computed and kept like an answer (a period of too many blocks).
+    status: StatusCode,
 }
 
 pub fn routes() -> Router<Arc<NetworkContext>> {
@@ -378,6 +384,7 @@ fn respond(ctx: &NetworkContext, a: &Answer, route: &'static str, source: Source
         a.body.clone(),
     )
         .into_response();
+    *res.status_mut() = a.status;
     let h = res.headers_mut();
     h.insert(CACHE_CONTROL, HeaderValue::from_static(CACHE));
     if let Ok(tip) = HeaderValue::from_str(&a.tip.to_string()) {
@@ -434,6 +441,7 @@ fn answer(table: Table, body: &impl Serialize, coverage: Option<Coverage>) -> An
         tip_height: table.span.tip,
         computed: SystemTime::now(),
         coverage,
+        status: StatusCode::OK,
     }
 }
 
@@ -1194,17 +1202,36 @@ async fn compute_unchecked(
         | Key::FeeRatesPrecise(i) => block_series(store, table, i, now).await?,
         Key::BlockPools(i) => {
             let r = since(store, span, i.start(now)).await?;
-            let body = if r.is_empty() {
+            let rows = if r.is_empty() {
                 Vec::new()
             } else {
-                blocks::block_pools(store, r.lo, r.hi).await?
+                // One past the cap, so a period over it is known without reading it whole.
+                blocks::block_pools(store, r.lo, r.hi, MAX_BLOCK_POOLS + 1).await?
             };
-            vec![(
-                key,
-                answer(table, &body, Some(coverage(store, span, &r).await?)),
-            )]
+            let c = Some(coverage(store, span, &r).await?);
+            vec![(key, block_pools_answer(table, &rows, c))]
         }
     })
+}
+
+/// Each block's pool, or a `400` when the period holds more than [`MAX_BLOCK_POOLS`] blocks:
+/// the caller asks a shorter period, or draws the pools' shares instead.
+fn block_pools_answer(
+    table: Table,
+    rows: &[blocks::BlockPool],
+    coverage: Option<Coverage>,
+) -> Answer {
+    if rows.len() > MAX_BLOCK_POOLS as usize {
+        return Answer {
+            status: StatusCode::BAD_REQUEST,
+            ..answer(
+                table,
+                &serde_json::json!({ "error": "too many blocks in the period for a block each" }),
+                coverage,
+            )
+        };
+    }
+    answer(table, &rows, coverage)
 }
 
 /// The five block series of an interval, from one read of its buckets: asking for one computes

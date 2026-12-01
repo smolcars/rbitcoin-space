@@ -782,6 +782,33 @@ async fn estimates_named_for_a_time_cover_that_time() {
     assert_eq!(r.json()["estimatedHashrate"], Value::Null);
 }
 
+/// A day of blocks a second apart: on a test network's minimum-difficulty burst a period can hold
+/// far more blocks than mainnet's, and the list of each block's pool stops at its cap.
+#[tokio::test]
+async fn each_blocks_pool_is_listed_up_to_the_cap_and_refused_past_it() {
+    let cap = rbitcoin_space::mining::MAX_BLOCK_POOLS;
+    let start_at = now() - 2 * u64::from(cap);
+    for (name, blocks, status) in [("cap", cap, 200), ("over", cap + 1, 400)] {
+        let d = dir(name);
+        fill_at(&d.0, 0..blocks, move |h| start_at + u64::from(h)).await;
+        let (addr, _) = start(&d.0).await;
+        let r = get(&addr, &format!("{APP}/blocks/pools/24h")).await;
+        assert_eq!(r.status, status, "{blocks} blocks");
+        if status == 200 {
+            assert_eq!(r.json().as_array().unwrap().len(), cap as usize);
+        } else {
+            assert_eq!(
+                r.json()["error"],
+                "too many blocks in the period for a block each"
+            );
+            // Kept like an answer, with how far it reaches.
+            assert_eq!(r.coverage(), (Some(0), Some("true")));
+            let again = get(&addr, &format!("{APP}/blocks/pools/24h")).await;
+            assert_eq!(again.status, 400);
+        }
+    }
+}
+
 #[tokio::test]
 async fn bad_parameters_are_refused_before_any_work() {
     let d = dir("bad");

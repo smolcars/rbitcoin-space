@@ -1377,6 +1377,29 @@ async fn pools_are_attributed_on_write_and_redone_when_the_list_changes() {
 }
 
 #[tokio::test]
+async fn each_blocks_pool_is_read_lowest_first_and_never_past_the_limit() {
+    let t = temp();
+    let tags: [&[u8]; 2] = [b"/AntPool/", b"\x03\x01\x02Foundry USA Pool #x/"];
+    let rows = (0..6)
+        .map(|h| mined(h, 1_000 + u64::from(h), tags[h as usize % 2], 1.0))
+        .collect();
+    insert(&t.store, rows).await;
+    let all = block_pools(&t.store, 1, 5, 10).await.unwrap();
+    assert_eq!(
+        all,
+        [
+            (1_001, 1, FOUNDRY),
+            (1_002, 2, ANTPOOL),
+            (1_003, 3, FOUNDRY),
+            (1_004, 4, ANTPOOL),
+            (1_005, 5, FOUNDRY)
+        ]
+    );
+    // The limit is the statement's: a caller asking one past its cap learns it was passed.
+    assert_eq!(block_pools(&t.store, 1, 5, 3).await.unwrap(), all[..3]);
+}
+
+#[tokio::test]
 async fn a_reorg_rewrites_pools_and_sums() {
     let t = temp();
     let rows = (0..10)

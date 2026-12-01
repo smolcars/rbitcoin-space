@@ -13,7 +13,7 @@ import { chartColumns, chartCsv, csvFileName, saveCsv } from "./csv";
 import {
   areaPath,
   columnPaths,
-  extent,
+  columnSlots,
   layerAt,
   linePath,
   maxGap,
@@ -25,12 +25,11 @@ import {
 import {
   describeSeries,
   formatDay,
-  linearAxis,
-  logAxis,
   type Scale,
   scale,
   timeTicks,
   endLabels,
+  valueAxis,
 } from "./scale";
 import "./Chart.css";
 
@@ -255,27 +254,6 @@ function labelHeight(el: Element | undefined): number {
   return Math.ceil(h);
 }
 
-interface AxisFrame {
-  scale: Scale;
-  ticks: number[];
-}
-
-function valueAxis(
-  axis: ChartAxis,
-  values: readonly (readonly Value[])[],
-  range: readonly [number, number],
-  count: number,
-): AxisFrame {
-  if (axis.domain) {
-    return { scale: scale(axis.domain, range), ticks: linearAxis(...axis.domain, count).ticks };
-  }
-  const [lo, top] = extent(...values) ?? [0, 1];
-  const hi = axis.cap !== undefined && axis.cap > lo ? Math.min(top, axis.cap) : top;
-  const log = axis.log === true || (axis.log === "auto" && lo > 0 && hi / lo > 1000);
-  const { domain, ticks } = log ? logAxis(lo, hi) : linearAxis(lo, hi, count, axis.zero);
-  return { scale: scale(domain, range, log), ticks };
-}
-
 export default function Chart(props: ChartProps) {
   const id = createUniqueId();
   const [width, setWidth] = createSignal(0);
@@ -425,11 +403,18 @@ export default function Chart(props: ChartProps) {
           : "",
       ),
       columns: series().flatMap((s) =>
-        s.draw === "columns" ? [columnPaths(xs, s, sx, yOf(s), maxGap(xs) / 3)] : [],
+        s.draw === "columns" ? [columnPaths(columnSlots(xs, sx, maxGap(xs) / 3), s, yOf(s))] : [],
       ),
       over: series().flatMap((s) =>
         s.draw === "columns"
-          ? offScale(xs, s, sx, yOf(s), (t) => labelWidth([t], box), left, right)
+          ? offScale(
+              columnSlots(xs, sx, maxGap(xs) / 3).map((c) => c.x),
+              s,
+              yOf(s),
+              (t) => labelWidth([t], box),
+              left,
+              right,
+            )
           : [],
       ),
       spans: (props.spans ?? []).flatMap((p) => {

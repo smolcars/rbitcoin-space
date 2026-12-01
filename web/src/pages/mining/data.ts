@@ -75,9 +75,15 @@ export function createMiningData<T>(
     );
   };
 
+  // A path asked for again unchanged (a tab switched back to) asks nothing new; `retry` does.
+  let asked: string | undefined;
   createEffect(
-    () => [network(), path()],
-    () => load(),
+    () => `${network()} ${path() ?? ""}`,
+    (key) => {
+      if (key === asked) return;
+      asked = key;
+      load();
+    },
   );
   onCleanup(() => controller?.abort());
   return { answer, error, loading, retry: load };

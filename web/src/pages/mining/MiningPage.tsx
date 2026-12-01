@@ -35,7 +35,8 @@ import {
   hashrateSeries,
   type Hashrates,
   axisCap,
-  type BlockPoint,
+  type RatePoint,
+  type SeriesPoint,
   isAdjustments,
   isBlockPools,
   isHashrates,
@@ -118,6 +119,12 @@ function Mining(props: { network: Network }) {
     isRewardStats,
   );
   const past = createMiningData(net, () => "/v1/mining/difficulty-adjustments", isAdjustments);
+  // The fees per block, for the figures' sparkline and the Fees tab alike: one request a period.
+  const fees = createMiningData(
+    net,
+    () => `/v1/mining/blocks/fees/${period().id}`,
+    isPoints("avgFees"),
+  );
   const next = createMiningData(
     net,
     () => (retargets(props.network) ? "/v1/difficulty-adjustment" : undefined),
@@ -141,6 +148,7 @@ function Mining(props: { network: Network }) {
         rewardCount={rewardCount()}
         past={past}
         next={next}
+        fees={fees}
       />
       <div class="mining-grid">
         <div class="mining-col">
@@ -150,7 +158,7 @@ function Mining(props: { network: Network }) {
             network={props.network}
             past={past}
           />
-          <OverTime period={period()} network={props.network} ranking={ranking} />
+          <OverTime period={period()} network={props.network} ranking={ranking} fees={fees} />
         </div>
         <div class="mining-col">
           <Pools
@@ -283,6 +291,7 @@ function Figures(props: {
   rewardCount: number;
   past: MiningData<Adjustment[]>;
   next: MiningData<DifficultyAdjustment>;
+  fees: MiningData<SeriesPoint[]>;
 }) {
   const now = useNow();
   const h = () => props.hashrates.answer()?.value;
@@ -295,13 +304,8 @@ function Figures(props: {
     () => `/v1/mining/blocks/rewards/${props.period.id}`,
     isPoints("avgRewards"),
   );
-  const feeSeries = createMiningData(
-    () => props.network,
-    () => `/v1/mining/blocks/fees/${props.period.id}`,
-    isPoints("avgFees"),
-  );
   /** A block series' values by time, only while it is of the period shown. */
-  const along = (d: MiningData<(BlockPoint & Record<string, unknown>)[]>, field: string) => {
+  const along = (d: MiningData<SeriesPoint[]>, field: string) => {
     const a = d.answer();
     return answeredPeriod(a)?.id === props.period.id
       ? (byTime(a?.value) ?? []).map((p) => Number(p[field]))
@@ -484,7 +488,7 @@ function Figures(props: {
         <Fig
           label="Fees"
           sub={pay() && `${formatShare(pay()?.feeShare ?? 0)} of the reward`}
-          graphic={<Spark values={along(feeSeries, "avgFees")} />}
+          graphic={<Spark values={along(props.fees, "avgFees")} />}
         >
           <Show when={pay()} fallback={noPay() || dash(props.rewards.error())}>
             {(f) => <Amount sats={f().fees} short />}
@@ -823,12 +827,26 @@ interface TabProps {
 }
 
 /** Every per-block series in one chart slot, chosen by a switch in the panel's head. */
-function OverTime(props: { period: Period; network: Network; ranking: MiningData<Ranking> }) {
+function OverTime(props: {
+  period: Period;
+  network: Network;
+  ranking: MiningData<Ranking>;
+  fees: MiningData<SeriesPoint[]>;
+}) {
   const [tab, setTab] = createSignal<TabId>(lastTab);
   // Shares are counted by the week, so that tab is there from a month up.
   const offered = () => TABS.filter((t) => t.id !== "shares" || sharesOverTime(props.period));
   const shown = (): TabId => (tab() === "shares" && !sharesOverTime(props.period) ? "fees" : tab());
   const height = narrow() ? 160 : 200;
+  // The fee rates colour the Fees tab and draw the Fee rates tab: one request for both.
+  const rates = createMiningData(
+    () => props.network,
+    () =>
+      shown() === "fees" || shown() === "rates"
+        ? `/v1/mining/blocks/fee-rates/${props.period.id}/precise`
+        : undefined,
+    isRatePoints,
+  );
   const tabProps = (): TabProps => ({
     period: props.period,
     network: props.network,
@@ -858,10 +876,10 @@ function OverTime(props: { period: Period; network: Network; ranking: MiningData
       </SectionHeader>
       <Switch>
         <Match when={shown() === "fees"}>
-          <FeesChart {...tabProps()} />
+          <FeesChart {...tabProps()} fees={props.fees} rates={rates} />
         </Match>
         <Match when={shown() === "rates"}>
-          <RatesChart {...tabProps()} />
+          <RatesChart {...tabProps()} rates={rates} />
           <More>
             <p>
               Percentiles are weighted by size: the median is the rate at which half a block's bytes
@@ -941,22 +959,26 @@ const blockChart = (
   height: props.height,
 });
 
-function FeesChart(props: TabProps) {
-  const data = createMiningData(
-    () => props.network,
-    () => `/v1/mining/blocks/fees/${props.period.id}`,
-    isPoints("avgFees"),
-  );
-  // Each column's colour: the median fee rate of its blocks, from the same buckets by height.
-  const rates = createMiningData(
-    () => props.network,
-    () => `/v1/mining/blocks/fee-rates/${props.period.id}/precise`,
-    isRatePoints,
-  );
+function FeesChart(
+  props: TabProps & { fees: MiningData<SeriesPoint[]>; rates: MiningData<RatePoint[]> },
+) {
+  const data = props.fees;
+  /** The answers of the period shown: a kept answer of the last one never colours this one's. */
+  const feesNow = () => {
+    const a = data.answer();
+    return a?.path === `/v1/mining/blocks/fees/${props.period.id}` ? a.value : undefined;
+  };
+  const ratesNow = () => {
+    const a = props.rates.answer();
+    return a?.path === `/v1/mining/blocks/fee-rates/${props.period.id}/precise`
+      ? a.value
+      : undefined;
+  };
   // Points come in height order, and block times can run backwards: charts need them by time.
-  const points = createMemo(() => byTime(data.answer()?.value));
+  const points = createMemo(() => byTime(feesNow()));
+  // Each column's colour: the median fee rate of its blocks, from the same buckets by height.
   const median = createMemo(
-    () => new Map((rates.answer()?.value ?? []).map((p) => [p.avgHeight, p.avgFee_50])),
+    () => new Map((ratesNow() ?? []).map((p) => [p.avgHeight, p.avgFee_50])),
   );
   const values = () => (points() ?? []).map((p) => Number(p["avgFees"]));
   const bands = () =>
@@ -964,9 +986,12 @@ function FeesChart(props: TabProps) {
       const m = median().get(p.avgHeight);
       return m === undefined ? null : feeBand(m);
     });
-  /** Drawn once the rates are here too, or have failed: columns never change colour under you. */
+  /**
+   * Drawn once both answers are of this period, or the rates have failed: until then the slot
+   * says it is loading, so a column is never drawn pale for a rate still on its way.
+   */
   const count = () =>
-    rates.answer() === undefined && rates.error() === undefined ? undefined : points()?.length;
+    ratesNow() === undefined && props.rates.error() === undefined ? undefined : points()?.length;
   return (
     <>
       <Slot
@@ -1000,8 +1025,15 @@ function FeesChart(props: TabProps) {
       <div class="mining-feekey">
         <p class="mining-feekey__title">
           Coloured by the median fee rate, sat/vB
-          <Show when={(count() ?? 0) > 0 && bands().includes(null)}>
-            ; pale where no rate is stored
+          {/* Only a drawn column: an empty block has no fees and no rate, and no column. */}
+          <Show
+            when={
+              (count() ?? 0) > 0 && bands().some((b, i) => b === null && (values()[i] ?? 0) > 0)
+            }
+          >
+            {ratesNow() === undefined
+              ? "; pale, as the rates did not load"
+              : "; pale where no rate is stored"}
           </Show>
         </p>
         <FeeKey />
@@ -1010,12 +1042,8 @@ function FeesChart(props: TabProps) {
   );
 }
 
-function RatesChart(props: TabProps) {
-  const data = createMiningData(
-    () => props.network,
-    () => `/v1/mining/blocks/fee-rates/${props.period.id}/precise`,
-    isRatePoints,
-  );
+function RatesChart(props: TabProps & { rates: MiningData<RatePoint[]> }) {
+  const data = props.rates;
   const points = createMemo(() => byTime(data.answer()?.value));
   const a = () => points() ?? [];
   const pos = (v: number) => (v > 0 ? v : null);

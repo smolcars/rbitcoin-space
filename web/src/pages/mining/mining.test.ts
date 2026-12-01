@@ -24,12 +24,12 @@ import {
   periodBlocks,
   periodDomain,
   poolLayers,
-  quantile,
   type Ranking,
   rewardFigures,
   safeLink,
   sharesOverTime,
   thin,
+  trimmedTop,
   weaveRow,
   weaveRows,
 } from "./mining";
@@ -409,7 +409,7 @@ describe("the weave", () => {
     expect(weaveRow(parsePeriod("1y"))).toBeUndefined();
     expect(weaveRow(parsePeriod("all"))).toBeUndefined();
   });
-  it("puts each block in its UTC day's row, in height order", () => {
+  it("puts each block in its own UTC day's row, in height order within it", () => {
     const mid = 20 * DAY;
     const blocks: BlockPool[] = [
       [mid + 10, 102, 3],
@@ -417,30 +417,49 @@ describe("the weave", () => {
       [mid - 60, 101, 2],
       [mid + DAY + 5, 103, 1],
     ];
-    const rows = weaveRows(blocks, DAY);
+    const rows = weaveRows(blocks, DAY, mid - DAY / 2, mid + DAY + 60);
     expect(rows.map((r) => r.start)).toStrictEqual([19 * DAY, 20 * DAY, 21 * DAY]);
     expect(rows.map((r) => r.blocks.map((b) => b[1]))).toStrictEqual([[100, 101], [102], [103]]);
   });
-  it("keeps a block stamped before the one below it in that one's row", () => {
+  it("puts a block stamped before midnight in that day's row, after the next day's first", () => {
+    // 101 follows 100 but is stamped a minute before midnight: its own day, not 100's.
     const rows = weaveRows(
       [
-        [DAY + 5, 1, 0],
-        [DAY - 5, 2, 0],
-        [DAY + 9, 3, 0],
+        [DAY + 60, 100, 0],
+        [DAY - 60, 101, 0],
+        [DAY + 120, 102, 0],
       ],
       DAY,
+      0,
+      DAY + 200,
     );
-    expect(rows.map((r) => r.blocks.map((b) => b[1]))).toStrictEqual([[1, 2, 3]]);
+    expect(rows.map((r) => [r.start, r.blocks.map((b) => b[1])])).toStrictEqual([
+      [0, [101]],
+      [DAY, [100, 102]],
+    ]);
   });
-  it("leaves a day with no block out, and reads only three whole numbers a block", () => {
+  it("gives a day with no block an empty row of its own, and the period's days around them", () => {
     const rows = weaveRows(
       [
-        [DAY, 1, 0],
-        [3 * DAY, 2, 0],
+        [3 * DAY + 5, 1, 0],
+        [5 * DAY + 5, 2, 0],
       ],
       DAY,
+      2 * DAY + 100,
+      6 * DAY + 100,
     );
-    expect(rows.map((r) => r.start)).toStrictEqual([DAY, 3 * DAY]);
+    expect(rows.map((r) => [r.start / DAY, r.blocks.length])).toStrictEqual([
+      [2, 0],
+      [3, 1],
+      [4, 0],
+      [5, 1],
+      [6, 0],
+    ]);
+  });
+  it("widens to a block stamped outside the period, and reads three whole numbers a block", () => {
+    const rows = weaveRows([[DAY + 5, 1, 0]], DAY, 3 * DAY, 3 * DAY);
+    expect(rows.map((r) => r.start / DAY)).toStrictEqual([1, 2, 3]);
+    expect(weaveRows([], DAY, 0, DAY)).toStrictEqual([]);
     expect(isBlockPools([[1, 2, 3]])).toBe(true);
     expect(isBlockPools([[1, 2]])).toBe(false);
     expect(isBlockPools([[1, 2, "Foundry"]])).toBe(false);
@@ -449,21 +468,24 @@ describe("the weave", () => {
 
 describe("the fee columns' axis", () => {
   const ordinary = Array.from({ length: 200 }, (_, i) => 1_000_000 + (i % 50) * 100_000);
-  it("takes a quantile by nearest rank", () => {
-    expect(quantile([5, 1, 3, 2, 4], 0.5)).toBe(3);
-    expect(quantile([5, 1, 3, 2, 4], 1)).toBe(5);
-    expect(quantile([], 0.5)).toBeUndefined();
+  it("sets the top 1% aside, at least one value", () => {
+    expect(trimmedTop([5, 1, 3, 2, 4], 0.01)).toBe(4);
+    expect(trimmedTop([...Array.from({ length: 100 }, () => 100), 140], 0.01)).toBe(100);
+    expect(trimmedTop([7], 0.01)).toBeUndefined();
   });
   it("is not cut when every block fits", () => {
     expect(axisCap(ordinary)).toBeUndefined();
   });
-  it("is cut a quarter above the 99th percentile when a block is far above it", () => {
+  it("is cut a quarter above the rest when one block is far above it", () => {
+    // 100 blocks at 100 and one at 140: the axis stops at 125 and 140 is off the scale.
+    expect(axisCap([...Array.from({ length: 100 }, () => 100), 140])).toBe(125);
     const cap = axisCap([...ordinary, 102_000_000]);
     expect(cap).toBeCloseTo(5_900_000 * 1.25);
-    expect(102_000_000).toBeGreaterThan(cap ?? Infinity);
   });
-  it("is not cut with too few blocks to judge", () => {
-    expect(axisCap([1, 2, 1000])).toBeUndefined();
+  it("is cut with as few as 20 blocks, never with fewer", () => {
+    const nineteen = Array.from({ length: 19 }, () => 1);
+    expect(axisCap([...nineteen, 100])).toBe(1.25);
+    expect(axisCap([...nineteen.slice(1), 100])).toBeUndefined();
   });
 });
 

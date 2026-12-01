@@ -27,9 +27,13 @@ export function Weave(props: {
   /** A pool id's name, and its colour class: `1`–`12`, or `other`. */
   pool: (id: number) => { name: string; part: string };
 }) {
-  const rows = createMemo(() =>
-    props.ready ? weaveRows(props.data.answer()?.value ?? [], props.seconds) : [],
-  );
+  // Every bucket of the period, from its start to now, has its row.
+  const rows = createMemo(() => {
+    if (!props.ready) return [];
+    const now = Date.now() / 1000;
+    const from = now - (props.period.seconds ?? 0);
+    return weaveRows(props.data.answer()?.value ?? [], props.seconds, from, now);
+  });
   /** The most blocks a row holds: the width every row's stripes are measured against. */
   const per = () => Math.max(1, ...rows().map((r) => r.blocks.length));
   const flat = createMemo(() => rows().flatMap((r, k) => r.blocks.map((b, i) => ({ b, k, i }))));
@@ -66,7 +70,7 @@ export function Weave(props: {
   const point = (e: PointerEvent, k: number) => {
     const el = e.currentTarget;
     const r = rows()[k];
-    if (!(el instanceof Element) || !r) return;
+    if (!(el instanceof Element) || !r || r.blocks.length === 0) return;
     const box = el.getBoundingClientRect();
     const i = Math.floor(((e.clientX - box.left) / Math.max(1, box.width)) * per()) - offset(k);
     setPicked(indexOf(k, Math.max(0, Math.min(r.blocks.length - 1, i))));
@@ -76,17 +80,21 @@ export function Weave(props: {
     if (!p) return;
     const n = flat().length;
     const now = indexOf(p.k, p.i);
-    const row = (k: number) => {
-      const r = rows()[k];
-      if (!r) return now;
-      const col = p.i + offset(p.k) - offset(k);
-      return indexOf(k, Math.max(0, Math.min(r.blocks.length - 1, col)));
+    // The nearest row that way holding a block, in the same column where it reaches.
+    const row = (step: -1 | 1) => {
+      for (let k = p.k + step; k >= 0 && k < rows().length; k += step) {
+        const r = rows()[k];
+        if (!r || r.blocks.length === 0) continue;
+        const col = p.i + offset(p.k) - offset(k);
+        return indexOf(k, Math.max(0, Math.min(r.blocks.length - 1, col)));
+      }
+      return now;
     };
     const to: Record<string, number> = {
       ArrowLeft: now - 1,
       ArrowRight: now + 1,
-      ArrowUp: row(p.k - 1),
-      ArrowDown: row(p.k + 1),
+      ArrowUp: row(-1),
+      ArrowDown: row(1),
       Home: 0,
       End: n - 1,
     };

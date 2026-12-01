@@ -199,8 +199,11 @@ export interface BlockPoint {
   timestamp: number;
 }
 
+/** A block series' point with its figure, by name: `avgFees`, `avgRewards`. */
+export type SeriesPoint = BlockPoint & Record<string, unknown>;
+
 export const isPoints = (field: string) =>
-  listOf((p): p is BlockPoint & Obj => isObj(p) && nums(p, ["avgHeight", "timestamp", field]));
+  listOf((p): p is SeriesPoint => isObj(p) && nums(p, ["avgHeight", "timestamp", field]));
 
 export const RATE_KEYS = [
   "avgFee_0",
@@ -212,9 +215,11 @@ export const RATE_KEYS = [
   "avgFee_100",
 ] as const;
 
+/** A fee-rate point: its blocks' percentiles, in sat/vB. */
+export type RatePoint = BlockPoint & Record<(typeof RATE_KEYS)[number], number>;
+
 export const isRatePoints = listOf(
-  (p): p is BlockPoint & Record<(typeof RATE_KEYS)[number], number> =>
-    isObj(p) && nums(p, ["avgHeight", "timestamp", ...RATE_KEYS]),
+  (p): p is RatePoint => isObj(p) && nums(p, ["avgHeight", "timestamp", ...RATE_KEYS]),
 );
 
 export const isSizes = (
@@ -616,40 +621,53 @@ export interface WeaveRow {
 }
 
 /**
- * Blocks into rows of `seconds` from UTC midnight, oldest first, each block in the row its time
- * falls in. A block stamped before the one below it stays in that one's row, so rows keep height
- * order and never repeat a time.
+ * Blocks into one row per `seconds` bucket from UTC midnight, from the bucket holding `from` to
+ * the one holding `to` (widened to any block stamped outside them), oldest first: each block in
+ * its own timestamp's bucket, in height order within it, and a bucket with no block an empty row,
+ * so the rows are the period's buckets one to one.
  */
-export function weaveRows(blocks: readonly BlockPool[], seconds: number): WeaveRow[] {
-  const rows: WeaveRow[] = [];
-  for (const b of sorted(blocks, (x, y) => x[1] - y[1])) {
-    const start = Math.floor(b[0] / seconds) * seconds;
-    const last = rows.at(-1);
-    if (last && start <= last.start) last.blocks.push(b);
-    else rows.push({ start, blocks: [b] });
+export function weaveRows(
+  blocks: readonly BlockPool[],
+  seconds: number,
+  from: number,
+  to: number,
+): WeaveRow[] {
+  const bucket = (t: number) => Math.floor(t / seconds) * seconds;
+  let first = bucket(from);
+  let last = bucket(to);
+  for (const b of blocks) {
+    first = Math.min(first, bucket(b[0]));
+    last = Math.max(last, bucket(b[0]));
   }
-  return rows;
+  if (blocks.length === 0 || last < first) return [];
+  const rows = new Map<number, BlockPool[]>();
+  for (let t = first; t <= last; t += seconds) rows.set(t, []);
+  for (const b of sorted(blocks, (x, y) => x[1] - y[1])) rows.get(bucket(b[0]))?.push(b);
+  return [...rows].map(([start, list]) => ({ start, blocks: list }));
 }
 
-/** The value at quantile `q` (0–1) of the numbers given, by nearest rank; undefined for none. */
-export function quantile(values: readonly number[], q: number): number | undefined {
+/**
+ * The largest value once the top `share` of them (at least one) is set aside: of 101 values, the
+ * third largest at 1%; of 20, the second. Undefined with fewer than two.
+ */
+export function trimmedTop(values: readonly number[], share: number): number | undefined {
   const by = sorted(
     values.filter((v) => Number.isFinite(v)),
-    (a, b) => a - b,
+    (a, b) => b - a,
   );
-  if (by.length === 0) return undefined;
-  return by[Math.min(by.length - 1, Math.max(0, Math.ceil(q * by.length) - 1))];
+  return by[Math.max(1, Math.ceil(by.length * share))];
 }
 
 /**
  * Where a column chart's axis stops, so one huge block does not flatten the rest: a quarter above
- * the 99th percentile. Undefined when every value fits under it, or with too few to judge.
+ * the largest value once the top 1% (at least one) is set aside. Undefined when every value fits
+ * under it, or with fewer than 20 to judge.
  */
 export function axisCap(values: readonly number[]): number | undefined {
   if (values.length < 20) return undefined;
-  const q = quantile(values, 0.99);
-  if (q === undefined || q <= 0) return undefined;
-  const cap = q * 1.25;
+  const top = trimmedTop(values, 0.01);
+  if (top === undefined || top <= 0) return undefined;
+  const cap = top * 1.25;
   return values.some((v) => v > cap) ? cap : undefined;
 }
 

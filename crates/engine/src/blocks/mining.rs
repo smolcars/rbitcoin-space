@@ -179,15 +179,21 @@ pub(super) fn pool_weeks_scan(sql: &Sql, from: u32, to: u32) -> Result<Vec<PoolW
 /// One block's pool: `(time, height, pool)`.
 pub type BlockPool = (u64, u32, u16);
 
-/// Each block's pool in `from..=to`, lowest height first.
-pub async fn block_pools(store: &Store, from: u32, to: u32) -> Result<Vec<BlockPool>, Error> {
+/// Each block's pool in `from..=to`, lowest height first, at most `limit` of them: the statement
+/// stops there, so a range of more rows is never read whole.
+pub async fn block_pools(
+    store: &Store,
+    from: u32,
+    to: u32,
+    limit: u32,
+) -> Result<Vec<BlockPool>, Error> {
     store
         .read(Read::Mining, move |sql| {
             let mut stmt = sql.prepare(
                 "SELECT time, height, pool FROM blocks WHERE height BETWEEN ?1 AND ?2 \
-                 ORDER BY height",
+                 ORDER BY height LIMIT ?3",
             )?;
-            let rows = stmt.query_map(params![from, to], |r| {
+            let rows = stmt.query_map(params![from, to, limit], |r| {
                 Ok((get(r, 0)?, get(r, 1)?, get(r, 2)?))
             })?;
             Ok(rows.collect::<Result<_, _>>()?)

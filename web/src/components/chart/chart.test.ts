@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   areaPath,
   columnPaths,
+  columnSlots,
   extent,
   layerAt,
   linePath,
@@ -22,6 +23,7 @@ import {
   niceStep,
   scale,
   timeTicks,
+  valueAxis,
   endLabels,
   readoutLines,
 } from "./scale";
@@ -322,14 +324,16 @@ describe("small figures", () => {
 });
 
 describe("columns on a cut axis", () => {
-  // Ten points a second apart over 100 px; values on an axis cut at 10, drawn 100 px tall.
+  // Ten points a second apart over 90 px; values on an axis cut at 10, drawn 100 px tall.
   const xs = Array.from({ length: 10 }, (_, i) => i);
   const sx = scale([0, 9], [0, 90]);
   const sy = scale([0, 10], [100, 0]);
+  const at = xs.map((x) => sx(x));
   const width = (t: string) => t.length * 6;
 
   it("draws one path per fee band, a column stopping at the top when it is off the scale", () => {
-    const paths = columnPaths([0, 1, 2], { values: [5, 50, null], fees: [3, 3, null] }, sx, sy, 1);
+    const slots = columnSlots([0, 1, 2], sx, 1);
+    const paths = columnPaths(slots, { values: [5, 50, null], fees: [3, 3, null] }, sy);
     expect(paths).toHaveLength(1);
     expect(paths[0]?.band).toBe(3);
     // The second column reaches the axis's top (y 0), never above it.
@@ -337,21 +341,39 @@ describe("columns on a cut axis", () => {
     expect(paths[0]?.d).toContain("V0h");
   });
 
-  it("marks every column above the top and labels the largest with its value", () => {
-    const values = [1, 2, 30, 3, 4, 5, 6, 7, 8, 9];
-    const over = offScale(xs, { values, format: (v) => `${v} BTC` }, sx, sy, width, 0, 300);
-    expect(over).toStrictEqual([{ x: 20, label: "30 BTC, off the scale", end: false }]);
+  it("sets points at one time side by side, so each band shows", () => {
+    const slots = columnSlots([0, 4, 4, 9], sx, 1);
+    // A column is 85% of the 10 px step; the two at 40 px share it, in their order.
+    expect(
+      slots.map((c) => [Math.round(c.x * 100) / 100, Math.round(c.w * 100) / 100]),
+    ).toStrictEqual([
+      [0, 8.5],
+      [37.88, 4.25],
+      [42.13, 4.25],
+      [90, 8.5],
+    ]);
+    const paths = columnPaths(slots, { values: [1, 5, 5, 1], fees: [1, 2, 3, 1] }, sy);
+    const d = (band: number) => paths.find((p) => p.band === band)?.d;
+    expect(d(2)).not.toBe(d(3));
+    expect(d(2)).toContain("M35.8 ");
+    expect(d(3)).toContain("M40 ");
   });
 
-  it("labels at most a few, never two that meet, and turns a label left at the right edge", () => {
+  it("marks every column above the top and labels the largest with its value", () => {
+    const values = [1, 2, 30, 3, 4, 5, 6, 7, 8, 9];
+    const over = offScale(at, { values, format: (v) => `${v} BTC` }, sy, width, 0, 300);
+    expect(over).toStrictEqual([{ i: 2, x: 20, label: "30 BTC, off the scale", end: false }]);
+  });
+
+  it("labels at most a few, never two that meet nor over a mark, and turns left at the edge", () => {
     const values = [11, 12, 13, 14, 15, 1, 1, 1, 1, 20];
     const narrow = (t: string) => t.length * 3;
-    const over = offScale(xs, { values, format: (v) => `${v}` }, sx, sy, narrow, 0, 100);
+    const over = offScale(at, { values, format: (v) => `${v}` }, sy, narrow, 0, 100);
     expect(over).toHaveLength(6);
     const labelled = over.filter((o) => o.label !== undefined);
     // The largest, at the right edge, reads to its left, as its value alone: the whole label
     // would reach over the marks at 0 to 40.
-    expect(over.at(-1)).toStrictEqual({ x: 90, label: "20", end: true });
+    expect(over.at(-1)).toStrictEqual({ i: 9, x: 90, label: "20", end: true });
     // The next, at 40, has room for its value to its right; the third, at 30, has none either side.
     expect(labelled.map((o) => [o.x, o.label])).toStrictEqual([
       [40, "15"],
@@ -359,22 +381,46 @@ describe("columns on a cut axis", () => {
     ]);
     // Spread out, the three largest of four are labelled, never more.
     const spread = [14, 1, 1, 13, 1, 1, 12, 1, 1, 11];
-    const wide = offScale(xs, { values: spread, format: (v) => `${v}` }, sx, sy, () => 1, 0, 100);
+    const wide = offScale(at, { values: spread, format: (v) => `${v}` }, sy, () => 1, 0, 100);
     expect(wide.map((o) => o.label !== undefined)).toStrictEqual([true, true, true, false]);
     expect(OVER_LABELS).toBe(3);
-    // A label never runs over another off-scale column's mark.
-    const marks = offScale(
-      xs,
-      { values: [20, 1, 1, 15, 1, 1, 1, 1, 1, 1], format: (v) => `${v}` },
-      sx,
-      sy,
-      () => 30,
-      0,
-      100,
-    );
-    expect(marks.map((m) => m.label)).toStrictEqual([undefined, "15, off the scale"]);
     // Where the whole label has no room, the value alone.
-    const tight = offScale(xs, { values, format: (v) => `${v}` }, sx, sy, width, 0, 100);
+    const tight = offScale(at, { values, format: (v) => `${v}` }, sy, width, 0, 100);
     expect(tight.at(-1)?.label).toBe("20");
+  });
+
+  it("labels one of several off-scale points at one time, the largest, once", () => {
+    const tied = columnSlots([5, 5, 5, 5], sx, 1).map((c) => c.x);
+    const over = offScale(
+      tied,
+      { values: [12, 40, 25, 30], format: (v) => `${v}` },
+      sy,
+      () => 20,
+      0,
+      200,
+    );
+    expect(over.map((o) => o.i)).toStrictEqual([0, 1, 2, 3]);
+    expect(over.filter((o) => o.label !== undefined)).toStrictEqual([
+      expect.objectContaining({ i: 1, label: "40, off the scale" }),
+    ]);
+  });
+});
+
+describe("a cut value axis", () => {
+  const values = [...Array.from({ length: 100 }, () => 100), 140];
+  it("ends at its cap, not at the round tick above it, its ticks under it", () => {
+    const { scale: sy, ticks } = valueAxis({ zero: true, cap: 125 }, [values], [200, 0], 4);
+    expect(sy.domain).toStrictEqual([0, 125]);
+    expect(Math.max(...ticks)).toBeLessThanOrEqual(125);
+    expect(ticks).toContain(100);
+    // So the block at 140 is above the axis and marked.
+    const over = offScale([50], { values: [140], format: String }, sy, () => 1, 0, 100);
+    expect(over).toHaveLength(1);
+  });
+  it("is drawn whole, as before, when nothing passes the cap", () => {
+    expect(valueAxis({ zero: true, cap: 200 }, [values], [200, 0], 4).scale.domain).toStrictEqual([
+      0, 150,
+    ]);
+    expect(valueAxis({ zero: true }, [values], [200, 0], 4).scale.domain).toStrictEqual([0, 150]);
   });
 });
