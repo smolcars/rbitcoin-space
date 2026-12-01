@@ -1,6 +1,8 @@
 import { createRouter, memoryHistory } from "@solidjs/router";
 import { render } from "@solidjs/web";
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { waitFor } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
 import { clearSummaries } from "../../lib/summary";
 import type { Outspend, Transaction, TxStatus } from "../../lib/esplora";
@@ -105,11 +107,26 @@ function page(path: string, state?: unknown): HTMLElement {
   return el;
 }
 
+// A MessageChannel turn lets Undici's Response stream finish without Node's 1 ms setTimeout clamp.
+const turn = () =>
+  new Promise<void>((resolve) => {
+    const ch = new MessageChannel();
+    ch.port1.addEventListener(
+      "message",
+      () => {
+        ch.port1.close();
+        ch.port2.close();
+        resolve();
+      },
+      { once: true },
+    );
+    ch.port1.start();
+    ch.port2.postMessage(null);
+  });
 const settle = async () => {
   for (let i = 0; i < 10; i++) {
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
+    await turn();
+    flush();
   }
 };
 const text = (el: Element) => el.textContent?.replaceAll(/\s+/g, " ") ?? "";
@@ -831,6 +848,7 @@ describe("TransactionPage", () => {
   });
 
   it("names what replaced it and follows the chain to the newest version", async () => {
+    vi.useFakeTimers();
     serve(payment({ confirmed: false }));
     const el = page(`/tx/${TXID}`);
     await settle();
@@ -872,9 +890,7 @@ describe("TransactionPage", () => {
     expect(live(el)).toBe("Its replacement was replaced too.");
     expect(text(el)).toContain("It was replaced 2 times.");
     // Only the newest version is followed, to say where it is.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 300);
-    });
+    await vi.advanceTimersByTimeAsync(300);
     expect(ws.sent).toContainEqual({ op: "subscribe", topics: [`tx:${NEWER}`] });
     ws.receive({
       topic: `tx:${NEWER}`,
@@ -1175,12 +1191,12 @@ describe("TransactionPage", () => {
     const el = page(`/tx/${TXID}`);
     const buttons = () =>
       el.querySelectorAll<HTMLButtonElement>(".tx-flow__col--out .tx-flow__open");
-    await vi.waitFor(() => expect(buttons()).toHaveLength(2));
+    await waitFor(() => expect(buttons()).toHaveLength(2));
     const open = buttons()[1];
     if (!open) throw new Error("no details button for output 1");
     // Clicks that do not move the focus, as Safari's on a button do not.
     open.click();
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const heading = el.querySelector("#tx-inspector-title");
       expect(heading?.textContent).toBe("Output 1");
       expect(document.activeElement).toBe(heading);
@@ -1188,7 +1204,7 @@ describe("TransactionPage", () => {
     open.click();
     // At once, not a frame later: a wait here would pass the old code too.
     expect(document.activeElement).toBe(open);
-    await vi.waitFor(() => expect(el.querySelector("#tx-inspector")).toBeNull());
+    await waitFor(() => expect(el.querySelector("#tx-inspector")).toBeNull());
   });
 
   it("Close gives the focus back at once, before anything else can take the opener's place", async () => {
@@ -1196,11 +1212,11 @@ describe("TransactionPage", () => {
     const el = page(`/tx/${TXID}`);
     const buttons = () =>
       el.querySelectorAll<HTMLButtonElement>(".tx-flow__col--out .tx-flow__open");
-    await vi.waitFor(() => expect(buttons()).toHaveLength(2));
+    await waitFor(() => expect(buttons()).toHaveLength(2));
     const open = buttons()[1];
     if (!open) throw new Error("no details button for output 1");
     open.click();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.activeElement).toBe(el.querySelector("#tx-inspector-title")),
     );
     const close = el.querySelector<HTMLButtonElement>("#tx-inspector button");
@@ -1243,7 +1259,7 @@ describe("TransactionPage", () => {
     });
     // Settled: the page follows nothing live, so it opens no socket, and asks all the same.
     const el = page(`/tx/${TXID}`);
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(el.querySelector(".tx-versions .tx-compare__figures")).not.toBeNull();
     });
@@ -1276,7 +1292,7 @@ describe("TransactionPage", () => {
     ws.receive(
       msg({ state: "replaced", truncated: false, chain: [{ txid: TXID, by: PARENT_REPLACEMENT }] }),
     );
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(asked()).toBe(before + 1);
       expect(text(el)).toContain("Removed with a replaced transaction");
@@ -1330,7 +1346,7 @@ describe("TransactionPage", () => {
         ],
       }),
     );
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(asked()).toBe(before + 2);
       expect(text(el)).toContain("99999999…99999999");
@@ -1366,7 +1382,7 @@ describe("TransactionPage", () => {
         ],
       }),
     );
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(asked()).toBe(before + 3);
       expect(text(el)).toContain("88888888…88888888");
@@ -1407,7 +1423,7 @@ describe("TransactionPage", () => {
       },
     };
     ws.receive(msg({ state: "replaced", truncated: false, chain: [{ txid: TXID, by: NEWER }] }));
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(asked()).toBe(before + 1);
       expect(el.querySelector(".tx-chain__compare")).not.toBeNull();
@@ -1471,14 +1487,14 @@ describe("TransactionPage", () => {
       ...others(1).slice(1),
     ]);
     leaves();
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(badge()).toBe("Removed");
     });
     // Its line goes on, and the route now lists thirty-two other child links and not this one.
     replies[`/app/tx/${TXID}/replacements`] = answer(others(100));
     leaves({ txid: PARENT_REPLACEMENT, by: "9".repeat(64) });
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(text(el)).toContain("99999999…99999999");
     });
@@ -1486,7 +1502,7 @@ describe("TransactionPage", () => {
     // And then the route fails: the page has only what it remembers, the shown link among it.
     replies[`/app/tx/${TXID}/replacements`] = { status: 500, body: { error: "down" } };
     leaves({ txid: PARENT_REPLACEMENT, by: "8".repeat(64) });
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(text(el)).toContain("88888888…88888888");
     });

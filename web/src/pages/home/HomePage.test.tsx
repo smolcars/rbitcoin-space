@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount } from "../../components/test-utils";
+import { mount, waitFor } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
 import type { Block } from "../../lib/esplora";
 import { FakeSocket, fakeBlock } from "../../lib/fakes";
@@ -92,7 +92,7 @@ function mempoolOff(ws: FakeSocket) {
 /** Opens the page; unless `live`, the server's mempool engine is off, so the panels poll. */
 async function open(live = false) {
   const el = mount(() => <HomePage />, "/regtest/");
-  await vi.waitFor(() => expect(tileHeights(el)).toHaveLength(10));
+  await waitFor(() => expect(tileHeights(el)).toHaveLength(10));
   const ws = FakeSocket.last();
   ws.hello();
   if (!live) mempoolOff(ws);
@@ -117,12 +117,12 @@ describe("home page", () => {
     expect(el.querySelector(".home-tile--mined a")?.getAttribute("href")).toBe(
       `/regtest/block/${fakeBlock(10).id}`,
     );
-    await vi.waitFor(() => expect(el.querySelector(".home-stats")?.textContent).toContain("3"));
+    await waitFor(() => expect(el.querySelector(".home-stats")?.textContent).toContain("3"));
     expect(el.querySelector(".home-stats")?.textContent).toContain("1\u202F500 vB");
     expect(el.querySelector(".home-stats")?.textContent).toContain("≈ 1 block");
     expect(el.querySelector(".home-fees__list")?.textContent).toContain("5.20");
     expect(el.querySelector(".home-fees__note")?.textContent).toContain("node's own estimates");
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(el.querySelector(".home-recent tbody")?.textContent).toContain("cccccccc"),
     );
     expect(el.querySelector(".home-live")?.textContent).toContain("Live");
@@ -152,7 +152,7 @@ describe("home page", () => {
     FakeSocket.last().hello();
     mempoolOff(FakeSocket.last());
     FakeSocket.last().receive({ topic: "fees", type: "unavailable" });
-    await vi.waitFor(() => expect(el.querySelectorAll('[role="alert"]')).toHaveLength(3));
+    await waitFor(() => expect(el.querySelectorAll('[role="alert"]')).toHaveLength(3));
     expect(el.textContent).toContain("Could not load the latest blocks");
     expect(el.textContent).toContain("Upstream unavailable.");
     expect(el.textContent).toContain("Could not load the mempool");
@@ -164,7 +164,7 @@ describe("home page", () => {
       Response.json({ count: 0, vsize: 0, total_fee: 0, fee_histogram: [] });
     replies["/mempool/recent"] = () => Response.json([]);
     const { el } = await open();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(el.querySelector(".home-next .home-picture__meta")?.textContent).toBe(
         "Nothing waiting",
       ),
@@ -178,14 +178,14 @@ describe("home page", () => {
     try {
       const { el, ws } = await open();
       ws.drop(1006);
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(el.querySelector(".home-live")?.textContent).toContain("Reconnecting"),
       );
       expect(el.querySelector(".home-live")?.textContent).toContain("Blocks refresh every 15 s");
       blocksServed = chain(2, 11);
       const before = blocksFetches();
       vi.advanceTimersByTime(15_000);
-      await vi.waitFor(() => expect(tileHeights(el)[0]).toBe(11));
+      await waitFor(() => expect(tileHeights(el)[0]).toBe(11));
       expect(blocksFetches()).toBeGreaterThan(before);
     } finally {
       vi.useRealTimers();
@@ -207,7 +207,7 @@ describe("the strip, kept live", () => {
     const { el, ws } = await open();
     blocksServed = chain(4, 13);
     ws.receive({ topic: "blocks", type: "block", block: fakeBlock(13) });
-    await vi.waitFor(() => expect(tileHeights(el)[0]).toBe(13));
+    await waitFor(() => expect(tileHeights(el)[0]).toBe(13));
     // Before layout the window is the live list's ten; the three it moved on are older blocks now,
     // kept for when the strip scrolls to them, not ghosts fading out.
     expect(tileHeights(el)).toStrictEqual(chain(4, 13).map((b) => b.height));
@@ -222,26 +222,28 @@ describe("the strip, kept live", () => {
     expect(blocksFetches()).toBe(fetched);
     blocksServed = chain(2, 11);
     ws.receive({ topic: "blocks", type: "resync", tip: { height: 11, hash: fakeBlock(11).id } });
-    await vi.waitFor(() => expect(tileHeights(el)[0]).toBe(11));
+    await waitFor(() => expect(tileHeights(el)[0]).toBe(11));
   });
 
   it("keeps asking after a resync until HTTP has the announced block", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     try {
       const { el, ws } = await open();
       // The server's cache still holds the list from before block 11, twice.
       let stale = 2;
       replies["/blocks"] = () => Response.json(stale-- > 0 ? chain(1, 10) : chain(2, 11));
       ws.receive({ topic: "blocks", type: "resync", tip: { height: 11, hash: fakeBlock(11).id } });
-      await vi.waitFor(() => expect(blocksFetches()).toBeGreaterThanOrEqual(2));
+      await waitFor(() => expect(blocksFetches()).toBeGreaterThanOrEqual(2));
       expect(tileHeights(el)[0]).toBe(10);
-      vi.advanceTimersByTime(1_500);
-      await vi.waitFor(() => expect(blocksFetches()).toBeGreaterThanOrEqual(3));
-      vi.advanceTimersByTime(1_500);
-      await vi.waitFor(() => expect(tileHeights(el)[0]).toBe(11));
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await waitFor(() => expect(blocksFetches()).toBeGreaterThanOrEqual(3));
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await waitFor(() => expect(tileHeights(el)[0]).toBe(11));
       // Caught up: no more asking.
       const settled = blocksFetches();
-      vi.advanceTimersByTime(10_000);
+      await vi.advanceTimersByTimeAsync(10_000);
       expect(blocksFetches()).toBe(settled);
     } finally {
       vi.useRealTimers();
@@ -268,7 +270,7 @@ describe("the strip, kept live", () => {
       expect(blocksFetches()).toBe(12);
       replies["/blocks"] = () => Response.json(chain(3, 12));
       await vi.advanceTimersByTimeAsync(1_500);
-      await vi.waitFor(() => expect(tileHeights(el)[0]).toBe(12));
+      await waitFor(() => expect(tileHeights(el)[0]).toBe(12));
     } finally {
       vi.useRealTimers();
     }
@@ -282,7 +284,7 @@ describe("the strip, kept live", () => {
       blocksServed = chain(3, 12);
       vi.advanceTimersByTime(1000);
       FakeSocket.last().hello();
-      await vi.waitFor(() => expect(tileHeights(el)[0]).toBe(12));
+      await waitFor(() => expect(tileHeights(el)[0]).toBe(12));
     } finally {
       vi.useRealTimers();
     }
@@ -323,9 +325,9 @@ describe("the strip, kept live", () => {
     const ws = FakeSocket.last();
     ws.hello();
     ws.receive({ topic: "blocks", type: "block", block: fakeBlock(11) });
-    await vi.waitFor(() => expect(release).toBeDefined());
+    await waitFor(() => expect(release).toBeDefined());
     release?.();
-    await vi.waitFor(() => expect(tileHeights(el)[0]).toBe(11));
+    await waitFor(() => expect(tileHeights(el)[0]).toBe(11));
     expect(tileHeights(el)).toHaveLength(10);
   });
 
@@ -411,13 +413,13 @@ describe("the strip's past", () => {
   it("loads older blocks ahead of the view, down to block 0, in one request", async () => {
     const { el } = await open();
     // Four tiles in view and six beyond: block 0 is just past the window, and already loaded.
-    await vi.waitFor(() => expect(requests).toContain("/v1/blocks/10"));
+    await waitFor(() => expect(requests).toContain("/v1/blocks/10"));
     expect(tileHeights(el)).toStrictEqual(chain(1, 10).map((b) => b.height));
     scroller(el).scrollLeft = 600 + 8 * 144;
-    await vi.waitFor(() => expect(tileHeights(el)).toContain(0));
+    await waitFor(() => expect(tileHeights(el)).toContain(0));
     expect(requests.filter((p) => /^\/(v1\/)?blocks\//.test(p))).toStrictEqual(["/v1/blocks/10"]);
     // Its facts are asked for once the strip stops: one batch for the older tiles in the page.
-    await vi.waitFor(() => expect(summaryRequests().at(-1)).toContain(fakeBlock(0).id));
+    await waitFor(() => expect(summaryRequests().at(-1)).toContain(fakeBlock(0).id));
     // The lane ends at block 0: eleven slots, and nothing after.
     expect(
       (el.querySelector(".home-strip__lane") as HTMLElement).style.getPropertyValue("--slots"),
@@ -428,13 +430,13 @@ describe("the strip's past", () => {
 
   it("keeps the view still when a block or a reorg comes while away, and plays it at now", async () => {
     const { el, ws } = await open();
-    await vi.waitFor(() => expect(requests).toContain("/v1/blocks/10"));
+    await waitFor(() => expect(requests).toContain("/v1/blocks/10"));
     const s = scroller(el);
     // Into the past: tile 5 (block 5) at the left edge.
     s.scrollLeft = 600 + 5 * 144;
-    await vi.waitFor(() => expect(back(el)).toBeDefined());
+    await waitFor(() => expect(back(el)).toBeDefined());
     ws.receive({ topic: "blocks", type: "block", block: fakeBlock(11) });
-    await vi.waitFor(() => expect(s.scrollLeft).toBe(600 + 6 * 144));
+    await waitFor(() => expect(s.scrollLeft).toBe(600 + 6 * 144));
     // Nothing flew in: the new tile is simply there, and the reader is still told.
     expect(el.querySelector(".home-tile--landing")).toBeNull();
     expect(el.querySelector('[aria-live="polite"]')?.textContent).toBe(
@@ -442,19 +444,19 @@ describe("the strip's past", () => {
     );
     // A reorg takes 10 and 11 away: the view moves back with the tip, by two tiles.
     ws.receive({ topic: "blocks", type: "reorg", fork_height: 9 });
-    await vi.waitFor(() => expect(s.scrollLeft).toBe(600 + 4 * 144));
+    await waitFor(() => expect(s.scrollLeft).toBe(600 + 4 * 144));
     // Back to now: the line in the middle again, and the next block crosses it.
     back(el)?.click();
-    await vi.waitFor(() => expect(back(el)).toBeUndefined());
+    await waitFor(() => expect(back(el)).toBeUndefined());
     expect(s.scrollLeft).toBe(81);
     ws.receive({ topic: "blocks", type: "block", block: fakeBlock(10, "b", "a") });
-    await vi.waitFor(() => expect(tileHeights(el)[0]).toBe(10));
+    await waitFor(() => expect(tileHeights(el)[0]).toBe(10));
     expect(el.querySelector(".home-tile--landing")).not.toBeNull();
   });
 
   it("keeps a focused tile in the page when the strip scrolls away from it, and Home goes back", async () => {
     const { el } = await open();
-    await vi.waitFor(() => expect(requests).toContain("/v1/blocks/10"));
+    await waitFor(() => expect(requests).toContain("/v1/blocks/10"));
     // One Tab stop: the newest tile, until another has focus. Arrow keys walk from it.
     const stops = () => [...el.querySelectorAll('.home-strip__lane a[tabindex="0"]')];
     expect(stops()).toStrictEqual([tile(el, 10)?.querySelector("a")]);
@@ -464,13 +466,13 @@ describe("the strip's past", () => {
     );
     const link = tile(el, 8)?.querySelector("a") as HTMLElement;
     expect(document.activeElement).toBe(link);
-    await vi.waitFor(() => expect(stops()).toStrictEqual([link]));
+    await waitFor(() => expect(stops()).toStrictEqual([link]));
     scroller(el).scrollLeft = 600 + 10 * 144;
-    await vi.waitFor(() => expect(back(el)).toBeDefined());
+    await waitFor(() => expect(back(el)).toBeDefined());
     expect(link.isConnected).toBe(true);
     expect(document.activeElement).toBe(link);
     link.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
-    await vi.waitFor(() => expect(back(el)).toBeUndefined());
+    await waitFor(() => expect(back(el)).toBeUndefined());
     expect(document.activeElement).toBe(tile(el, 10)?.querySelector("a"));
   });
 });
@@ -480,17 +482,17 @@ describe("the live indicator", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const { el } = await open();
-      await vi.waitFor(() => expect(el.querySelector(".home-live")?.textContent).toBe("Live"));
+      await waitFor(() => expect(el.querySelector(".home-live")?.textContent).toBe("Live"));
       replies["/mempool/recent"] = () =>
         Response.json({ error: "upstream unavailable" }, { status: 502 });
       vi.advanceTimersByTime(5_000);
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(el.querySelector(".home-live")?.textContent).toContain("Node not answering"),
       );
       expect(el.querySelector(".home-live")?.textContent).toContain("Figures may be out of date.");
       replies["/mempool/recent"] = () => Response.json(RECENT);
       vi.advanceTimersByTime(5_000);
-      await vi.waitFor(() => expect(el.querySelector(".home-live")?.textContent).toBe("Live"));
+      await waitFor(() => expect(el.querySelector(".home-live")?.textContent).toBe("Live"));
     } finally {
       vi.useRealTimers();
     }
@@ -517,9 +519,7 @@ describe("the tiles' fee facts", () => {
     summaries = (hashes) => Response.json(hashes.map((h) => facts(h)));
     const { el } = await open();
     // The block's fee make-up: a layer for each band that holds any of it.
-    await vi.waitFor(() =>
-      expect(tile(el, 10)?.querySelectorAll(".strata__layer")).toHaveLength(3),
-    );
+    await waitFor(() => expect(tile(el, 10)?.querySelectorAll(".strata__layer")).toHaveLength(3));
     expect(summaryRequests()).toHaveLength(1);
     expect(summaryRequests()[0]?.split(",")).toHaveLength(10);
     const t = tile(el, 10) as HTMLElement;
@@ -555,7 +555,7 @@ describe("the tiles' fee facts", () => {
       );
     const { el } = await open();
     const t = tile(el, 10) as HTMLElement;
-    await vi.waitFor(() => expect(t.querySelector(".home-tile__fee")?.textContent).toBe("No fees"));
+    await waitFor(() => expect(t.querySelector(".home-tile__fee")?.textContent).toBe("No fees"));
     expect(t.querySelector(".home-tile__range")?.textContent).toBe("Coinbase only");
     expect(t.querySelector(".strata")).toBeNull();
     expect(t.querySelector(".home-tile__fill:not(.home-tile__fill--gone)")).not.toBeNull();
@@ -567,7 +567,7 @@ describe("the tiles' fee facts", () => {
   it("keeps the gauge and the block's size when the facts cannot be had", async () => {
     const { el } = await open();
     const t = tile(el, 10) as HTMLElement;
-    await vi.waitFor(() => expect(t.querySelector(".home-tile__fee")?.textContent).toBe("250 B"));
+    await waitFor(() => expect(t.querySelector(".home-tile__fee")?.textContent).toBe("250 B"));
     expect(t.querySelector(".home-tile__range")?.textContent).toBe("under 1% full");
   });
 
@@ -578,7 +578,7 @@ describe("the tiles' fee facts", () => {
     const { el } = await open();
     const shown = () =>
       [10, 9, 8, 7, 6].map((h) => tile(el, h)?.querySelector(".home-tile__fee")?.textContent);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(shown()).toStrictEqual([
         "9\u202F999 B",
         "10.00 kB",
@@ -592,7 +592,7 @@ describe("the tiles' fee facts", () => {
   it("fills a new block's tile from the WebSocket, without asking HTTP", async () => {
     summaries = (hashes) => Response.json(hashes.map((h) => facts(h)));
     const { el, ws } = await open();
-    await vi.waitFor(() => expect(summaryRequests()).toHaveLength(1));
+    await waitFor(() => expect(summaryRequests()).toHaveLength(1));
     ws.receive({ topic: "blocks", type: "block", block: fakeBlock(11) });
     const t = tile(el, 11) as HTMLElement;
     expect(t.querySelectorAll(".home-tile__bone--line")).toHaveLength(2);
@@ -621,14 +621,14 @@ describe("the tiles' fee facts", () => {
     try {
       summaries = (hashes) => Response.json(hashes.map((h) => facts(h)));
       const { el, ws } = await open();
-      await vi.waitFor(() => expect(summaryRequests()).toHaveLength(1));
+      await waitFor(() => expect(summaryRequests()).toHaveLength(1));
       ws.receive({ topic: "blocks", type: "block", block: fakeBlock(11) });
       vi.advanceTimersByTime(3_000);
       expect(summaryRequests()).toHaveLength(1);
       vi.advanceTimersByTime(1_500);
-      await vi.waitFor(() => expect(summaryRequests()).toHaveLength(2));
+      await waitFor(() => expect(summaryRequests()).toHaveLength(2));
       expect(summaryRequests()[1]).toContain(fakeBlock(11).id);
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(tile(el, 11)?.querySelector(".home-tile__fee")?.textContent).toBe("1.23 sat/vB"),
       );
     } finally {
@@ -649,7 +649,7 @@ describe("the tiles' miners", () => {
         ),
       );
     const { el } = await open();
-    await vi.waitFor(() => expect(pool(el, 10)?.textContent).toBe("Foundry USA"));
+    await waitFor(() => expect(pool(el, 10)?.textContent).toBe("Foundry USA"));
     expect(pool(el, 9)?.textContent).toBe("Unknown");
     // Screen readers hear it with the tile, once.
     expect(pool(el, 10)?.getAttribute("aria-hidden")).toBe("true");
@@ -661,7 +661,7 @@ describe("the tiles' miners", () => {
   it("keeps the line empty, and its space, until the facts come or when the server does not say", async () => {
     summaries = (hashes) => Response.json(hashes.map((h) => facts(h)));
     const { el } = await open();
-    await vi.waitFor(() => expect(tile(el, 10)?.querySelector(".strata")).not.toBeNull());
+    await waitFor(() => expect(tile(el, 10)?.querySelector(".strata")).not.toBeNull());
     expect(pool(el, 10)).not.toBeNull();
     expect(pool(el, 10)?.textContent).toBe("");
     expect(tile(el, 10)?.querySelector("a")?.getAttribute("aria-label")).not.toContain("mined by");
@@ -670,7 +670,7 @@ describe("the tiles' miners", () => {
   it("names a new block's miner from the WebSocket's summary", async () => {
     summaries = (hashes) => Response.json(hashes.map((h) => facts(h)));
     const { el, ws } = await open();
-    await vi.waitFor(() => expect(summaryRequests()).toHaveLength(1));
+    await waitFor(() => expect(summaryRequests()).toHaveLength(1));
     ws.receive({ topic: "blocks", type: "block", block: fakeBlock(11) });
     expect(pool(el, 11)?.textContent).toBe("");
     ws.receive({
@@ -695,14 +695,14 @@ describe("the tiles' fee facts, racing", () => {
             })
           : Response.json(hashes.map((h) => facts(h)));
       const { el, ws } = await open();
-      await vi.waitFor(() => expect(summaryRequests()).toHaveLength(1));
+      await waitFor(() => expect(summaryRequests()).toHaveLength(1));
       ws.receive({ topic: "blocks", type: "block", block: fakeBlock(11) });
       vi.advanceTimersByTime(4_500);
-      await vi.waitFor(() => expect(summaryRequests()).toHaveLength(2));
+      await waitFor(() => expect(summaryRequests()).toHaveLength(2));
       ws.receive({ topic: "blocks", type: "summary", summary: facts(fakeBlock(11).id) });
       failFallback(Response.json({ error: "upstream failed" }, { status: 502 }));
       const t = tile(el, 11) as HTMLElement;
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(t.querySelector(".home-tile__fee")?.textContent).toBe("1.23 sat/vB"),
       );
       await vi.advanceTimersByTimeAsync(100);
@@ -741,7 +741,7 @@ describe("the difficulty adjustment", () => {
     replies["/v1/difficulty-adjustment"] = () => Response.json(ADJUSTMENT);
     const el = mount(() => <HomePage />, "/signet/");
     const panel = () => el.querySelector(".home-difficulty")?.textContent ?? "";
-    await vi.waitFor(() => expect(panel()).toContain("Down 7.05%"));
+    await waitFor(() => expect(panel()).toContain("Down 7.05%"));
     expect(panel()).toContain("1\u202F795 of 2\u202F016 blocks");
     expect(panel()).toContain("137 blocks behind");
     expect(panel()).toContain("at block 975\u202F744");
@@ -762,9 +762,9 @@ describe("the difficulty adjustment", () => {
           headers: stamp(n++ === 0 ? "ab".repeat(32) : fakeBlock(10).id),
         });
       mount(() => <HomePage />, "/signet/");
-      await vi.waitFor(() => expect(n).toBe(1));
+      await waitFor(() => expect(n).toBe(1));
       vi.advanceTimersByTime(1_600);
-      await vi.waitFor(() => expect(n).toBe(2));
+      await waitFor(() => expect(n).toBe(2));
       // Caught up with the strip's tip: no more asking.
       vi.advanceTimersByTime(10_000);
       expect(n).toBe(2);
@@ -774,7 +774,7 @@ describe("the difficulty adjustment", () => {
   });
 
   it("waits out the server's 503 before its first answer without showing an error", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     try {
       let n = 0;
       replies["/v1/difficulty-adjustment"] = () =>
@@ -786,11 +786,12 @@ describe("the difficulty adjustment", () => {
           : Response.json(ADJUSTMENT);
       const el = mount(() => <HomePage />, "/signet/");
       const panel = () => el.querySelector(".home-difficulty");
-      await vi.waitFor(() => expect(n).toBe(1));
+      await waitFor(() => expect(n).toBe(1));
       expect(panel()?.querySelector('[role="alert"]')).toBeNull();
       expect(panel()?.querySelector(".difficulty__stats")?.getAttribute("aria-busy")).toBe("true");
-      vi.advanceTimersByTime(1_300);
-      await vi.waitFor(() => expect(panel()?.textContent).toContain("Down 7.05%"));
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.advanceTimersByTimeAsync(1_300);
+      await waitFor(() => expect(panel()?.textContent).toContain("Down 7.05%"));
     } finally {
       vi.useRealTimers();
     }
@@ -877,21 +878,21 @@ describe("the mempool panel's pictures", () => {
     const { ws } = await open(true);
     const asked = () => JSON.stringify(ws.sent).includes("projected-txs:0");
     const history = () => requests.filter((p) => p.endsWith("/app/mempool/history/2h")).length;
-    await vi.waitFor(() => expect(reportView).toBeDefined());
+    await waitFor(() => expect(reportView).toBeDefined());
     expect(asked()).toBe(false);
     expect(history()).toBe(0);
     reportView?.();
-    await vi.waitFor(() => expect(asked()).toBe(true));
-    await vi.waitFor(() => expect(history()).toBe(1));
+    await waitFor(() => expect(asked()).toBe(true));
+    await waitFor(() => expect(history()).toBe(1));
   });
 
   it("say why the map is empty while its data cannot come, never a blank frame", async () => {
     FakeObserver.atOnce = true;
     const { el, ws } = await open(true);
     const note = () => el.querySelector(".home-next__note")?.textContent;
-    await vi.waitFor(() => expect(note()).toBe("Loading the next block…"));
+    await waitFor(() => expect(note()).toBe("Loading the next block…"));
     ws.drop(1006);
-    await vi.waitFor(() => expect(note()).toBe("The map shows while the page is live."));
+    await waitFor(() => expect(note()).toBe("The map shows while the page is live."));
   });
 });
 
@@ -965,7 +966,7 @@ describe("the live mempool", () => {
 
   it("falls back to polling, with the placeholder tile, when the server does not track the mempool", async () => {
     const { el } = await open();
-    await vi.waitFor(() => expect(el.querySelector(".home-stats")?.textContent).toContain("3"));
+    await waitFor(() => expect(el.querySelector(".home-stats")?.textContent).toContain("3"));
     expect(count("/mempool")).toBe(1);
     expect(el.querySelector(".home-strip__projected")).toBeNull();
     expect(el.querySelector(".home-tile__since-label")?.textContent).toBe("since last block");
@@ -1031,7 +1032,7 @@ describe("the projected tiles", () => {
     const el = mount(() => <HomePage />, "/signet/");
     const ws = FakeSocket.last();
     ws.hello({ network: "signet" });
-    await vi.waitFor(() => expect(tileHeights(el)).toHaveLength(10));
+    await waitFor(() => expect(tileHeights(el)).toHaveLength(10));
     ws.receive(projectedMsg(10));
     const tiles = projectedTiles(el);
     expect(tiles.map((t) => t.querySelector(".home-tile__title")?.textContent)).toStrictEqual([
@@ -1098,7 +1099,7 @@ describe("the projected tiles", () => {
     expect(mined.querySelector(".home-tile__foot")?.textContent).toContain("~3\u202F000 tx");
     expect(mined.querySelector(".home-tile__guess")).not.toBeNull();
     ws.receive({ topic: "blocks", type: "summary", summary: facts(fakeBlock(11).id) });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(mined.querySelector(".home-tile__fee")?.textContent).toBe("1.23 sat/vB"),
     );
     expect(mined.querySelector(".home-tile__guess--gone")).not.toBeNull();
@@ -1113,7 +1114,7 @@ describe("the projected tiles", () => {
     // A refetch keeps the tile, settled: what was projected is not shown again.
     blocksServed = chain(4, 13);
     ws.receive({ topic: "blocks", type: "block", block: fakeBlock(13) });
-    await vi.waitFor(() => expect(tileHeights(el)[0]).toBe(13));
+    await waitFor(() => expect(tileHeights(el)[0]).toBe(13));
     const redrawn = tile(el, 11) as HTMLElement;
     expect(redrawn.querySelector(".home-tile__fee")?.textContent).toBe("1.23 sat/vB");
     expect(redrawn.querySelector(".home-tile__guess:not(.home-tile__guess--gone)")).toBeNull();
@@ -1137,7 +1138,7 @@ describe("the projected tiles", () => {
     ws.receive({ topic: "blocks", type: "block", block: fakeBlock(11) });
     const mined = tile(el, 11) as HTMLElement;
     expect(mined.querySelector(".home-tile__fee")?.textContent).toBe("~8.00 sat/vB");
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(mined.querySelector(".home-tile__fee")?.textContent).toBe("1.23 sat/vB"),
     );
   });
@@ -1156,7 +1157,7 @@ describe("the projected tiles", () => {
       }),
     });
     const mined = tile(el, 11) as HTMLElement;
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(mined.querySelector(".home-tile__fee")?.textContent).toBe("No fees"),
     );
     expect(mined.querySelector(".home-tile__guess--gone")).not.toBeNull();
@@ -1258,7 +1259,7 @@ describe("the fee panel", () => {
       ws.receive(feesMsg("projected", [3000, 2000, 1000, 100]));
       ws.drop(1006);
       // The node's estimates carry no chain tip: marked as the node's.
-      await vi.waitFor(() => expect(highest(el)).toBe("Highnext block5.20 sat/vB"));
+      await waitFor(() => expect(highest(el)).toBe("Highnext block5.20 sat/vB"));
       expect(feeNote(el)).toContain("node's own estimates");
       expect(count("/v1/fees/precise")).toBe(1);
       // Ours carries the tip it was projected on.
@@ -1273,13 +1274,13 @@ describe("the fee panel", () => {
           },
         );
       await vi.advanceTimersByTimeAsync(FEES_POLL_MS);
-      await vi.waitFor(() => expect(highest(el)).toBe("Highnext block2.50 sat/vB"));
+      await waitFor(() => expect(highest(el)).toBe("Highnext block2.50 sat/vB"));
       // Separate answers need no line under them.
       expect(el.querySelector(".home-fees__note")).toBeNull();
       // A failed ask shows no number rather than the last one.
       reply = () => Response.json({ error: "upstream unavailable" }, { status: 502 });
       await vi.advanceTimersByTimeAsync(FEES_POLL_MS);
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(el.querySelector(".home-fees")?.textContent).toContain("No recommendation"),
       );
       // Back: the snapshot is the topic's answer, and the asking stops. Greet the next socket as it
@@ -1356,7 +1357,7 @@ describe("the fee panel", () => {
             );
       const { el, ws } = await open(true);
       ws.drop(1006);
-      await vi.waitFor(() => expect(highest(el)).toBe("Highnext block5.20 sat/vB"));
+      await waitFor(() => expect(highest(el)).toBe("Highnext block5.20 sat/vB"));
       // The server withdraws its answer: every ask is refused, and retried, from now on.
       ok = false;
       await vi.advanceTimersByTimeAsync(FEES_POLL_MS + FEES_CONFIRM_MS);
@@ -1367,7 +1368,7 @@ describe("the fee panel", () => {
       }
       // Once the retries give up, it says there is no answer.
       await vi.advanceTimersByTimeAsync(120_000);
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(el.querySelector(".home-fees")?.textContent).toContain("No recommendation"),
       );
       // And keeps saying so through the asks that follow, without flickering back to waiting.
@@ -1388,7 +1389,7 @@ describe("the fee panel", () => {
       expect(count("/v1/fees/precise")).toBe(0);
       await vi.advanceTimersByTimeAsync(1_500);
       expect(count("/v1/fees/precise")).toBe(1);
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(el.querySelector(".home-fees")?.textContent).toContain("No recommendation"),
       );
     } finally {
@@ -1439,7 +1440,7 @@ describe("the strip, in the order the server promises (docs/WS.md)", () => {
     });
     expect(projectedTiles(el)[0]).toBe(nextTile);
     ws.receive({ topic: "blocks", type: "summary", summary: facts(fakeBlock(11).id) });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(tile(el, 11)?.querySelector(".home-tile__fee")?.textContent).toBe("1.23 sat/vB"),
     );
     expect(strip(el).mined).toStrictEqual(descending(11, 10));
@@ -1482,7 +1483,7 @@ describe("the strip, in the order the server promises (docs/WS.md)", () => {
       // The snapshots: the tip, two blocks on, then the projection on it.
       again.receive({ topic: "blocks", type: "block", block: fakeBlock(12) });
       again.receive(projectedMsg(12, 8, 1000));
-      await vi.waitFor(() => expect(release).toBeDefined());
+      await waitFor(() => expect(release).toBeDefined());
       // Held: the strip still ends at 10, so the projection on 10 stays beside it.
       expect(strip(el)).toStrictEqual({
         mined: descending(10, 10),
@@ -1490,7 +1491,7 @@ describe("the strip, in the order the server promises (docs/WS.md)", () => {
         next: `${groupDigits(3000)} tx`,
       });
       release?.();
-      await vi.waitFor(() => expect(strip(el).mined).toStrictEqual(descending(12, 10)));
+      await waitFor(() => expect(strip(el).mined).toStrictEqual(descending(12, 10)));
       expect(strip(el)).toStrictEqual({
         mined: descending(12, 10),
         projected: [13, 14, 15, 16],

@@ -1,7 +1,7 @@
 // Mounts components for tests, inside a router so links and network hooks work.
 import { createRouter, memoryHistory } from "@solidjs/router";
 import { type JSX, render } from "@solidjs/web";
-import { afterEach } from "vitest";
+import { afterEach, vi } from "vitest";
 
 const mounted: (() => void)[] = [];
 afterEach(() => {
@@ -19,4 +19,15 @@ export function mount(ui: () => JSX.Element, url = "/"): HTMLElement {
   document.body.append(el);
   mounted.push(render(() => <Router>{(page) => page.children}</Router>, el));
   return el;
+}
+
+/**
+ * Like `vi.waitFor`, but polls every 2 ms instead of 50 ms: unit-test mocks resolve in
+ * microtasks, so the 50 ms default spends seconds per file sleeping between polls.
+ */
+export function waitFor<T>(
+  fn: () => T | Promise<T>,
+  options?: { timeout?: number; interval?: number },
+): Promise<T> {
+  return vi.waitFor(fn, { interval: 2, ...options });
 }

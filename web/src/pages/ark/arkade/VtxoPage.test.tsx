@@ -2,6 +2,7 @@ import { createRouter, memoryHistory } from "@solidjs/router";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { waitFor } from "../../../components/test-utils";
 import { clearApiCache } from "../../../lib/api";
 import { FakeSocket } from "../../../lib/fakes";
 import { A, answer, C, K, NOW } from "./testdata";
@@ -61,7 +62,7 @@ function open(path: string): HTMLElement {
 }
 
 const text = (el: HTMLElement) => (el.textContent ?? "").replaceAll(" ", " ");
-const shows = async (el: HTMLElement, s: string) => vi.waitFor(() => expect(text(el)).toContain(s));
+const shows = async (el: HTMLElement, s: string) => waitFor(() => expect(text(el)).toContain(s));
 const page = `/signet/ark/arkade/vtxo/${A}:0`;
 
 describe("an Arkade VTXO", () => {

@@ -1,5 +1,6 @@
 import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { waitFor } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
 import type { Block } from "../../lib/esplora";
 import { fakeBlock } from "../../lib/fakes";
@@ -173,12 +174,12 @@ describe("the strip's past, loaded", () => {
       return { past, setList, setWant, dispose };
     });
   }
-  const settle = () => vi.waitFor(() => expect(requests.length).toBeGreaterThan(0));
+  const settle = () => waitFor(() => expect(requests.length).toBeGreaterThan(0));
 
   it("loads a page at a time, ahead of the view, from the route with extras", async () => {
     const s = open(chain(991, 1000), { top: 1000, bottom: 960, middle: 995, tip: 1000 });
     await settle();
-    await vi.waitFor(() => expect(s.past.block(960)).toBeDefined());
+    await waitFor(() => expect(s.past.block(960)).toBeDefined());
     expect(requests).toStrictEqual([
       "/api/v1/blocks/1000",
       "/api/v1/blocks/989",
@@ -200,7 +201,7 @@ describe("the strip's past, loaded", () => {
             chain(Math.max(0, Number(path.split("/").at(-1)) - 9), Number(path.split("/").at(-1))),
           );
     const s = open(chain(991, 1000), { top: 1000, bottom: 975, middle: 995, tip: 1000 });
-    await vi.waitFor(() => expect(s.past.block(975)).toBeDefined());
+    await waitFor(() => expect(s.past.block(975)).toBeDefined());
     expect(requests).toStrictEqual(["/api/v1/blocks/1000", "/api/blocks/990", "/api/blocks/980"]);
     s.dispose();
   });
@@ -208,13 +209,13 @@ describe("the strip's past, loaded", () => {
   it("says which page failed, and asks again on retry", async () => {
     reply = () => Response.json({ error: "upstream unavailable" }, { status: 502 });
     const s = open(chain(991, 1000), { top: 1000, bottom: 976, middle: 995, tip: 1000 });
-    await vi.waitFor(() => expect(s.past.failure(980)).toBeDefined());
+    await waitFor(() => expect(s.past.failure(980)).toBeDefined());
     expect(s.past.failure(995)).toBeDefined();
     expect(s.past.failure(974)).toBeUndefined();
     const asked = requests.length;
     reply = (path) => Response.json(chain(976, Number(path.split("/").at(-1))));
     s.past.retry();
-    await vi.waitFor(() => expect(s.past.block(976)).toBeDefined());
+    await waitFor(() => expect(s.past.block(976)).toBeDefined());
     expect(requests.length).toBeGreaterThan(asked);
     expect(s.past.failure(980)).toBeUndefined();
     s.dispose();
@@ -222,7 +223,7 @@ describe("the strip's past, loaded", () => {
 
   it("follows a new block, and drops what a reorg below the live list replaced", async () => {
     const s = open(chain(991, 1000), { top: 1000, bottom: 975, middle: 995, tip: 1000 });
-    await vi.waitFor(() => expect(s.past.block(975)).toBeDefined());
+    await waitFor(() => expect(s.past.block(975)).toBeDefined());
     // A new block: the one it pushes off the live list is still here.
     s.setList(chain(992, 1001));
     flush();
@@ -248,21 +249,21 @@ describe("the strip's past, loaded", () => {
       });
     });
     const s = open(chain(991, 1000), { top: 1000, bottom: 975, middle: 995, tip: 1000 });
-    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    await waitFor(() => expect(requests).toHaveLength(1));
     // Block 990 is kept, then a reorg from 980 replaces it while the next page is on its way.
     answer(Response.json(chain(986, 1000)));
-    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    await waitFor(() => expect(requests).toHaveLength(2));
     // Block 992 of branch b does not build on the 991 kept: a reorg below the live list.
     s.setList(chain(992, 1001, "b"));
     flush();
     answer(Response.json(chain(975, 989)));
-    await vi.waitFor(() => expect(requests.length).toBeGreaterThan(2));
+    await waitFor(() => expect(requests.length).toBeGreaterThan(2));
     expect(s.past.block(980)).toBeUndefined();
     // Asked again past the browser's cache, which can still hold the old branch for its second;
     // and an answer still of the old branch is refused: its 991 is not the parent of the new 992.
     expect(asks.at(-1)).toBe("no-cache");
     answer(Response.json(chain(987, 1001)));
-    await vi.waitFor(() => expect(s.past.failure(991)).toBeDefined());
+    await waitFor(() => expect(s.past.failure(991)).toBeDefined());
     expect(s.past.block(991)).toBeUndefined();
     s.dispose();
   });
@@ -286,7 +287,7 @@ describe("the strip's past, loaded", () => {
       return stamped(chain(top - 14, top), fakeBlock(1000));
     };
     s.setWant({ top: 970, bottom: 940, middle: 955, tip: 1001 });
-    await vi.waitFor(() => expect(s.past.failure(955)).toBeDefined());
+    await waitFor(() => expect(s.past.failure(955)).toBeDefined());
     expect(s.past.block(955)).toBeUndefined();
     // Caught up: stamped with the live tip, the page is taken.
     reply = (path) => {
@@ -294,7 +295,7 @@ describe("the strip's past, loaded", () => {
       return stamped(chain(top - 14, top, "b"), fakeBlock(1001, "b"));
     };
     s.past.retry();
-    await vi.waitFor(() => expect(s.past.block(955)?.id).toBe(fakeBlock(955, "b").id));
+    await waitFor(() => expect(s.past.block(955)?.id).toBe(fakeBlock(955, "b").id));
     s.dispose();
   });
 
@@ -332,11 +333,11 @@ describe("the strip's past, loaded", () => {
       );
       return { past, setWant, dispose };
     });
-    await vi.waitFor(() => expect(s.past.block(975)).toBeDefined());
+    await waitFor(() => expect(s.past.block(975)).toBeDefined());
     s.setWant({ top: 520, bottom: 490, middle: 505, tip: 1000 });
-    await vi.waitFor(() => expect(s.past.block(490)).toBeDefined());
+    await waitFor(() => expect(s.past.block(490)).toBeDefined());
     s.setWant({ top: 220, bottom: 190, middle: 205, tip: 1000 });
-    await vi.waitFor(() => expect(s.past.block(190)).toBeDefined());
+    await waitFor(() => expect(s.past.block(190)).toBeDefined());
     expect([504, 505, 506].map((h) => s.past.block(h)?.height)).toStrictEqual([504, 505, 506]);
     expect(s.past.block(500)).toBeUndefined();
     expect(s.past.block(990)?.height).toBe(990);
@@ -346,7 +347,7 @@ describe("the strip's past, loaded", () => {
 
   it("asks nothing below block 0", async () => {
     const s = open(chain(1, 10), { top: 10, bottom: -40, middle: 0, tip: 10 });
-    await vi.waitFor(() => expect(s.past.block(0)).toBeDefined());
+    await waitFor(() => expect(s.past.block(0)).toBeDefined());
     expect(requests).toStrictEqual(["/api/v1/blocks/10"]);
     s.dispose();
   });

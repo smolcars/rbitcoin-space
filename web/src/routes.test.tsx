@@ -1,6 +1,7 @@
 import { createRouter, memoryHistory } from "@solidjs/router";
 import { render } from "@solidjs/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { waitFor } from "./components/test-utils";
 import { routes } from "./routes";
 import { Shell } from "./shell/Shell";
 
@@ -20,7 +21,7 @@ async function open(
   const el = document.createElement("div");
   document.body.append(el);
   render(() => <Router>{(page) => <Shell>{page.children}</Shell>}</Router>, el);
-  await vi.waitFor(() => expect(el.querySelector("h1")).not.toBeNull());
+  await waitFor(() => expect(el.querySelector("h1")).not.toBeNull());
   return { el, history };
 }
 
@@ -83,16 +84,16 @@ describe("routes", () => {
     const hrefs = (el: HTMLElement) =>
       [...el.querySelectorAll('nav[aria-label="Main"] a')].map((a) => a.getAttribute("href"));
     const { el } = await open("/signet/tx/ab", undefined, { signet: ["bark"] });
-    await vi.waitFor(() => expect(hrefs(el)).toContain("/signet/ark"));
+    await waitFor(() => expect(hrefs(el)).toContain("/signet/ark"));
     document.body.replaceChildren();
     const other = await open("/testnet4/tx/ab", undefined, { signet: ["bark"] });
-    await vi.waitFor(() => expect(other.el.querySelectorAll(".network__option")).toHaveLength(3));
+    await waitFor(() => expect(other.el.querySelectorAll(".network__option")).toHaveLength(3));
     expect(hrefs(other.el)).not.toContain("/testnet4/ark");
   });
 
   it("offers the same page on every enabled network", async () => {
     const { el } = await open("/signet/block/5?x=1");
-    await vi.waitFor(() => expect(el.querySelectorAll(".network__option")).toHaveLength(3));
+    await waitFor(() => expect(el.querySelectorAll(".network__option")).toHaveLength(3));
     const hrefs = [...el.querySelectorAll(".network__option")].map((a) => a.getAttribute("href"));
     expect(hrefs).toStrictEqual(["/block/5?x=1", "/signet/block/5?x=1", "/testnet4/block/5?x=1"]);
     expect(el.querySelector(".network-band")).not.toBeNull();
@@ -100,12 +101,12 @@ describe("routes", () => {
 
   it("moves off a network the server does not serve", async () => {
     const { history } = await open("/tx/ab", ["signet"]);
-    await vi.waitFor(() => expect(history.get()).toBe("/signet/tx/ab"));
+    await waitFor(() => expect(history.get()).toBe("/signet/tx/ab"));
   });
 
   it("keeps the query and fragment as it moves, and leaves a page on no network", async () => {
     const moved = await open("/address/bc1q?view=unspent#x", ["signet"]);
-    await vi.waitFor(() => expect(moved.history.get()).toBe("/signet/address/bc1q?view=unspent#x"));
+    await waitFor(() => expect(moved.history.get()).toBe("/signet/address/bc1q?view=unspent#x"));
     const decoder = await open("/decode#lnbc1x", ["signet"]);
     expect(decoder.history.get()).toBe("/decode#lnbc1x");
   });

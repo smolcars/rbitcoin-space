@@ -201,7 +201,7 @@ const fact = (el: Element, label: string) =>
       .find((f) => f.querySelector("dt")?.textContent === label)
       ?.querySelector("dd") ?? document.createElement("dd"),
   );
-const until = <T,>(fn: () => T) => vi.waitFor(fn, { timeout: 2000 });
+const until = <T,>(fn: () => T) => vi.waitFor(fn, { timeout: 2000, interval: 2 });
 
 describe("BlockPage", () => {
   it("shows skeletons until the data arrives", () => {
@@ -389,7 +389,7 @@ describe("BlockPage", () => {
   });
 
   it("waits out a busy server without showing an error, as Retry-After says", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     vi.spyOn(Math, "random").mockReturnValue(0); // no jitter
     const busy = (code: number, after: string): Reply => ({
       status: code,
@@ -408,11 +408,14 @@ describe("BlockPage", () => {
       return served(input);
     });
     const el = open(`/block/${HASH}`);
+    await until(() => expect(asked).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(1000);
     await until(() => expect(asked).toHaveLength(2));
     // No error while a retry is pending, and none sooner than Retry-After.
     expect(el.querySelector(".block-fact__retry")).toBeNull();
     expect(text(el)).not.toContain("Busy");
     expect(fact(el, "Median fee rate")).toBe("");
+    await vi.advanceTimersByTimeAsync(2000);
     await until(() => expect(fact(el, "Median fee rate")).toContain("1.09 sat/vB"));
     expect(asked).toHaveLength(3);
     const [a = 0, b = 0, c = 0] = asked;
