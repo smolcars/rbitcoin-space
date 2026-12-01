@@ -112,6 +112,7 @@ pub async fn run(ctx: Arc<NetworkContext>, mut events: broadcast::Receiver<elect
                 height,
                 error: "tip_moved",
             }) => {
+                streaks.reached(stage);
                 retries = retries.saturating_add(1);
                 if retries.is_power_of_two() {
                     logging::emit(&DifficultyRetried {
@@ -207,20 +208,23 @@ struct Streaks {
 }
 
 impl Streaks {
-    /// Counts a failure of `stage` and returns its streak. The block times are read only once the
-    /// answer is current, so their failure ends the answer's streak.
-    fn fail(&mut self, stage: Stage) -> u32 {
-        match stage {
-            Stage::Adjustment => {
-                self.adjustment = self.adjustment.saturating_add(1);
-                self.adjustment
-            }
-            Stage::BlockTimes => {
-                self.adjustment = 0;
-                self.block_times = self.block_times.saturating_add(1);
-                self.block_times
-            }
+    /// Notes that a refresh got as far as `stage`. The block times are read only once the answer
+    /// is current, so reaching them, however they then end, ends the answer's streak.
+    fn reached(&mut self, stage: Stage) {
+        if stage == Stage::BlockTimes {
+            self.adjustment = 0;
         }
+    }
+
+    /// Counts a failure of `stage` and returns its streak.
+    fn fail(&mut self, stage: Stage) -> u32 {
+        self.reached(stage);
+        let streak = match stage {
+            Stage::Adjustment => &mut self.adjustment,
+            Stage::BlockTimes => &mut self.block_times,
+        };
+        *streak = streak.saturating_add(1);
+        *streak
     }
 }
 
@@ -444,6 +448,20 @@ mod tests {
         // The block times keep counting where they were; their failure means the answer is current.
         assert_eq!(s.fail(Stage::BlockTimes), 3);
         assert_eq!(s.fail(Stage::Adjustment), 1);
+    }
+
+    #[test]
+    fn reaching_the_block_times_ends_the_answers_streak_even_on_a_moved_tip() {
+        let mut s = Streaks::default();
+        assert_eq!(s.fail(Stage::Adjustment), 1);
+        assert_eq!(s.fail(Stage::Adjustment), 2);
+        // The answer is then computed, and the block times' read finds the tip moved.
+        s.reached(Stage::BlockTimes);
+        // A new streak: its first failure warns.
+        assert_eq!(s.fail(Stage::Adjustment), 1);
+        // A moved tip before the answer is computed does not end its streak.
+        s.reached(Stage::Adjustment);
+        assert_eq!(s.fail(Stage::Adjustment), 2);
     }
 
     #[tokio::test(start_paused = true)]

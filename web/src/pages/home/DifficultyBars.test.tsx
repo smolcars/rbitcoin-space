@@ -157,6 +157,50 @@ describe("the difficulty bars", () => {
     expect(asks).toBe(2);
   });
 
+  it("make one request an ask against a lasting 503, and none while hidden", async () => {
+    let requests = 0;
+    let whileHidden = 0;
+    vi.stubGlobal("fetch", async () => {
+      requests++;
+      if (hidden) whileHidden++;
+      return Response.json({ error: "not ready yet; retry" }, { status: 503 });
+    });
+    mountBars(A);
+    await pass(7_000);
+    // The schedule's first five asks, one request each: no retries inside them.
+    expect(requests).toBe(5);
+    hidden = true;
+    await pass(5 * 60_000);
+    expect(requests).toBe(5);
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await pass(30 * 60_000);
+    // The rest of the schedule, then nothing: 15 in all.
+    expect(requests).toBe(15);
+    expect(whileHidden).toBe(0);
+  });
+
+  it("wait at least as long as a refusal's Retry-After before asking again", async () => {
+    let requests = 0;
+    vi.stubGlobal("fetch", async () => {
+      requests++;
+      return requests === 1
+        ? Response.json({ error: "busy" }, { status: 429, headers: { "retry-after": "20" } })
+        : Response.json(BLOCKS, {
+            headers: { "x-bitcoin-chain-tip": A, "x-bitcoin-chain-tip-height": "975523" },
+          });
+    });
+    const { bars } = mountBars(A);
+    await pass(100);
+    expect(requests).toBe(1);
+    // Not at the schedule's 1.5 s: the server asked for 20.
+    await pass(19_000);
+    expect(requests).toBe(1);
+    await pass(1_500);
+    expect(requests).toBe(2);
+    await waitFor(() => expect(bars()).toBe(150));
+  });
+
   it("regroup on a breakpoint change without asking again", async () => {
     const listeners: ((e: { matches: boolean }) => void)[] = [];
     vi.stubGlobal("matchMedia", (query: string) => ({

@@ -96,17 +96,19 @@ function Adjustment(props: {
     ).then(
       ({ value, tip }) => {
         if (c.signal.aborted) return;
+        // The figures and the tip they are as of move together, and only for a reply that reads:
+        // one that does not leaves both as they were.
         if (isDifficultyAdjustment(value)) {
           setData(value);
           setError(undefined);
+          answeredAt = tip?.hash;
+          setAnswerTip(tip?.hash);
+          // From the page's cache, with no tip: a picture drawn by the tip's hash needs one now.
+          if (!tip && !fresh && props.picture) {
+            load();
+            return;
+          }
         } else setError(new Error("The server sent a reply that could not be read."));
-        answeredAt = tip?.hash;
-        setAnswerTip(tip?.hash);
-        // From the page's cache, with no tip: a picture drawn by the tip's hash needs one now.
-        if (!tip && !fresh && props.picture) {
-          load();
-          return;
-        }
         // The answer is as of an older tip than the strip shows: the server is still recomputing.
         const want = props.tip();
         if (want && tip && tip.hash !== want && behindTries < BEHIND_TRIES) {

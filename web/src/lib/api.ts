@@ -206,12 +206,15 @@ async function request<T>(
 export interface Ask {
   signal?: AbortSignal;
   cached?: boolean;
+  /** One request, a busy refusal not retried: for a caller whose own schedule is the retry. */
+  once?: boolean;
 }
 
 /** Every request is a GET, safe to repeat, so a busy refusal is retried as it says ({@link withRetry}). */
 function cachedOrFetch<T>(url: string, kind: ReplyKind, ask: Ask): Promise<Stamped<T>> {
   if (cache.has(url)) return Promise.resolve({ value: cache.get(url) as T, tip: undefined });
-  return withRetry(() => request<T>(url, kind, ask.signal, ask.cached !== true), ask.signal);
+  const call = () => request<T>(url, kind, ask.signal, ask.cached !== true);
+  return ask.once === true ? call() : withRetry(call, ask.signal);
 }
 
 /**

@@ -1658,6 +1658,41 @@ describe("colour where it carries meaning", () => {
     }
   });
 
+  it("keeps the answer's hash and its bars when a newer answer cannot be read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // Two answers as of a block behind the strip's, then one stamped as of the strip's block
+      // whose body does not read.
+      const older = "cd".repeat(32);
+      let answers = 0;
+      replies["/v1/difficulty-adjustment"] = () => {
+        answers++;
+        return answers <= 2
+          ? Response.json(ADJUSTMENT, { headers: stamp(older) })
+          : Response.json({ progressPercent: "most" }, { headers: stamp(TIP) });
+      };
+      const asked: string[] = [];
+      replies["/signet/app/difficulty/blocks"] = () => {
+        // The server has both blocks' times: it answers for whichever was asked last.
+        const tip = asked.length === 0 ? older : TIP;
+        asked.push(tip);
+        return Response.json({ start: 973_728, intervals }, { headers: stamp(tip) });
+      };
+      const el = mount(() => <HomePage />, "/signet/");
+      const bars = () => el.querySelectorAll(".home-diffbars__bar");
+      await waitFor(() => expect(bars()).toHaveLength(150));
+      await vi.advanceTimersByTimeAsync(1_600);
+      await waitFor(() => expect(answers).toBe(3));
+      await vi.advanceTimersByTimeAsync(10_000);
+      // The unreadable answer moved nothing: the older figures, their hash and their bars stay.
+      expect(el.querySelector(".home-difficulty")?.textContent).toContain("Down 7.05%");
+      expect(bars()).toHaveLength(150);
+      expect(asked).toStrictEqual([older]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks for the bars once while the answer keeps its hash", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

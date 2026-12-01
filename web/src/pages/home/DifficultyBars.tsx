@@ -7,7 +7,7 @@ import {
   onCleanup,
   untrack,
 } from "solid-js";
-import { fetchAppStamped } from "../../lib/api";
+import { ApiError, fetchAppStamped } from "../../lib/api";
 import { PERIOD } from "../../lib/difficulty";
 import type { Network } from "../../lib/network";
 import {
@@ -36,8 +36,8 @@ const STUB = 3;
  *
  * The bars are drawn only from block times accepted for the very tip, by hash, of the answer
  * shown beside them; otherwise only the stubs (`drawable`). Each new hash is asked for once, then
- * again on `retryDelay`'s schedule while the replies are of another tip or fail, waiting while
- * the page is hidden; a new hash, or the panel leaving, cancels what is pending. An answer of
+ * again on `retryDelay`'s schedule (no sooner than a refusal's `Retry-After`) while the replies
+ * are of another tip or fail: one request an ask, none while the page is hidden; a new hash, or the panel leaving, cancels what is pending. An answer of
  * unknown tip asks for nothing.
  */
 export function DifficultyBars(props: {
@@ -82,21 +82,26 @@ export function DifficultyBars(props: {
   const ask = (want: string, asked: number) => {
     const c = new AbortController();
     controller = c;
-    const again = () => {
+    /** The next ask on the schedule, no sooner than a busy refusal's `Retry-After` says. */
+    const again = (e?: unknown) => {
       if (c.signal.aborted) return;
       const wait = retryDelay(asked + 1);
       if (wait === undefined) return;
-      timer = setTimeout(() => whenVisible(() => ask(want, asked + 1)), wait);
+      const told = e instanceof ApiError ? (e.retryAfter ?? 0) * 1000 : 0;
+      timer = setTimeout(() => whenVisible(() => ask(want, asked + 1)), Math.max(wait, told));
     };
-    // Never the page's cache: an answer from it carries no tip to compare.
-    fetchAppStamped<unknown>(props.network, "/difficulty/blocks", { signal: c.signal }).then(
+    // One request an ask, each made only while the page is shown: this schedule is the only retry.
+    fetchAppStamped<unknown>(props.network, "/difficulty/blocks", {
+      signal: c.signal,
+      once: true,
+    }).then(
       ({ value, tip }) => {
         if (c.signal.aborted) return;
         if (isDifficultyBlocks(value) && tip?.hash === want)
           setAccepted({ hash: want, blocks: value });
         else again();
       },
-      again,
+      (e: unknown) => again(e),
     );
   };
   // Keyed on the hash: the same tip answered again asks for nothing.
