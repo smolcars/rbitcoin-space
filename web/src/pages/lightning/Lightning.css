@@ -3158,6 +3158,17 @@
   .ln-lane-key--pending {
     visibility: hidden;
   }
+  .ln-lane-retry {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--color-text);
+    font: inherit;
+    font-weight: var(--weight-medium);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+  }
   .ln-lane-key__item {
     display: inline-flex;
     align-items: center;

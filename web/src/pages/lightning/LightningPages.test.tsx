@@ -437,6 +437,31 @@ describe("the overview", () => {
     await waitFor(() => expect(el.querySelector(".chart__lane")).toBeNull());
   });
 
+  it("says when the flows did not load, and asks again on Try again, the lane's room held", async () => {
+    const step = 21_600;
+    const last = Math.floor((T0 + 60) / step) * step;
+    const spans = Array.from({ length: 29 }, (_, i) => ({
+      time: last - (28 - i) * step,
+      opened: 9,
+      cooperative: 9,
+      force: 0,
+      penalty: 0,
+      other: 0,
+    }));
+    replies["/app/lightning/flows?period=1w"] = json({ error: "broken" }, 500);
+    const el = mount(() => <LightningPage />, "/regtest/lightning");
+    await shows(el, "The opens and closes under the line did not load.");
+    // The lane stays held, unseen, while the key's room says what happened.
+    await waitFor(() => expect(el.querySelector(".chart__lane--pending")).not.toBeNull());
+    replies["/app/lightning/flows?period=1w"] = json({ period: "1w", time: T0, step, spans });
+    const retry = [...el.querySelectorAll("button")].find((b) => b.textContent === "Try again");
+    retry?.click();
+    flush();
+    await shows(el, "Under the line, each 6 hours: opened closed of them by force");
+    await waitFor(() => expect(el.querySelector(".chart__lane-bar")).not.toBeNull());
+    expect(text(el)).not.toContain("did not load");
+  });
+
   it("reads a span between two samples by its own time: under the pointer, by the keyboard and in the figures", async () => {
     // Samples at 00:00 and 04:00 only; seven opens and thirteen closes, three forced, at 01:00.
     const day = Math.floor(T0 / 86_400) * 86_400;

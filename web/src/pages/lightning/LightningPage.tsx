@@ -284,6 +284,7 @@ function Overview(props: { network: Network }) {
           period={period()}
           figure={figure()}
           flows={flows[0].latest?.period === period().id ? flows[0].latest : undefined}
+          flowsRetry={flows[0].state === "errored" ? () => flows[1].refetch() : undefined}
         />
         <ClosesSection request={closes} first={series[0].latest?.first} />
       </div>
@@ -462,6 +463,8 @@ function History(props: {
   period: Period;
   figure: Figure;
   flows: Flows | undefined;
+  /** Set when the flows failed for good: asks for them again. */
+  flowsRetry?: (() => void) | undefined;
 }) {
   const [series, { refetch }] = props.request;
   const aside = () => {
@@ -507,6 +510,7 @@ function History(props: {
                       ? props.flows
                       : undefined
                   }
+                  flowsRetry={props.figure.key === "channels" ? props.flowsRetry : undefined}
                 />
               </Show>
             </div>
@@ -575,6 +579,7 @@ function HistoryChart(props: {
   period: Period;
   figure: Figure;
   flows?: Flows | undefined;
+  flowsRetry?: (() => void) | undefined;
 }) {
   const f = () => props.figure;
   const col = (key: keyof Stats) => props.s.points.map((p) => p[key]);
@@ -673,7 +678,19 @@ function HistoryChart(props: {
       </Pending>
       {/* There from the first draw, unseen and unannounced until the flows come: nothing moves. */}
       <Show when={f().key === "channels"}>
+        {/* Failed for good: said in the key's room, with a way to ask again, the lane still held. */}
+        <Show when={props.flows === undefined ? props.flowsRetry : undefined}>
+          {(retry) => (
+            <p class="ln-lane-key" role="status">
+              The opens and closes under the line did not load.{" "}
+              <button class="ln-lane-retry" type="button" onClick={() => retry()()}>
+                Try again
+              </button>
+            </p>
+          )}
+        </Show>
         <p
+          hidden={props.flows === undefined && props.flowsRetry !== undefined}
           class={["ln-lane-key", { "ln-lane-key--pending": props.flows === undefined }]}
           aria-hidden={props.flows === undefined ? "true" : undefined}
         >
