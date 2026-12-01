@@ -48,7 +48,7 @@ import {
   top,
 } from "./testdata";
 
-type Reply = () => Response;
+type Reply = () => Response | Promise<Response>;
 let replies: Record<string, Reply>;
 let requests: string[];
 
@@ -439,8 +439,17 @@ describe("the overview", () => {
 
   it("announces failed flows even when the history chart never loaded", async () => {
     delete replies["/app/lightning/statistics/1w"];
-    replies["/app/lightning/flows?period=1w"] = json({ error: "broken" }, 500);
+    // The flows held back: the region is there, and says nothing, before they fail.
+    let fail = () => {};
+    const held = new Promise<void>((resolve) => {
+      fail = resolve;
+    });
+    replies["/app/lightning/flows?period=1w"] = () =>
+      held.then(() => Response.json({ error: "broken" }, { status: 500 }));
     const el = mount(() => <LightningPage />, "/regtest/lightning");
+    await waitFor(() => expect(el.querySelector(".ln-lane-live")).not.toBeNull());
+    expect(el.querySelector(".ln-lane-live")?.textContent).toBe("");
+    fail();
     await waitFor(() =>
       expect(el.querySelector(".ln-lane-live")?.textContent).toBe(
         "The opens and closes under the line did not load.",
@@ -821,7 +830,7 @@ describe("a node", () => {
     replies[list("sort=out")] = () =>
       new Promise<Response>((resolve) => {
         answer = resolve;
-      }) as unknown as Response;
+      });
     const el = open(`/lightning/node/${ACINQ}`);
     await shows(el, "Page 1 of 73");
     const header = [...el.querySelectorAll("th button")].find((b) =>
@@ -918,7 +927,7 @@ describe("a node", () => {
     replies[list("page=1")] = () =>
       new Promise<Response>((resolve) => {
         slow = resolve;
-      }) as unknown as Response;
+      });
     replies[list("page=2")] = json(page(2, "900008x1x1"));
     const el = open(`/lightning/node/${ACINQ}`);
     await shows(el, "Page 1 of 73");
@@ -1449,7 +1458,7 @@ describe("a node's close record", () => {
     replies[`${node}/channels?status=closed`] = () =>
       new Promise<Response>((resolve) => {
         release = () => resolve(closedList(12_000)());
-      }) as unknown as Response;
+      });
     const el = open(`/lightning/node/${ACINQ}?view=closed&kind=cooperative`);
     await shows(el, "3 200 closes match");
     const list = () => el.querySelector<HTMLElement>("[aria-labelledby=ln-node-closed-title]");
