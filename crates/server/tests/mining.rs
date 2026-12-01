@@ -567,6 +567,13 @@ async fn routes_answer_from_the_table_in_the_reference_shapes() {
         ["avgHeight", "timestamp", "avgSize"]
     );
 
+    // A series and its rates come from one computation, and say so with one snapshot.
+    let snap = |r: &Reply| r.header("x-data-snapshot").map(str::to_owned);
+    let fees = get("/blocks/fees/1w").await;
+    let rates = get("/blocks/fee-rates/1w/precise").await;
+    assert!(snap(&fees).is_some_and(|s| s.parse::<u128>().is_ok()));
+    assert_eq!(snap(&fees), snap(&rates));
+
     // Fee rates only where every block in a point is rated, and the gap is said.
     let r = get("/blocks/fee-rates/1w").await;
     let v = r.json();

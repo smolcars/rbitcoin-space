@@ -303,3 +303,25 @@ export function offScale(
     end: labels.get(o.i)?.end ?? false,
   }));
 }
+
+/** The index of the column nearest `px`, by where it is drawn; -1 with none. */
+export function nearestPx(at: readonly number[], px: number): number {
+  let best = -1;
+  for (let i = 0; i < at.length; i++) {
+    if (best === -1 || Math.abs((at[i] ?? 0) - px) < Math.abs((at[best] ?? 0) - px)) best = i;
+  }
+  return best;
+}
+
+/**
+ * Where point `i` is drawn, in px: its column's own place where the chart has columns (tied
+ * points side by side), else its time on the axis. The cursor stands there, as the hit test reads.
+ */
+export function pointPx(
+  slots: readonly number[] | undefined,
+  xs: readonly number[],
+  sx: Scale,
+  i: number,
+): number {
+  return slots?.[i] ?? sx(xs[i] ?? 0);
+}

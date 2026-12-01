@@ -20,6 +20,7 @@ import {
   isPoolStats,
   isRanking,
   MAX_WEAVE_ROWS,
+  weaveMaxRows,
   networkHashrate,
   networkNote,
   OTHER_POOLS,
@@ -463,22 +464,45 @@ describe("the weave", () => {
       [5, [2]],
     ]);
   });
-  it("keeps a block up to two hours past the tip, and drops one stamped outside the period", () => {
+  it("takes a block by its own time: a second inside either edge in, a second outside out", () => {
+    const H3 = 3 * 3600;
+    // The tip mid-bucket, so both edges fall inside buckets that have rows.
     const tip = 10 * DAY + 3600;
-    const blocks: BlockPool[] = [
-      [tip - 300, 99, 0],
-      [tip + 3 * 3600, 100, 0], // within two hours of its bucket's end: valid, kept
-      [tip, 101, 0],
-      [2, 98, 0], // 1970: outside
-    ];
-    const w = weaveRows(
-      [...blocks, ...Array.from({ length: 30 }, (_, i): BlockPool => [tip - 600 * i, 60 + i, 0])],
-      3 * 3600,
-      DAY,
-    );
-    expect(w?.dropped).toBe(1);
-    expect(w?.rows.length).toBe(10);
-    expect(w?.rows.some((r) => r.blocks.some((b) => b[1] === 98))).toBe(false);
+    const filler = Array.from({ length: 40 }, (_, i): BlockPool => [tip - 600 * i, 100 + i, 0]);
+    const edge = (t: number, h: number) =>
+      weaveRows([...filler, [tip, 1000, 0], [t, h, 0]], H3, DAY);
+    const has = (w: ReturnType<typeof weaveRows>, h: number) =>
+      w?.rows.some((r) => r.blocks.some((b) => b[1] === h)) ?? false;
+    // The period's start, a day before the tip.
+    expect(has(edge(tip - DAY, 50), 50)).toBe(true);
+    const early = edge(tip - DAY - 1, 50);
+    expect([has(early, 50), early?.dropped]).toStrictEqual([false, 1]);
+    // Two hours past the tip.
+    expect(has(edge(tip + 7200, 50), 50)).toBe(true);
+    const late = edge(tip + 7201, 50);
+    expect([has(late, 50), late?.dropped]).toStrictEqual([false, 1]);
+  });
+  it("never draws more rows than it holds while loading", () => {
+    expect(weaveMaxRows(DAY, 3 * 3600)).toBe(10);
+    expect(weaveMaxRows(7 * DAY, DAY)).toBe(9);
+    expect(weaveMaxRows(30 * DAY, DAY)).toBe(32);
+    // A tip just before a bucket ends, a block two hours past it in the next: the most rows.
+    for (const [period, seconds] of [
+      [DAY, 3 * 3600],
+      [7 * DAY, DAY],
+      [30 * DAY, DAY],
+    ] as const) {
+      const tip = 50 * DAY - 1;
+      const blocks: BlockPool[] = [
+        [tip - period, 1, 0],
+        ...Array.from({ length: 40 }, (_, i): BlockPool => [tip - i * 60, 10 + i, 0]),
+        [tip, 100, 0],
+        [tip + 7200, 99, 0],
+      ];
+      const w = weaveRows(blocks, seconds, period);
+      expect(w?.dropped).toBe(0);
+      expect(w?.rows.length).toBe(weaveMaxRows(period, seconds));
+    }
   });
   it("is bounded whatever the timestamps, and gives way to the bar when many are outside", () => {
     // A current tip, and a tenth of the blocks stamped across fifty years before it.

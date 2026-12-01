@@ -128,15 +128,16 @@ export interface MiningPair<A, B> {
 /** Tries at one pair whose two replies are of different chain tips, before giving up on `b`. */
 export const PAIR_TRIES = 3;
 
-/** `b` was of another chain tip than `a` on every try: joining them could mix two chains. */
+/** `b` came from another chain tip or computation than `a` on every try: no join. */
 export const OTHER_TIP = "The two answers were of different blocks.";
 
 /**
  * Two mining routes that are only read together (a block series and the rates that colour it),
  * fetched together whenever `routes` changes and settled once, both outcomes under one key, so a
  * reader never joins one period's or one tip's answer with another's. Replies stamped with
- * different chain tips (a block arrived between them) are asked for again, both, past the
- * browser's cache; after {@link PAIR_TRIES}, `b` fails with {@link OTHER_TIP}.
+ * different chain tips (a block arrived between them) or snapshots (`X-Data-Snapshot`: another
+ * computation, as after a refresh at the same tip) are asked for again, both, past the browser's
+ * cache; after {@link PAIR_TRIES}, `b` fails with {@link OTHER_TIP}.
  */
 export function createMiningPair<A, B>(
   network: Accessor<Network>,
@@ -175,9 +176,14 @@ export function createMiningPair<A, B>(
       if (c.signal.aborted) return;
       const a = settle(ra, r.a, checkA);
       let b = settle(rb, r.b, checkB);
-      const tipA = ra.status === "fulfilled" ? ra.value.tip?.hash : undefined;
-      const tipB = rb.status === "fulfilled" ? rb.value.tip?.hash : undefined;
-      if (a.ok && b.ok && tipA !== undefined && tipB !== undefined && tipA !== tipB) {
+      // One chain tip is not enough: a refresh at the same tip moves a period's start with the
+      // clock, so the same point can hold other blocks. The snapshot names the computation.
+      const differ = (of: (s: Stamped<unknown>) => string | undefined) => {
+        const x = ra.status === "fulfilled" ? of(ra.value) : undefined;
+        const y = rb.status === "fulfilled" ? of(rb.value) : undefined;
+        return x !== undefined && y !== undefined && x !== y;
+      };
+      if (a.ok && b.ok && (differ((s) => s.tip?.hash) || differ((s) => s.snapshot))) {
         if (tries < PAIR_TRIES) return run(tries + 1);
         b = { ok: false, error: new Error(OTHER_TIP) };
       }

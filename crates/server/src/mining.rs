@@ -402,6 +402,11 @@ fn respond(ctx: &NetworkContext, a: &Answer, route: &'static str, source: Source
         "x-bitcoin-chain-tip-height",
         HeaderValue::from(a.tip_height),
     );
+    if let Ok(t) = a.computed.duration_since(SystemTime::UNIX_EPOCH)
+        && let Ok(v) = HeaderValue::from_str(&t.as_micros().to_string())
+    {
+        h.insert("x-data-snapshot", v);
+    }
     if let Some(c) = a.coverage {
         if let Some((height, time)) = c.from {
             h.insert("x-data-from-height", HeaderValue::from(height));
@@ -1038,7 +1043,13 @@ async fn compute(
     key: Key,
     shared: &Shared,
 ) -> Result<Option<Vec<(Key, Answer)>>, store::Error> {
-    let answers = compute_unchecked(store, table, key, shared).await?;
+    let mut answers = compute_unchecked(store, table, key, shared).await?;
+    // Every answer of one computation carries one time, its snapshot: answers read together (a
+    // series and its rates) can tell they come from the same reads.
+    let at = SystemTime::now();
+    for (_, a) in &mut answers {
+        a.computed = at;
+    }
     Ok((!moved(store, table.span).await?).then_some(answers))
 }
 

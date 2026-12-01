@@ -18,7 +18,9 @@ import {
   linePath,
   maxGap,
   nearestIndex,
+  nearestPx,
   offScale,
+  pointPx,
   stackLayout,
   type Value,
 } from "./geometry";
@@ -1003,24 +1005,27 @@ export default function Chart(props: ChartProps) {
                   </>
                 )}
               </Show>
-              <Show when={props.x[index()]}>
-                {(t) => (
-                  <g class="chart__cursor">
-                    <line x1={f().sx(t())} x2={f().sx(t())} y1={MARGIN.top} y2={f().bottom} />
-                    <For each={series()}>
-                      {(s) => (
-                        <Show when={typeof s.values[index()] === "number"}>
-                          <circle
-                            class={`chart__dot chart__dot--${s.tone ?? 1}`}
-                            cx={f().sx(t())}
-                            cy={Math.max(MARGIN.top, f().yOf(s)(s.values[index()] ?? 0))}
-                            r="3.5"
-                          />
-                        </Show>
-                      )}
-                    </For>
-                  </g>
-                )}
+              <Show when={props.x[index()] !== undefined}>
+                <g class="chart__cursor">
+                  <line
+                    x1={pointPx(f().slots, props.x, f().sx, index())}
+                    x2={pointPx(f().slots, props.x, f().sx, index())}
+                    y1={MARGIN.top}
+                    y2={f().bottom}
+                  />
+                  <For each={series()}>
+                    {(s) => (
+                      <Show when={typeof s.values[index()] === "number"}>
+                        <circle
+                          class={`chart__dot chart__dot--${s.tone ?? 1}`}
+                          cx={pointPx(f().slots, props.x, f().sx, index())}
+                          cy={Math.max(MARGIN.top, f().yOf(s)(s.values[index()] ?? 0))}
+                          r="3.5"
+                        />
+                      </Show>
+                    )}
+                  </For>
+                </g>
               </Show>
             </svg>
           )}
@@ -1107,12 +1112,3 @@ const NO_RATE = "color-mix(in oklab, var(--color-text-muted) 30%, transparent)";
 const columnStyle = (band: number | null | undefined) => ({
   "--fill": typeof band === "number" ? `var(--fee-${band})` : NO_RATE,
 });
-
-/** The index of the column nearest `px`, by where it is drawn; -1 with none. */
-function nearestPx(at: readonly number[], px: number): number {
-  let best = -1;
-  for (let i = 0; i < at.length; i++) {
-    if (best === -1 || Math.abs((at[i] ?? 0) - px) < Math.abs((at[best] ?? 0) - px)) best = i;
-  }
-  return best;
-}

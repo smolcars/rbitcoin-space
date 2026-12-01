@@ -557,11 +557,12 @@ Hashrates are whole hashes a second and can pass 2⁶⁴ (mainnet's is about 9.5
 
 #### Coverage
 
-The table is only as complete as the backfill ([`STORE.md`](STORE.md#backfill)), and on a fresh install it is still filling in, newest first. Every answer rests only on the run of rows from the tip down to the first missing height; rows below a gap are left out, so a chart never shows a hole as a dip. Three headers say how far an answer reaches, exposed to cross-origin callers like the chain-tip headers:
+The table is only as complete as the backfill ([`STORE.md`](STORE.md#backfill)), and on a fresh install it is still filling in, newest first. Every answer rests only on the run of rows from the tip down to the first missing height; rows below a gap are left out, so a chart never shows a hole as a dip. Four headers say how far an answer reaches and which computation it came from, exposed to cross-origin callers like the chain-tip headers:
 
 | Header | Value |
 |---|---|
 | `X-Data-From-Height`, `X-Data-From-Time` | The earliest block the answer includes, and its timestamp (Unix seconds). Absent when it includes none |
+| `X-Data-Snapshot` | The computation the answer came from, as its time in microseconds since 1970. Answers computed together (an interval's five block series; every pool's statistics and weekly shares) carry the same one; a refresh gives new ones even when the tip has not moved, since a period's start moves with the clock. Compare it, not the tip, before joining two answers |
 | `X-Data-Complete` | `true` when the answer covers the whole period asked for: the stored history begins before the period does (with the genesis block for `all`, a pool's statistics and its blocks); `false` otherwise. Judged by the first stored block's timestamp, so where timestamps run out of order at the very start of the stored history, a lower height not yet stored may be stamped inside the period: the answer then says `true` while missing it, until the backfill or the clock moves past it. The `lastEstimatedHashrate` fields and a pool's `estimatedHashrate` follow the same rule |
 
 A chart can then say "data from … onward" instead of drawing a false zero. Fee rates exist only for rated rows, the last year by default: a fee-rate point appears only when every block in it is rated, so an average of some is never presented as the whole, and a gap leaves `X-Data-Complete` `false`. A timestamp before the stored history is `404` (`no indexed block at or before that time`) rather than a wrong block. `reward-stats` starts at the stored history when asked for more (`startBlock` says where).

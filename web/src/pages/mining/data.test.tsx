@@ -9,7 +9,7 @@ import { createMiningData, createMiningPair, OTHER_TIP, PAIR_TRIES, pairSide } f
 interface Asked {
   path: string;
   cached: boolean;
-  reply: (value: unknown, tip?: string) => void;
+  reply: (value: unknown, tip?: string, snapshot?: string) => void;
   fail: (e: unknown) => void;
 }
 let asked: Asked[] = [];
@@ -28,11 +28,12 @@ vi.mock(import("../../lib/api"), async (original) => ({
       asked.push({
         path,
         cached: ask?.cached === true,
-        reply: (value, tip) =>
+        reply: (value, tip, snapshot) =>
           // The test's own replies, of whatever shape the route under test checks for.
           resolve({
             value: value as T,
             tip: tip === undefined ? undefined : { hash: tip, height: 1 },
+            ...(snapshot === undefined ? {} : { snapshot }),
           }),
         fail: reject,
       });
@@ -125,6 +126,37 @@ describe("the fees and rates pair", () => {
     expect(p?.b.ok === false && p.b.error instanceof Error && p.b.error.message).toBe(OTHER_TIP);
     expect(asked).toHaveLength(2 * PAIR_TRIES);
     t.dispose();
+  });
+
+  it("never joins two computations at one tip: asks again, then gives up on the rates", async () => {
+    // A refresh at the same tip moved the month's first point: same tip, other blocks.
+    const t = pairOf("1m");
+    await settle();
+    last("/fees/1m")?.reply([1], TIP_A, "100");
+    last("/rates/1m")?.reply([2], TIP_A, "200");
+    await settle();
+    expect(t.pair.pair()).toBeUndefined();
+    expect(asked.slice(2).map((a) => [a.path, a.cached])).toStrictEqual([
+      ["/fees/1m", false],
+      ["/rates/1m", false],
+    ]);
+    for (let i = 1; i < PAIR_TRIES; i++) {
+      last("/fees/1m")?.reply([1], TIP_A, "300");
+      last("/rates/1m")?.reply([2], TIP_A, String(400 + i));
+      await settle();
+    }
+    const p = t.pair.pair();
+    expect(p?.a.ok).toBe(true);
+    expect(p?.b.ok === false && p.b.error instanceof Error && p.b.error.message).toBe(OTHER_TIP);
+    // One snapshot is a pair.
+    const u = pairOf("3m");
+    await settle();
+    last("/fees/3m")?.reply([1], TIP_A, "500");
+    last("/rates/3m")?.reply([2], TIP_A, "500");
+    await settle();
+    expect(u.pair.pair()?.b.ok).toBe(true);
+    t.dispose();
+    u.dispose();
   });
 
   it("keeps a failure to the period it came from, and an old period's late reply out", async () => {

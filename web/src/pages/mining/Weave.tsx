@@ -3,7 +3,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { formatDay, formatMoment } from "../../components/chart/scale";
 import { groupDigits } from "../../lib/format";
-import { MAX_WEAVE_ROWS, OTHER_POOLS, type Period, type WeaveRow } from "./mining";
+import { OTHER_POOLS, type Period, type WeaveRow, weaveMaxRows } from "./mining";
 
 /** A row's label: its day (`25 Nov`), or its hour over a day (`15:00`). */
 function rowLabel(start: number, seconds: number): string {
@@ -14,7 +14,7 @@ function rowLabel(start: number, seconds: number): string {
 
 /** Rows a period can take, so the weave's height is held before it loads. */
 export function weaveRowsFor(p: Period, seconds: number): number {
-  return Math.min(MAX_WEAVE_ROWS, Math.ceil((p.seconds ?? 0) / seconds) + 1);
+  return weaveMaxRows(p.seconds ?? 0, seconds);
 }
 
 export function Weave(props: {

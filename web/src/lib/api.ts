@@ -81,6 +81,8 @@ export interface Stamped<T> {
   tip: ChainTip | undefined;
   /** How far back a history answer reaches (the mining routes); absent when not said. */
   coverage?: Coverage;
+  /** The computation a mining answer came from (`X-Data-Snapshot`); absent when not said. */
+  snapshot?: string;
 }
 
 /**
@@ -186,7 +188,13 @@ async function request<T>(
   if (isImmutable(res.headers.get("cache-control"))) remember(url, value);
   // The API's shapes are hand-written in esplora.ts; values are rendered as text, never as markup.
   const coverage = readCoverage(res.headers);
-  return { value: value as T, tip: chainTip(res.headers), ...(coverage ? { coverage } : {}) };
+  const snapshot = res.headers.get("x-data-snapshot") ?? undefined;
+  return {
+    value: value as T,
+    tip: chainTip(res.headers),
+    ...(coverage ? { coverage } : {}),
+    ...(snapshot === undefined ? {} : { snapshot }),
+  };
 }
 
 /**

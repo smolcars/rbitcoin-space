@@ -710,7 +710,7 @@ fn api_headers(h: &mut HeaderMap, preflight: bool) {
             ACCESS_CONTROL_EXPOSE_HEADERS,
             HeaderValue::from_static(
                 "X-Bitcoin-Chain-Tip, X-Bitcoin-Chain-Tip-Height, X-Request-Id, X-Data-From-Height, \
-                 X-Data-From-Time, X-Data-Complete, X-Fee-Source",
+                 X-Data-From-Time, X-Data-Complete, X-Data-Snapshot, X-Fee-Source",
             ),
         );
     }

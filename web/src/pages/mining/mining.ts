@@ -629,12 +629,21 @@ export const WEAVE_DROPPED = 0.1;
 const FUTURE = 7200;
 
 /**
- * Blocks into one row per `seconds` bucket from UTC midnight, oldest first, over the `period`
- * (seconds) that ends at the tip, the highest block's own time: never the reader's clock. Each
- * block takes its own timestamp's bucket, in height order within it; a bucket with no block is an
- * empty row, so the rows are the period's buckets one to one, and never more than
- * {@link MAX_WEAVE_ROWS}. A block stamped outside the window (before the period, or more than two
- * hours past the tip) is in no row and counted in `dropped`; undefined when more than
+ * The most rows a weave of `period` in rows of `seconds` can draw: every bucket from the one
+ * holding the period's start to the one holding two hours past the tip (32 for a month of days,
+ * 10 for a day of three hours). The page holds that many while it loads.
+ */
+export function weaveMaxRows(period: number, seconds: number): number {
+  return Math.min(MAX_WEAVE_ROWS, Math.ceil((period + FUTURE) / seconds) + 1);
+}
+
+/**
+ * Blocks into one row per `seconds` bucket from UTC midnight, oldest first, over the window from
+ * `period` seconds before the tip (the highest block's own time, never the reader's clock) to two
+ * hours after it. Each block stamped inside the window takes its own timestamp's bucket, in
+ * height order within it; a bucket with no block is an empty row, so the rows are the window's
+ * buckets one to one, at most {@link weaveMaxRows}. A block stamped outside the window, by a
+ * second or by years, is in no row and counted in `dropped`; undefined when more than
  * {@link WEAVE_DROPPED} of them are, so the page draws the shares instead.
  */
 export function weaveRows(
@@ -646,19 +655,18 @@ export function weaveRows(
   let tip: BlockPool | undefined;
   for (const b of blocks) if (tip === undefined || b[1] > tip[1]) tip = b;
   if (tip === undefined) return { rows: [], dropped: 0 };
+  const from = tip[0] - period;
+  const to = tip[0] + FUTURE;
+  const inside = (b: BlockPool) => b[0] >= from && b[0] <= to;
   const bucket = (t: number) => Math.floor(t / seconds) * seconds;
-  const end = bucket(tip[0] + FUTURE);
   let last = bucket(tip[0]);
-  for (const b of blocks) {
-    const t = bucket(b[0]);
-    if (t > last && t <= end) last = t;
-  }
-  const first = Math.max(bucket(tip[0] - period), last - (MAX_WEAVE_ROWS - 1) * seconds);
+  for (const b of blocks) if (inside(b)) last = Math.max(last, bucket(b[0]));
+  const first = Math.max(bucket(from), last - (weaveMaxRows(period, seconds) - 1) * seconds);
   const rows = new Map<number, BlockPool[]>();
   for (let t = first; t <= last; t += seconds) rows.set(t, []);
   let dropped = 0;
   for (const b of sorted(blocks, (x, y) => x[1] - y[1])) {
-    const row = rows.get(bucket(b[0]));
+    const row = inside(b) ? rows.get(bucket(b[0])) : undefined;
     if (row) row.push(b);
     else dropped += 1;
   }

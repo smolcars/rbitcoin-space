@@ -8,6 +8,8 @@ import {
   linePath,
   maxGap,
   nearestIndex,
+  nearestPx,
+  pointPx,
   offScale,
   OVER_LABELS,
   runs,
@@ -387,6 +389,19 @@ describe("columns on a cut axis", () => {
     // Where the whole label has no room, the value alone.
     const tight = offScale(at, { values, format: (v) => `${v}` }, sy, width, 0, 100);
     expect(tight.at(-1)?.label).toBe("20");
+  });
+
+  it("picks and marks a tied column where it is drawn, not at the time they share", () => {
+    const times = [0, 4, 4, 9];
+    const placed = columnSlots(times, sx, 1).map((c) => c.x);
+    // Pointing at the second of the two at 40 px picks it, and the cursor stands on it.
+    const i = nearestPx(placed, 42);
+    expect(i).toBe(2);
+    expect(pointPx(placed, times, sx, i)).toBeCloseTo(42.125);
+    expect(pointPx(placed, times, sx, 1)).toBeCloseTo(37.875);
+    // Without columns, a point is at its time.
+    expect(pointPx(undefined, times, sx, 2)).toBe(40);
+    expect(nearestPx([], 5)).toBe(-1);
   });
 
   it("labels one of several off-scale points at one time, the largest, once", () => {
