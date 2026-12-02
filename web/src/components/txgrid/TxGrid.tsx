@@ -81,6 +81,8 @@ export default function TxGrid(props: TxGridProps) {
     ease: new Float32Array([...SETTLE, ...IN_OUT]),
     ring: new Float32Array(3),
   };
+  // A layout reads the dim level as it stands; the relight effect below follows its changes.
+  let dimNow = DIM;
   const [dim, setDim] = createSignal(DIM);
   /** Whether small lit squares are marked: see `RARE`. */
   let marks = false;
@@ -118,7 +120,8 @@ export default function TxGrid(props: TxGridProps) {
       colors.set(parseColor(s.getPropertyValue(name)) ?? [0.5, 0.5, 0.5], i * 3);
     }
     const d = Number.parseFloat(s.getPropertyValue("--txgrid-dim"));
-    setDim(Number.isFinite(d) ? d : DIM);
+    dimNow = Number.isFinite(d) ? d : DIM;
+    setDim(dimNow);
     const m = motion();
     paint = {
       colors,
@@ -182,7 +185,7 @@ export default function TxGrid(props: TxGridProps) {
     current = layout(shown, width / height, props.capacity);
     performance.measure("txgrid layout", { start });
     const lit = props.lit;
-    const d = dim();
+    const d = dimNow;
     scene.update(
       current,
       shown,
