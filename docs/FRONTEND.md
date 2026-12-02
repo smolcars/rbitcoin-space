@@ -1,6 +1,6 @@
 # Frontend
 
-How the Solid 2 app in `web/` is put together (solid-js and @solidjs/web 2.0.0-rc.21, @solidjs/router 2.0.0-next.44, @solidjs/vite-plugin 3.0.0-next.57: pre-releases, pinned exactly), and the rules that let several people build pages at once without colliding. The visual rules are in [`DESIGN.md`](DESIGN.md); this file is about code.
+How the Solid 2 app in `web/` is put together (solid-js and @solidjs/web 2.0.4, @solidjs/router 2.0.1, @solidjs/vite-plugin 3.0.1, pinned exactly), and the rules that let several people build pages at once without colliding. The visual rules are in [`DESIGN.md`](DESIGN.md); this file is about code.
 
 ## Layout
 
