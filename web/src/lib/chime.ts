@@ -116,7 +116,9 @@ export function arm(): () => void {
 }
 
 function suspend(): void {
-  if (ctx?.state === "running") ctx.suspend().catch(() => undefined);
+  // Not only when running: a `resume` from the same press may not have taken effect yet, and a
+  // suspend asked now is queued behind it.
+  if (ctx && ctx.state !== "closed") ctx.suspend().catch(() => undefined);
 }
 
 /** Plays the chime, once, if it is on and the browser allows a sound. */

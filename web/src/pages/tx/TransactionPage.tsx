@@ -589,6 +589,9 @@ function TransactionView(props: {
       if (confirmedWhileOpen(before, after)) {
         chime();
         if (document.visibilityState === "hidden") props.onUnseen(true);
+      } else if (after.kind !== "confirmed") {
+        // Sent back by a reorganisation before the tab was looked at: the title no longer holds.
+        props.onUnseen(false);
       }
       if (after.kind === "confirmed") {
         setReorged(undefined);
@@ -608,7 +611,10 @@ function TransactionView(props: {
   });
   // Waiting to be mined, or for a transaction the node does not know yet to appear: what the
   // chime is for. The reader's first press or key while it waits lets the browser play it.
-  const waits = () => following() && (shownNow().kind === "mempool" || missing());
+  const waits = () => {
+    const kind = shownNow().kind;
+    return following() && (kind === "mempool" || (missing() && kind === "gone"));
+  };
   createEffect(
     () => waits() && chimeOn(),
     (armed) => (armed ? arm() : undefined),

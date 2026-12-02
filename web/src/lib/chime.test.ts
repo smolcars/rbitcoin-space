@@ -29,13 +29,16 @@ class FakeContext {
   constructor() {
     made.push(this);
   }
+  // As in a browser, a change of state takes effect later, in the order it was asked for.
   resume() {
-    this.state = "running";
-    return Promise.resolve();
+    return Promise.resolve().then(() => {
+      this.state = "running";
+    });
   }
   suspend() {
-    this.state = "suspended";
-    return Promise.resolve();
+    return Promise.resolve().then(() => {
+      this.state = "suspended";
+    });
   }
   createBufferSource() {
     return node({
@@ -109,6 +112,7 @@ describe("the confirmation chime", () => {
     const { arm, chime } = await load();
     const disarm = arm();
     document.body.click();
+    await flush();
     expect(made).toHaveLength(1);
     expect(made[0]?.silent).toBe(1);
     expect(made[0]?.state).toBe("running");
@@ -173,7 +177,19 @@ describe("the confirmation chime", () => {
     const { arm } = await load();
     const disarm = arm();
     document.body.click();
+    await flush();
     disarm();
+    await flush();
+    expect(made[0]?.state).toBe("suspended");
+  });
+
+  it("lets the audio rest when the press that started it also ends the wait", async () => {
+    const { arm } = await load();
+    const disarm = arm();
+    // Turning the chime off, or following a link away, in the very press that starts the audio.
+    document.body.click();
+    disarm();
+    await flush();
     expect(made[0]?.state).toBe("suspended");
   });
 

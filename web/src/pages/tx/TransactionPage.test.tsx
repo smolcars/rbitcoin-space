@@ -92,6 +92,8 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
 });
 
 /** The page at `path`, its history entry carrying `state` as a link's navigation would. */
@@ -502,7 +504,7 @@ describe("TransactionPage", () => {
     expect(text(el)).toContain("2 of 6 confirmations");
   });
 
-  it("chimes once when it confirms while open, and says so in a background tab's title", async () => {
+  it("chimes each time it confirms while open, and says so in a background tab's title", async () => {
     vi.mocked(chime).mockClear();
     serve(payment({ confirmed: false }));
     const el = page(`/tx/${TXID}`);
@@ -533,13 +535,25 @@ describe("TransactionPage", () => {
     expect(document.title).toMatch(/^✓ Confirmed: Transaction /);
     // Nothing left to wait for: the bell goes with the wait.
     expect(bell()).toBeUndefined();
+    // Sent back by a reorganisation before the tab is looked at: the title takes it back, and the
+    // next confirmation chimes again.
+    replies[api(`/tx/${TXID}/status`)] = { status: 200, body: { confirmed: false } };
+    ws.receive(mempoolMsg(0));
+    await settle();
+    expect(document.title).toMatch(/^Transaction /);
+    expect(bell()).toBeDefined();
+    replies[api(`/tx/${TXID}/status`)] = { status: 200, body: confirmed };
+    ws.receive(msg({ state: "confirmed", height: 975_516, hash: BLOCK }));
+    await settle();
+    expect(chime).toHaveBeenCalledTimes(2);
+    expect(document.title).toMatch(/^✓ Confirmed: Transaction /);
     visibility.mockReturnValue("visible");
     document.dispatchEvent(new Event("visibilitychange"));
     flush();
     expect(document.title).toMatch(/^Transaction /);
     ws.receive({ topic: "blocks", type: "block", block: fakeBlock(975_517) });
     await settle();
-    expect(chime).toHaveBeenCalledOnce();
+    expect(chime).toHaveBeenCalledTimes(2);
   });
 
   it("plays no chime and offers none for a transaction already confirmed when opened", async () => {
@@ -1040,6 +1054,8 @@ describe("TransactionPage", () => {
     expect(text(el)).toContain("This version was replaced");
     expect(el.querySelector(`.tx-notice a[href="/tx/${SPENDER}"]`)).not.toBeNull();
     expect(text(el)).not.toContain("Transaction not found");
+    // It can no longer confirm: nothing to chime for.
+    expect(el.querySelector(".tx-chime")).toBeNull();
   });
 
   it("says only what is known when nothing remembers the transaction", async () => {
