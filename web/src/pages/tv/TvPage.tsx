@@ -1,0 +1,122 @@
+// The TV view (docs/DESIGN.md "TV view"): one network's blocks, mempool and fees on a 16:9 stage
+// for a wall screen, without the site's header or footer. Left of the "now" line what waits,
+// right of it what happened.
+import { createEffect, createMemo, onSettled, Show } from "solid-js";
+import { Link } from "../../components/Link";
+import { BlockStrip } from "../../components/strip/BlockStrip";
+import { LiveIndicator } from "../../components/strip/LiveIndicator";
+import { nodeSilent } from "../../components/strip/PageStrip";
+import { useNow } from "../../lib/clock";
+import { createBlockFeed } from "../../lib/feeds";
+import { useLiveStatus } from "../../lib/live";
+import { NETWORK_NAMES, type Network, paths } from "../../lib/network";
+import { useNetwork, usePageTitle } from "../../lib/page";
+import { SITE_NAME } from "../../lib/site";
+import { Logo } from "../../shell/Logo";
+import { createFees } from "../home/fees";
+import { createHistory, MempoolChart } from "./MempoolChart";
+import { Rail } from "./Rail";
+import { createTvMempool } from "./live";
+import { arriving, clockText } from "./tv";
+import { TvFees, TvMempool } from "./Waiting";
+import "./TvPage.css";
+
+/** The class that scales the root to the stage while the view is open (TvPage.css). */
+const ROOT_CLASS = "tv-root";
+
+export default function TvPage() {
+  usePageTitle(() => "TV view");
+  const network = useNetwork();
+  // The stage is sized in rem: the root's size follows the screen only while this page is open.
+  onSettled(() => {
+    const root = document.documentElement;
+    root.classList.add(ROOT_CLASS);
+    return () => root.classList.remove(ROOT_CLASS);
+  });
+  // Everything on the page belongs to one network: switching networks starts it afresh.
+  return (
+    <Show when={network()} keyed>
+      {(n) => <Tv network={n} />}
+    </Show>
+  );
+}
+
+function Clock() {
+  const now = useNow();
+  const date = () => new Date(now() * 1000);
+  return (
+    <time class="tv-bar__clock num" datetime={clockText(date())}>
+      {clockText(date())}
+    </time>
+  );
+}
+
+function Tv(props: { network: Network }) {
+  const status = useLiveStatus();
+  const blocks = createBlockFeed(props.network, status);
+  const mempool = createTvMempool(props.network, status);
+  const fees = createFees(props.network, status);
+  const tip = () => blocks.data()?.[0]?.id;
+  const history = createHistory(props.network, tip);
+  const rate = createMemo(() => {
+    const h = history.history();
+    return h ? arriving(h) : undefined;
+  });
+  const stale = () => mempool.stale() || nodeSilent(blocks.error()) || nodeSilent(mempool.error());
+
+  // A new tip changes a polled mempool: ask at once rather than at the next tick. Only on a change
+  // of tip, not when the first list arrives.
+  createEffect(
+    () => [tip(), mempool.polling()] as const,
+    ([now, polling], prev) => {
+      const before = prev?.[0];
+      if (before === undefined || now === undefined || now === before) return;
+      if (polling) mempool.refresh();
+    },
+  );
+
+  return (
+    <div class="tv">
+      <div class="tv__stage">
+        <div class="tv-bar">
+          <h1 class="visually-hidden">TV view</h1>
+          <Link class="brand tv-bar__brand" href={paths.home()}>
+            <Logo />
+            <span class="brand__word">{SITE_NAME}</span>
+          </Link>
+          <span class="tv-bar__network">{NETWORK_NAMES[props.network]}</span>
+          <div class="tv-bar__state">
+            <LiveIndicator status={status} stale={stale} />
+            <Clock />
+          </div>
+        </div>
+        <BlockStrip
+          blocks={blocks.data}
+          error={blocks.error}
+          retry={blocks.refresh}
+          status={status}
+          stale={stale}
+          projection={mempool.projection}
+          network={props.network}
+          heading="h2"
+          fit
+          indicator={false}
+        />
+        <div class="tv__lower">
+          <span class="tv__now" aria-hidden="true" />
+          <div class="tv__waiting">
+            <TvFees answer={fees} />
+            <TvMempool
+              figures={mempool.figures}
+              error={mempool.error}
+              off={mempool.off}
+              arriving={rate}
+            />
+          </div>
+          <MempoolChart feed={history} off={mempool.off} />
+        </div>
+        <Rail network={props.network} blocks={blocks.data} />
+      </div>
+    </div>
+  );
+}

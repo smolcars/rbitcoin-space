@@ -297,10 +297,11 @@ async function largeText(page: Page, browserName: string): Promise<string[]> {
       links.slice(i + 1).every((b) => a.right <= b.left + 1 || a.bottom <= b.top + 1),
     );
     if (!apart) found.push(`${at}: the sections run into each other`);
-    // A short screen keeps the whole of it for the page: the header scrolls away.
-    const sticky = await page
-      .getByRole("banner")
-      .evaluate((h) => getComputedStyle(h).position === "sticky");
+    // A short screen keeps the whole of it for the page: the header scrolls away. The TV view has
+    // no header.
+    const banner = page.getByRole("banner");
+    if ((await banner.count()) === 0) continue;
+    const sticky = await banner.evaluate((h) => getComputedStyle(h).position === "sticky");
     if (sticky !== size.height / size.text >= 30) {
       found.push(`${at}: the header ${sticky ? "sticks on a short screen" : "scrolls away"}`);
     }

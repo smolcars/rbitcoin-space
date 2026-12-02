@@ -84,6 +84,8 @@ export function Header(props: {
       seen.disconnect();
       cancelAnimationFrame(frame);
       document.removeEventListener("focusin", clear);
+      // A page without the header (the TV view) keeps nothing clear for it.
+      root.style.removeProperty("--header-h");
     };
   });
 

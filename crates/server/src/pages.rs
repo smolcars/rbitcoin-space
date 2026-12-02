@@ -288,6 +288,12 @@ impl Pages {
                     "Transactions replaced on {on}'s mempool, newest first: what replaced what, how much the fee rate rose, and which was mined, live."
                 ),
             },
+            [_, Some("tv"), None, None] => Head {
+                title: "TV view".into(),
+                description: format!(
+                    "{on}'s blocks, mempool and fees on one screen, for a wall display, live."
+                ),
+            },
             [_, Some("fees"), Some("score"), None] => Head {
                 title: "Fee track record".into(),
                 description: format!(

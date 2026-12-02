@@ -807,6 +807,38 @@ VTXO (to its page)   Amount, BTC   Status                      Expires
 
 - **The figures count this page only,** and say so when there are more; one page's figures are exact. Status is the VTXO page's words and icons. Its states are a few words each: not an Arkade address, a Bark address (its VTXOs cannot be listed), an unknown Ark address version, an address for another network, another Arkade server's, no VTXOs.
 
+### TV view (not in the prototype)
+
+```text
+┌ (test networks: the band) ────────────────────────────────────────────────────────────┐
+│ ▣ rbitcoin.space  Mainnet                                              ● Live   15:42 │
+├ strip (sunken) ──────────────────────────────┬────────────────────────────────────────┤
+│ Projected from the mempool                   ┆ Mined                                  │
+│ [+14][~30m][~20m][Next]                      ┆ [975612][975611][975610] …             │
+├──────────────────────────────────────────────┼────────────────────────────────────────┤
+│ Fee to pay now                               ┆ Mempool, from 0.15 sat/vB up, back 2 h │
+│ ┌Any wait┐┌In an hour┐┌30 min┐┌Next block┐   ┆ 26.40 MvB below 0.15 sat/vB not drawn  │
+│ │  0.14  ││   0.22   ││ 0.27 ││   3.29   │   ┆ 31.77 MvB now ▓▓▓▓▓▓▓▒▒▒▒▒▒▒░░░░░░     │
+│ Waiting in the mempool                       ┆ ▓▓▓▓▓▓▓▓▓▓▓▓▓▒▒▒▒▒▒▒▒▒▒▒░░░░░░░░░░     │
+│ 74 179       31.77 MvB        902 vB/s       ┆ |     |      |       |      |   |      │
+│ [▒▒▒▒▒▒▓▓▓▓██]  Most at 0.12–0.15: 52%       ┆ now   30 min ago  1 h ago …  2 h ago   │
+├──────────────────────────────────────────────┼────────────────────┬───────────────────┤
+│ Since the last block  4 min 12 s             │ Difficulty  ↑ Up   │ Halving  in 1 y   │
+│ Block 975 612, AntPool                       │ in 4 days ▬▬▬▭▭    │ 3.125 → 1.5625 ▬▭ │
+└──────────────────────────────────────────────┴────────────────────┴───────────────────┘
+```
+
+`/tv` on each network: the page for a wall screen, read from across a room. No header, nav or footer (the route's `bare` flag, [`FRONTEND.md`](FRONTEND.md#routing)); a test network keeps its band, and the skip link stays. The way in is the command palette's "TV view", for the network on screen; the home page does not link to it.
+
+- **One line splits time.** The strip's "now" line runs on down the page to the rail, at about two fifths of the width. Left of it is what waits: the projected tiles, the fee to pay now with its answers large, and the mempool (transactions, size and how many blocks it would fill, the arrival rate over the last ten recorded minutes, and the band bar with its largest band in words, as on the home page). Right of it is what happened: the mined tiles with their pools, then the mempool's last two hours.
+- **The history is mirrored.** "Now" is at the chart's left edge, on the line, and the past runs right, the way the mined tiles above it do, so one direction means older across the whole right half. Stacked fee layers, cheapest at the bottom, as on the mempool history page; a short tick under the axis for each minute a block took transactions out; the newest total labelled at the now edge ("31.7 MvB now"); the time before the record began hatched, never drawn as an empty mempool.
+- **It starts where the slab ends.** The chart draws from the band the mempool history page's "From X up" would offer for the newest point (where nine tenths of it lie below), so the block-by-block clearing above a cheap slab shows, and the head says what is left out ("26.40 MvB below 0.15 sat/vB not drawn"). With no such slab it draws everything and says nothing. The choice is made again with each answer, so it can move a band as the mempool does.
+- **Honest in place of a drawing.** With the mempool not tracked, no history kept (a server without a data directory), the history failing, or fewer than two minutes recorded, the chart's box says so in words; it never draws zeros. With the mempool off, the strip keeps its single "Next block" tile and "Waiting in the mempool" says it is not tracked. A fee level the server calls `unavailable` shows "–", never a number.
+- **The rail** across the foot: the time since the newest block, ticking in seconds ("4 min 12 s"; a block timed ahead of the screen's clock reads "just now", and the figure's title says the miner sets that time), with its height and miner; the difficulty adjustment's expected change, when, the period so far and a thin bar (on regtest, that it never adjusts); the halving's time to it, the subsidy from and to, its height and a bar (regtest halves every 150 blocks). Bars grow by a transform.
+- **The bar** at the top: the logo and the site's name (a link home), the network's name, the live indicator (the strip's own is left out, its announcements kept: "Node not answering" when the server has lost its node) and a local clock to the minute.
+- **A 16:9 stage that fills the screen.** On a landscape screen at least 75em wide the stage is 96 × 54 rem and the root's size is set so it fills the screen less the band: 20 px a rem at 1920 × 1080, 40 at 3840 × 2160. A screen of another shape shows the sunken surface round the stage. The size comes back to the reader's own the moment the page is left. The strip fills its width there without scrolling: four projected tiles and as many mined as fit, no edge fades and no "← Now" (`fit` on `BlockStrip`); the new-block sequence plays as everywhere.
+- **Narrower, portrait, or larger text,** the view is one column that scrolls down: the bar, the strip scrolling sideways as on the home page, the fees, the mempool, the chart and the rail. The 75em test is in the reader's text size, so a larger default stacks the view rather than shrinking their text to a stage.
+
 ## Plain CSS or a utility framework
 
 **Decision: plain CSS with custom properties.** The lean holds.

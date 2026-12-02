@@ -634,3 +634,49 @@
     text-align: center;
   }
 }
+
+@layer components {
+  /* ---------- A strip that fits its page (the TV view) ---------- */
+  /* Where its four projected tiles and six mined ones fit, it stands still: no scrolling, no edge
+     fades, the "now" line at a fixed place that the page's layout continues below the strip, and
+     the head laid out on the same line. Narrower, it scrolls as every strip does. */
+  .block-strip--fit {
+    container-type: inline-size;
+  }
+  @container (min-width: 90rem) {
+    .block-strip--fit .block-strip__head {
+      max-width: none;
+    }
+    /* The section keeps its name for a screen reader; the keys say what each side is. */
+    .block-strip--fit .block-strip__title {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    /* Each key over its own side: "Mined" over the first mined tile. */
+    .block-strip--fit .block-strip__legend {
+      flex: 1;
+      display: grid;
+      grid-template-columns: calc(4 * var(--tile-w) + 3 * var(--tile-gap)) 1fr;
+      column-gap: calc(3.2 * var(--tile-gap) + 2px);
+      margin-right: 0;
+    }
+    .block-strip--fit .block-strip__scroller {
+      overflow-x: clip;
+      mask-image: none;
+    }
+    .block-strip--fit .block-strip__scroller[data-grab] {
+      cursor: auto;
+    }
+    .block-strip--fit .block-strip__track {
+      margin-inline: 0;
+    }
+    /* Down to the strip's lower edge, where the page carries the line on. */
+    .block-strip--fit .block-strip__now {
+      margin-bottom: calc(-1 * (var(--space-2) + var(--space-5)));
+    }
+  }
+}

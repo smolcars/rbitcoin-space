@@ -129,4 +129,6 @@ export const paths = {
   timestamp: () => "/timestamp",
   /** Recent replacements, newest first; only those that replaced without signalling when asked. */
   rbf: (fullRbf = false) => (fullRbf ? "/rbf?view=full-rbf" : "/rbf"),
+  /** The full-screen view for a wall screen. */
+  tv: () => "/tv",
 };

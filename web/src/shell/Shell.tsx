@@ -1,4 +1,4 @@
-import { useLocation, useNavigate } from "@solidjs/router";
+import { useLocation, useNavigate, useRouteMatches } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import {
   createEffect,
@@ -19,11 +19,20 @@ import { Footer } from "./Footer";
 import { Header } from "./Header";
 import "./Shell.css";
 
+declare module "@solidjs/router" {
+  interface RouteInfo {
+    /** The page fills the screen on its own (the TV view): no header and no footer. */
+    bare?: boolean;
+  }
+}
+
 /** The frame around every page: band, header, main and footer. The router's root component. */
 export function Shell(props: { children?: JSX.Element }) {
   const network = useNetwork();
   const location = useLocation();
   const navigate = useNavigate();
+  const matches = useRouteMatches();
+  const bare = () => matches().at(-1)?.route.info?.bare === true;
   const [config] = createRequest(() => true, readConfig);
   // Undefined until the server answers, so the switch keeps its full shape meanwhile.
   const networks = (): readonly Network[] | undefined => {
@@ -90,8 +99,14 @@ export function Shell(props: { children?: JSX.Element }) {
           </p>
         </div>
       </Show>
-      <Header networks={networks} ark={() => config()?.ark} lightning={() => config()?.lightning} />
-      <main id="main" class="site-main" tabindex="-1" ref={main}>
+      <Show when={!bare()}>
+        <Header
+          networks={networks}
+          ark={() => config()?.ark}
+          lightning={() => config()?.lightning}
+        />
+      </Show>
+      <main id="main" class={["site-main", { "site-main--bare": bare() }]} tabindex="-1" ref={main}>
         <Errored
           fallback={(error, reset) => {
             createEffect(() => location.pathname, reset, { defer: true });
@@ -113,7 +128,9 @@ export function Shell(props: { children?: JSX.Element }) {
           </Pending>
         </Errored>
       </main>
-      <Footer version={() => config()?.version} broadcast={() => config()?.broadcast} />
+      <Show when={!bare()}>
+        <Footer version={() => config()?.version} broadcast={() => config()?.broadcast} />
+      </Show>
     </>
   );
 }

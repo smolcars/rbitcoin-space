@@ -117,6 +117,13 @@ export function BlockStrip(props: {
   quiet?: boolean;
   /** The tile the page is about, outlined and tagged, and brought into view. */
   mark?: Accessor<StripMark | undefined>;
+  /**
+   * The strip fills its page's width (the TV view): where its four projected tiles and a few mined
+   * ones fit, it does not scroll, and its "now" line stands where the page's layout continues it.
+   */
+  fit?: boolean;
+  /** False when the page shows the live indicator itself; blocks are still announced. */
+  indicator?: boolean;
 }) {
   const now = useNow();
   const [shown, setShown] = createSignal<Block[]>();
@@ -881,7 +888,13 @@ export function BlockStrip(props: {
 
   return (
     <section
-      class={["block-strip", { "block-strip--marking": props.mark !== undefined }]}
+      class={[
+        "block-strip",
+        {
+          "block-strip--marking": props.mark !== undefined,
+          "block-strip--fit": props.fit === true,
+        },
+      ]}
       aria-labelledby="strip-title"
     >
       <div class="block-strip__head wrap">
@@ -914,7 +927,7 @@ export function BlockStrip(props: {
             <span aria-hidden="true">←</span> Now
           </button>
         </Show>
-        <Show when={!props.quiet}>
+        <Show when={!props.quiet && props.indicator !== false}>
           <LiveIndicator status={props.status} stale={props.stale} />
         </Show>
       </div>

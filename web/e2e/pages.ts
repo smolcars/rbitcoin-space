@@ -96,6 +96,11 @@ export const PAGES: SweptPage[] = [
     path: "/regtest/",
     ready: (p) => p.getByRole("list", { name: "Mined blocks, newest first" }).getByRole("link"),
   },
+  // The wall screen: no header or footer, the strip fitted to the stage.
+  {
+    path: "/regtest/tv",
+    ready: (p) => p.getByRole("region", { name: "Since the last block" }).getByText(/^Block /),
+  },
   { path: "/regtest/blocks", ready: (p) => p.getByRole("cell") },
   {
     path: `/regtest/block/${chain.blocks[106]}`,
