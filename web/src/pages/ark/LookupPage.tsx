@@ -41,11 +41,16 @@ export default function LookupPage() {
     verdict: verdict(list, await Promise.all(list.map((m) => ask(net, m, txid, vout, signal)))),
   }));
 
+  // The answer for the VTXO and network shown, never the one before while a new lookup runs.
+  const current = () => {
+    const a = answers.state === "ready" ? answers() : undefined;
+    return a && a.at === id() && a.net === network() ? a : undefined;
+  };
+
   createEffect(
-    () => [answers(), id()] as const,
+    () => [current(), id()] as const,
     ([a, i]) => {
-      // Only an answer for the VTXO shown: the last one stays readable while a new ID is asked about.
-      if (a?.verdict.kind === "one" && i !== undefined && a.at === i) {
+      if (a?.verdict.kind === "one" && i !== undefined) {
         navigate(onNetwork(a.net, a.verdict.impl.page(i)), { replace: true });
       }
     },
@@ -65,7 +70,7 @@ export default function LookupPage() {
               <Match when={!config.loading && impls().length === 0}>
                 <Empty title="No Ark server is set up on this network" />
               </Match>
-              <Match when={answers.state === "ready" ? answers()?.verdict : undefined}>
+              <Match when={current()?.verdict}>
                 {(v) => (
                   <Switch>
                     <Match when={v().kind === "many" ? v() : undefined}>
@@ -73,7 +78,7 @@ export default function LookupPage() {
                     </Match>
                     <Match when={v().kind === "none" ? v() : undefined}>
                       {(none) => (
-                        <NotFound verdict={none()} all={answers()?.list ?? []} retry={refetch} />
+                        <NotFound verdict={none()} all={current()?.list ?? []} retry={refetch} />
                       )}
                     </Match>
                   </Switch>
