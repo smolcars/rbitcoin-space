@@ -47,12 +47,14 @@ export default function LookupPage() {
     };
   });
 
-  createEffect(answers, (a) => {
-    const i = id();
-    if (a?.verdict.kind === "one" && i !== undefined) {
-      navigate(onNetwork(a.net, a.verdict.impl.page(i)), { replace: true });
-    }
-  });
+  createEffect(
+    () => [answers(), id()] as const,
+    ([a, i]) => {
+      if (a?.verdict.kind === "one" && i !== undefined) {
+        navigate(onNetwork(a.net, a.verdict.impl.page(i)), { replace: true });
+      }
+    },
+  );
 
   return (
     <div class="wrap ark-lookup">

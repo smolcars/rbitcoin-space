@@ -38,11 +38,12 @@ function Home(props: { network: Network }) {
   // A new tip changes the mempool when it is polled: ask at once rather than at the next tick.
   // Only on a change of tip, not when the first list arrives.
   createEffect(
-    () => blocks.data()?.[0]?.id,
-    (tip, before) => {
-      if (before === undefined || tip === undefined) return;
-      if (live.polling.mempool()) live.mempool.refresh();
-      if (live.polling.recent()) live.recent.refresh();
+    () => [blocks.data()?.[0]?.id, live.polling.mempool(), live.polling.recent()] as const,
+    ([tip, mempool, recent], prev) => {
+      const before = prev?.[0];
+      if (before === undefined || tip === undefined || tip === before) return;
+      if (mempool) live.mempool.refresh();
+      if (recent) live.recent.refresh();
     },
   );
 

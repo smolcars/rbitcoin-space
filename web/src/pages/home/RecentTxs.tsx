@@ -64,26 +64,30 @@ const COLUMNS: Column<RecentTx | null>[] = [
  */
 export function RecentTxs(props: { feed: Feed<RecentTx[]> }) {
   const [list, setList] = createSignal<RecentTx[]>();
+  // What the list shows, mirrored for the effect that writes it: its own writes are no trigger.
+  let shown: RecentTx[] | undefined;
+  const show = (l: RecentTx[]) => {
+    shown = l;
+    setList(l);
+  };
   let queue: RecentTx[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   const step = () => {
     const [next, ...rest] = queue;
     queue = rest;
     timer = next ? setTimeout(step, PACE_MS) : undefined;
-    if (next)
-      setList((l) => [next, ...(l ?? []).filter((t) => t.txid !== next.txid)].slice(0, ROWS));
+    if (next) show([next, ...(shown ?? []).filter((t) => t.txid !== next.txid)].slice(0, ROWS));
   };
   createEffect(
     () => props.feed.data(),
     (incoming) => {
       if (!incoming) return;
-      const shown = list();
       // The first list, or one nobody is watching arrive, is shown as it is.
       if (!shown || document.hidden) {
         clearTimeout(timer);
         timer = undefined;
         queue = [];
-        setList(incoming.slice(0, ROWS));
+        show(incoming.slice(0, ROWS));
         return;
       }
       queue = enqueueTxs(shown, queue, incoming, ROWS);

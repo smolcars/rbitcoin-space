@@ -254,8 +254,13 @@ export default function BlocksPage() {
   // Each row's fee facts on its own request, two at a time, so an old page, whose blocks the server
   // must compute one by one, fills in row by row without spending the client's whole allowance at
   // once; busy replies (503, 429) are retried as they say.
-  const [facts, setFacts] = createSignal<ReadonlyMap<string, BlockSummary | "failed">>(new Map());
-  const put = (id: string, f: BlockSummary | "failed") => setFacts((m) => new Map([...m, [id, f]]));
+  // Mirrored, so the effect that fills it reads what it holds without running again on each row.
+  let held: ReadonlyMap<string, BlockSummary | "failed"> = new Map();
+  const [facts, setFacts] = createSignal(held);
+  const put = (id: string, f: BlockSummary | "failed") => {
+    held = new Map([...held, [id, f]]);
+    setFacts(held);
+  };
   const factsOf = (id: string): RowFacts => facts().get(id) ?? knownSummary(network(), id);
   const fetched = () => {
     const l = ready(blocks);
@@ -268,26 +273,28 @@ export default function BlocksPage() {
   };
   const table = columns(factsOf, parentOf);
 
-  createEffect(list, (rows) => {
-    const c = new AbortController();
-    const n = network();
-    const queue = (rows ?? [])
-      .map((b) => b.id)
-      .filter((id) => !knownSummary(n, id) && !(facts().get(id) instanceof Object));
-    const worker = async () => {
-      for (let id = queue.shift(); id !== undefined && !c.signal.aborted; id = queue.shift()) {
-        try {
-          // oxlint-disable-next-line no-await-in-loop -- one request at a time per worker
-          const found = await fetchSummaries(n, [id], c.signal);
-          put(id, found.get(id) ?? "failed");
-        } catch {
-          if (!c.signal.aborted) put(id, "failed");
+  createEffect(
+    () => [list(), network()] as const,
+    ([rows, n]) => {
+      const c = new AbortController();
+      const queue = (rows ?? [])
+        .map((b) => b.id)
+        .filter((id) => !knownSummary(n, id) && !(held.get(id) instanceof Object));
+      const worker = async () => {
+        for (let id = queue.shift(); id !== undefined && !c.signal.aborted; id = queue.shift()) {
+          try {
+            // oxlint-disable-next-line no-await-in-loop -- one request at a time per worker
+            const found = await fetchSummaries(n, [id], c.signal);
+            put(id, found.get(id) ?? "failed");
+          } catch {
+            if (!c.signal.aborted) put(id, "failed");
+          }
         }
-      }
-    };
-    for (let i = 0; i < IN_FLIGHT; i++) void worker();
-    return () => c.abort();
-  });
+      };
+      for (let i = 0; i < IN_FLIGHT; i++) void worker();
+      return () => c.abort();
+    },
+  );
   const tipHeight = () => {
     const t = Number(ready(tip));
     return Number.isSafeInteger(t) ? t : undefined;

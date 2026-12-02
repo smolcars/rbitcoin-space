@@ -42,15 +42,15 @@ const unreadable = () => new ApiError(200, "The server sent a reply that could n
 const failure = (e: unknown) => (isNoTable(e) ? new NoHistoryError() : e);
 
 /**
- * Runs `load` once for each new `key` (network and route): a key asked for again unchanged (a tab
- * switched back to) asks nothing new; `retry` does.
+ * Runs `load` with what `input` reads once for each new key (network and route) it names: a key
+ * asked for again unchanged (a tab switched back to) asks nothing new; `retry` does.
  */
-function onKey(key: () => string, load: () => void) {
+function onKey<K>(input: () => K, key: (k: K) => string, load: (k: K) => void) {
   let asked: string | undefined;
-  createEffect(key, (k) => {
-    if (k === asked) return;
-    asked = k;
-    load();
+  createEffect(input, (k) => {
+    if (key(k) === asked) return;
+    asked = key(k);
+    load(k);
   });
 }
 
@@ -70,11 +70,10 @@ export function createMiningData<T>(
   const [loading, setLoading] = createSignal(false);
   let controller: AbortController | undefined;
 
-  const load = () => {
+  const input = () => ({ n: network(), p: path() });
+  const load = ({ n, p }: { n: Network; p: string | undefined }) => {
     controller?.abort();
-    const p = path();
     if (p === undefined) return;
-    const n = network();
     const c = new AbortController();
     controller = c;
     setLoading(true);
@@ -98,14 +97,14 @@ export function createMiningData<T>(
     );
   };
 
-  onKey(() => `${network()} ${path() ?? ""}`, load);
+  onKey(input, ({ n, p }) => `${n} ${p ?? ""}`, load);
   onCleanup(() => controller?.abort());
   // A failure belongs to the route it came from: once another is asked for, it is not this one's.
   const error = () => {
     const f = failed();
     return f !== undefined && f.path === path() ? f.error : undefined;
   };
-  return { answer, error, loading, retry: load };
+  return { answer, error, loading, retry: () => load(input()) };
 }
 
 /** One side of a pair: its answer, or why it failed. */
@@ -159,11 +158,10 @@ export function createMiningPair<A, B>(
     return { ok: true, answer: { value: r.value.value, coverage: r.value.coverage, path } };
   };
 
-  const load = () => {
+  const input = () => ({ n: network(), r: routes() });
+  const load = ({ n, r }: { n: Network; r: { key: string; a: string; b: string } | undefined }) => {
     controller?.abort();
-    const r = routes();
     if (r === undefined) return;
-    const n = network();
     const c = new AbortController();
     controller = c;
     setLoading(true);
@@ -193,9 +191,9 @@ export function createMiningPair<A, B>(
     void run(1);
   };
 
-  onKey(() => `${network()} ${routes()?.key ?? ""}`, load);
+  onKey(input, ({ n, r }) => `${n} ${r?.key ?? ""}`, load);
   onCleanup(() => controller?.abort());
-  return { pair, loading, retry: load };
+  return { pair, loading, retry: () => load(input()) };
 }
 
 /**

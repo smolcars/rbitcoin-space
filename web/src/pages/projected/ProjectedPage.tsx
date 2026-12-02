@@ -205,9 +205,10 @@ function ProjectedView(props: { index: number }) {
   };
   const [announce, setAnnounce] = createSignal("");
   createEffect(
-    shown,
-    () => {
-      const c = told();
+    () => [shown(), told()] as const,
+    ([at, c], prev) => {
+      // Said when the moment is shown, not again when the change is merely read anew.
+      if (at === prev?.[0]) return;
       if (c) setAnnounce(sentence(c.change, index));
     },
     { defer: true },

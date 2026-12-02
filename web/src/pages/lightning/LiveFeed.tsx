@@ -67,13 +67,12 @@ export function LiveFeed(props: { network: Network }) {
   const [waiting, setWaiting] = createSignal(0);
   const [filter, setFilter] = createSignal<FeedFilter>("all");
   // Rows arriving by themselves are motion: under reduced motion the list waits to be asked.
-  const [held, setHeld] = createSignal(
-    globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches,
-  );
+  const reduced = globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const [held, setHeld] = createSignal(reduced);
   const [hover, setHover] = createSignal(false);
   const [focus, setFocus] = createSignal(false);
   const paused = () => held() || hover() || focus();
-  let isPaused = paused();
+  let isPaused = reduced;
   const status = useLiveStatus();
 
   const show = (events: FeedEvent[], more: number) => {

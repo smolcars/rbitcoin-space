@@ -422,8 +422,17 @@ export type ApiRequest<T> = [ApiResource<T>, { refetch: () => void }];
 /**
  * Asks `fetcher` whenever `source` changes to a truthy value, and on `refetch`. Each new ask aborts
  * the one it replaces, and the one in flight is aborted when the calling component unmounts. It
- * never suspends: pages show their frame at once and read `state` to fill each part.
+ * never suspends: pages show their frame at once and read `state` to fill each part. The fetcher
+ * starts inside an effect's callback, so it takes what it asks with from `source` (a tuple such as
+ * `[network(), txid]` is fine), never from a signal it reads itself before its first `await`.
  */
+const sameSource = (a: unknown, b: unknown): boolean =>
+  a === b ||
+  (Array.isArray(a) &&
+    Array.isArray(b) &&
+    a.length === b.length &&
+    a.every((v, i) => Object.is(v, b[i])));
+
 export function createRequest<S, T>(
   source: () => S | false | null | undefined,
   fetcher: (source: S, signal: AbortSignal) => T | Promise<T>,
@@ -433,8 +442,8 @@ export function createRequest<S, T>(
   const [state, setState] = createSignal<RequestState>("unresolved");
   const [asks, setAsks] = createSignal(0);
   // A memo, so a source that is worked out again to the same value asks nothing: effects run on
-  // every change to what they read, equal or not.
-  const key = createMemo(source);
+  // every change to what they read, equal or not. A tuple is the same when each part is.
+  const key = createMemo(source, { equals: sameSource });
   let answered = false;
   createEffect(
     () => {
