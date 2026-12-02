@@ -80,7 +80,7 @@ function Tv(props: { network: Network }) {
       <div class="tv__stage">
         <div class="tv-bar">
           <h1 class="visually-hidden">TV view</h1>
-          <Link class="brand tv-bar__brand" href={paths.home()}>
+          <Link class="brand tap tv-bar__brand" href={paths.home()}>
             <Logo />
             <span class="brand__word">{SITE_NAME}</span>
           </Link>

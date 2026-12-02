@@ -1,7 +1,6 @@
 // The rail across the foot of the TV view: the time since the last block, the difficulty
 // adjustment and the halving, each one figure over one line and a bar (docs/DESIGN.md "TV view").
 import { type Accessor, Show } from "solid-js";
-import { Amount } from "../../components/Amount";
 import { useNow } from "../../lib/clock";
 import {
   change,
@@ -16,7 +15,7 @@ import { groupDigits } from "../../lib/format";
 import { HALVING_INTERVAL, halvingAt, halvingDay, nextHalving, untilFar } from "../../lib/halving";
 import { NETWORK_NAMES, type Network } from "../../lib/network";
 import { knownSummary } from "../../lib/summary";
-import { sinceText, sinceTitle } from "./tv";
+import { sinceText, sinceTitle, subsidyText } from "./tv";
 
 /** A bar as long as a share, drawn with a transform so a change never moves the layout. */
 function Bar(props: { share: number | undefined }) {
@@ -147,8 +146,8 @@ function Halving(props: { network: Network; height: Accessor<number | undefined>
             </p>
             <p class="tv-rail__line num">
               <b>
-                <Amount sats={a().subsidy} /> <span aria-hidden="true">→</span>
-                <span class="visually-hidden">to</span> <Amount sats={a().next} />
+                {subsidyText(a().subsidy)} <span aria-hidden="true">→</span>
+                <span class="visually-hidden">to</span> {subsidyText(a().next)} BTC
               </b>{" "}
               at block {groupDigits(a().height)}
             </p>

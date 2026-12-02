@@ -13,6 +13,7 @@ import {
   floorNote,
   mirrored,
   sinceText,
+  subsidyText,
   VIEW,
 } from "./tv";
 
@@ -157,6 +158,13 @@ describe("the figures", () => {
     expect(agoLabel(0)).toBe("now");
     expect(agoLabel(1800)).toBe("30 min ago");
     expect(agoLabel(5400)).toBe("1 h 30 min ago");
+  });
+  it("writes a subsidy exactly, without trailing zeros", () => {
+    expect(subsidyText(312_500_000)).toBe("3.125");
+    expect(subsidyText(156_250_000)).toBe("1.5625");
+    expect(subsidyText(5_000_000_000)).toBe("50");
+    expect(subsidyText(1)).toBe("0.00000001");
+    expect(subsidyText(0)).toBe("0");
   });
   it("shows the clock to the minute", () => {
     expect(clockText(new Date(2026, 11, 2, 9, 5))).toBe("09:05");

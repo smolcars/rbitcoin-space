@@ -138,45 +138,48 @@ export function MempoolChart(props: { feed: HistoryFeed; off: Accessor<boolean> 
         {(f) => (
           <figure class="tv-chart">
             <div class="tv-chart__plot">
-              <For each={f().values} keyed={false}>
-                {(t) => <span class="tv-chart__grid" style={{ "--y": share(t().y) }} />}
-              </For>
-              <Show when={f().unrecorded}>
-                {(u) => (
-                  <span
-                    class="tv-chart__unrecorded"
-                    style={{ "--x0": share(u().x0), "--x1": share(u().x1) }}
-                  />
-                )}
-              </Show>
-              <svg
-                class="tv-chart__svg"
-                viewBox={`0 0 ${VIEW} ${VIEW}`}
-                preserveAspectRatio="none"
-                role="img"
-                aria-label={label()}
-              >
-                <For each={f().layers} keyed={(l) => l.band}>
-                  {(l) => (
-                    <path
-                      class="tv-chart__layer"
-                      d={l().d}
-                      style={{ "--band": `var(--fee-${Math.max(1, l().band + 1)})` }}
+              {/* The drawing; the value labels stand in the gutter at its right. */}
+              <div class="tv-chart__area">
+                <For each={f().values} keyed={false}>
+                  {(t) => <span class="tv-chart__grid" style={{ "--y": share(t().y) }} />}
+                </For>
+                <Show when={f().unrecorded}>
+                  {(u) => (
+                    <span
+                      class="tv-chart__unrecorded"
+                      style={{ "--x0": share(u().x0), "--x1": share(u().x1) }}
                     />
                   )}
-                </For>
-              </svg>
-              <Show when={f().latest}>
-                {(l) => (
-                  <p
-                    class="tv-chart__latest num"
-                    style={{ "--y": share(l().y) }}
-                    aria-hidden="true"
-                  >
-                    <b>{formatSize(l().total)}</b> now
-                  </p>
-                )}
-              </Show>
+                </Show>
+                <svg
+                  class="tv-chart__svg"
+                  viewBox={`0 0 ${VIEW} ${VIEW}`}
+                  preserveAspectRatio="none"
+                  role="img"
+                  aria-label={label()}
+                >
+                  <For each={f().layers} keyed={(l) => l.band}>
+                    {(l) => (
+                      <path
+                        class="tv-chart__layer"
+                        d={l().d}
+                        style={{ "--band": `var(--fee-${Math.max(1, l().band + 1)})` }}
+                      />
+                    )}
+                  </For>
+                </svg>
+                <Show when={f().latest}>
+                  {(l) => (
+                    <p
+                      class="tv-chart__latest num"
+                      style={{ "--y": share(l().y) }}
+                      aria-hidden="true"
+                    >
+                      <b>{formatSize(l().total)}</b> now
+                    </p>
+                  )}
+                </Show>
+              </div>
               <For each={f().values} keyed={false}>
                 {(t) => (
                   <span

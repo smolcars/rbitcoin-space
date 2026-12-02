@@ -17,6 +17,7 @@
   /* ---------- The bar ---------- */
   .tv-bar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2) var(--space-4);
     min-height: 3.6rem;
@@ -199,12 +200,18 @@
     min-height: 0;
     margin-top: var(--space-4);
   }
-  /* Room at the right for the value labels; "now" at the left edge, on the line. */
+  .tv-chart {
+    container-type: inline-size;
+  }
   .tv-chart__plot {
     position: relative;
     flex: 1;
     min-height: 14rem;
-    margin-right: 3.6rem;
+  }
+  /* The drawing, "now" at its left edge, on the line; the value labels in the gutter at its right. */
+  .tv-chart__area {
+    position: absolute;
+    inset: 0 3.6rem 0 0;
   }
   .tv-chart__svg {
     position: absolute;
@@ -224,9 +231,9 @@
   }
   .tv-chart__value {
     position: absolute;
-    left: 100%;
+    right: 0;
     top: calc(var(--y) * 100%);
-    translate: var(--space-2) -50%;
+    translate: 0 -50%;
     font-size: var(--text-xs);
     color: var(--color-text-muted);
     white-space: nowrap;
@@ -285,6 +292,12 @@
   .tv-chart__time--end {
     translate: -100% 0;
   }
+  /* Too narrow for five labels a reader can place: the axis names its ends. */
+  @container (max-width: 36rem) {
+    .tv-chart__time--middle {
+      display: none;
+    }
+  }
 
   /* ---------- The rail ---------- */
   .tv-rail {
@@ -292,10 +305,11 @@
     border-top: 1px solid var(--color-line);
     background: var(--color-surface);
   }
+  /* Each cell from the top, so the three labels share a line. */
   .tv-rail__cell {
     display: flex;
     flex-direction: column;
-    justify-content: center;
+    justify-content: flex-start;
     gap: 0.2rem;
     min-width: 0;
     padding: var(--space-3) max(var(--gutter), var(--safe-r)) var(--space-3)
@@ -411,11 +425,25 @@
     .tv-history {
       padding: var(--space-5) var(--gutter) var(--space-4) 0;
     }
-    .tv-history__head {
-      padding-left: var(--space-5);
+    /* Off the line, which the chart itself starts on. */
+    .tv-history__head,
+    .tv-history__empty {
+      margin-left: var(--space-5);
     }
     .tv-fees__rate .num {
       font-size: 3rem;
+    }
+    /* Drawn in px elsewhere: on the stage they grow with it, so a 4K screen shows them too. */
+    .tv .live-state {
+      font-size: var(--text-md);
+    }
+    .tv .live-state__icon {
+      width: 0.75rem;
+      height: 0.75rem;
+    }
+    .tv .block-strip__key::before {
+      width: 0.875rem;
+      height: 0.625rem;
     }
     .tv-chart__plot {
       min-height: 0;

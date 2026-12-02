@@ -114,6 +114,10 @@ export function sinceTitle(height: number, blockTime: number): string {
   return `Block ${groupDigits(height)} is timed ${recentMoment(blockTime)}. Its miner sets that time, so it can be off by minutes.`;
 }
 
+/** A subsidy in BTC, exact, without the trailing zeros a full amount carries: `3.125`, `50`. */
+export const subsidyText = (sats: number): string =>
+  (sats / 100_000_000).toFixed(8).replace(/\.?0+$/, "");
+
 /** The local time, to the minute: `15:42`. */
 export function clockText(date: Date): string {
   const two = (n: number) => String(n).padStart(2, "0");
