@@ -188,11 +188,13 @@ describe("the confirmation chime", () => {
   it("times the late start by elapsed time, whatever the wall clock does", async () => {
     activated(true);
     const { chime } = await load();
-    // The system clock jumps a minute ahead while the audio starts at once.
+    // The system clock jumps a minute ahead while the audio starts at once: no time elapses.
     const wall = vi.spyOn(Date, "now").mockReturnValueOnce(0).mockReturnValue(60_000);
+    const elapsed = vi.spyOn(performance, "now").mockReturnValue(0);
     chime();
     await flush();
     wall.mockRestore();
+    elapsed.mockRestore();
     expect(made[0]?.tones).toHaveLength(4);
   });
 
