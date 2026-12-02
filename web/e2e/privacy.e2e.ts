@@ -6,6 +6,7 @@
 import type { Page, Request } from "@playwright/test";
 import { axe } from "./axe";
 import { chain, expect, test } from "./fixtures";
+import { scrolled } from "./layout";
 import { MINER_SCRIPT, spending, spendingMany } from "./regtest";
 
 /** The scenario's P2WPKH address as a script. */
@@ -106,6 +107,9 @@ test("a transaction with findings: marks on its cards and what an observer can r
   await inputs.getByRole("link", { name: "Reused address" }).first().click();
   await expect(page.locator("#tx-inspector")).toHaveCount(0);
   await expect(page.locator("#pv-reuse")).toBeFocused();
+  // The finding glides to the middle; the reader moves on once it has arrived. Chromium 159 goes
+  // on gliding through a focus that moves the page, which left the cards crossing under the header.
+  await scrolled(page);
 
   // What it checks, from the keyboard.
   const checks = section.getByText("What this checks");

@@ -1819,6 +1819,14 @@
     }
   }
 
+  /* A phone at a larger text size: the field gives its hint the room its padding took, so the
+     whole of "Peer or channel id" shows at 20 px text on 320 px (Chromium 159 sets it wider). */
+  @media (max-width: 18em) {
+    .ln-node-input {
+      padding-inline: var(--space-1);
+    }
+  }
+
   /* Text at 200% on a phone: every box takes the width whole; names, keys and tags wrap in their
      own space, a unit may take the next line, and tables become labelled lists. */
   @media (max-width: 15em) {
@@ -1855,7 +1863,6 @@
        the page's size (global.css, so the browser never zooms into it); the hint takes a size of
        its own. */
     .ln-node-input {
-      padding-inline: var(--space-1);
       font-size: var(--text-xs);
     }
     .ln-node-input::placeholder {
