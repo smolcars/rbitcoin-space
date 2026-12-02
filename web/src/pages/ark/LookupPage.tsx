@@ -36,6 +36,7 @@ export default function LookupPage() {
   };
   const [answers, { refetch }] = createRequest(lookup, async ([net, txid, vout, list], signal) => ({
     net,
+    at: `${txid}:${vout}`,
     list,
     verdict: verdict(list, await Promise.all(list.map((m) => ask(net, m, txid, vout, signal)))),
   }));
@@ -43,7 +44,8 @@ export default function LookupPage() {
   createEffect(
     () => [answers(), id()] as const,
     ([a, i]) => {
-      if (a?.verdict.kind === "one" && i !== undefined) {
+      // Only an answer for the VTXO shown: the last one stays readable while a new ID is asked about.
+      if (a?.verdict.kind === "one" && i !== undefined && a.at === i) {
         navigate(onNetwork(a.net, a.verdict.impl.page(i)), { replace: true });
       }
     },
