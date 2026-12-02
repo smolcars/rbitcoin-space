@@ -299,32 +299,29 @@ test("a phone opens it from beside its search as a sheet, with what was typed", 
   expect((shrunk?.y ?? 0) + (shrunk?.height ?? 999)).toBeLessThanOrEqual(320);
 });
 
+/** The room the header search leaves its placeholder, in px: under zero, its words are cut. */
+const placeholderRoom = (page: Page) =>
+  page.getByRole("combobox", { name: "Search" }).evaluate((el) => {
+    const input = el as HTMLInputElement;
+    const s = getComputedStyle(input);
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) return 0;
+    ctx.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+    const space =
+      input.clientWidth - Number.parseFloat(s.paddingLeft) - Number.parseFloat(s.paddingRight);
+    return space - ctx.measureText(input.placeholder).width;
+  });
+
 // The hint shares the header search's cell: where there is no room for both, the hint gives way,
 // never the search's placeholder; it shows at some width on either side of the 65em break. Lightning and Ark on, so the sections take their most room.
 test("the hint never cuts the header search's placeholder", async ({ page }) => {
-  await page.route(/\/app\/config$/, async (route) => {
-    const response = await route.fetch();
-    const config = (await response.json()) as Record<string, unknown>;
-    await route.fulfill({
-      response,
-      json: { ...config, lightning: ["regtest"], ark: { regtest: ["bark"] } },
-    });
-  });
+  await everySection(page);
   await page.goto("/regtest/blocks");
   await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(5);
   const cut: string[] = [];
   for (let width = 641; width <= 1600; width += 23) {
     await page.setViewportSize({ width, height: 800 });
-    const room = await page.getByRole("combobox", { name: "Search" }).evaluate((el) => {
-      const input = el as HTMLInputElement;
-      const s = getComputedStyle(input);
-      const ctx = document.createElement("canvas").getContext("2d");
-      if (!ctx) return 0;
-      ctx.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
-      const space =
-        input.clientWidth - Number.parseFloat(s.paddingLeft) - Number.parseFloat(s.paddingRight);
-      return space - ctx.measureText(input.placeholder).width;
-    });
+    const room = await placeholderRoom(page);
     // Where the hint is hidden the field is as it was before it (at 1,055 px it is 3 px short of
     // its words with every section on, hint or not): only the hint's own cost is held here.
     const hinted = await page.locator(".palette-hint").isVisible();
@@ -336,6 +333,34 @@ test("the hint never cuts the header search's placeholder", async ({ page }) => 
     await expect(page.locator(".palette-hint")).toBeVisible();
   }
 });
+
+// At a larger text size the header's breakpoints move with it, in em: the hint's ranges start
+// where they end, so it never shows a pixel past one, where the header has just changed layout.
+for (const text of [20, 24]) {
+  test(`at ${text} px text, the hint never cuts the placeholder either side of a breakpoint`, async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "only Chromium lets a test set the browser's text size");
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setFontSizes", {
+      fontSizes: { standard: text, fixed: Math.round((text * 13) / 16) },
+    });
+    await everySection(page);
+    await page.goto("/regtest/blocks");
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(5);
+    const cut: string[] = [];
+    for (const em of [40, 49, 65, 79.5])
+      for (const step of [-1, 1]) {
+        const width = Math.round(em * text) + step;
+        await page.setViewportSize({ width, height: 800 });
+        const room = await placeholderRoom(page);
+        const hinted = await page.locator(".palette-hint").isVisible();
+        if (hinted && room < 0) cut.push(`${width} px: ${Math.round(room)} px short`);
+      }
+    expect(cut).toStrictEqual([]);
+  });
+}
 
 /** Holds the answers to `pattern` until `release` is called; returns how many were asked. */
 async function hold(page: Page, pattern: RegExp, answer?: unknown) {
