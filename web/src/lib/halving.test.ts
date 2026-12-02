@@ -42,9 +42,10 @@ describe("nextHalving", () => {
     expect(nextHalving(10, 0)).toBeUndefined();
   });
 
-  it("reaches a subsidy of nothing in the last era", () => {
-    expect(nextHalving(150 * 63, 150)?.next).toBe(0);
-    expect(nextHalving(150 * 64, 150)?.subsidy).toBe(0);
+  it("counts down to the last sat, then to nothing", () => {
+    // 50 BTC is 33 bits of sats: era 32 pays 1 sat, era 33 none.
+    expect(nextHalving(210_000 * 32, 210_000)).toMatchObject({ subsidy: 1, next: 0 });
+    expect(nextHalving(210_000 * 33, 210_000)?.subsidy).toBe(0);
   });
 });
 

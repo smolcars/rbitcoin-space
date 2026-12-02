@@ -55,17 +55,14 @@ export function HalvingCountdown(props: {
           </p>
         }
       >
-        <figure
-          class="difficulty__period"
-          title="The date assumes one block every ten minutes from now."
-        >
+        <figure class="difficulty__period">
           <div class="difficulty__bar">
             <span
-              class={["difficulty__done halving__done", { "difficulty__done--loading": !h() }]}
+              class={["difficulty__done home-halving__done", { "difficulty__done--loading": !h() }]}
               style={{ "--p": String(progress()) }}
             />
           </div>
-          <figcaption class="difficulty__caption halving__caption">
+          <figcaption class="difficulty__caption home-halving__caption">
             <span class="num difficulty__count">
               <Show when={h()}>
                 {(a) => (
@@ -78,7 +75,7 @@ export function HalvingCountdown(props: {
             </span>
           </figcaption>
         </figure>
-        <dl class="difficulty__stats halving__stats" aria-busy={h() ? "false" : "true"}>
+        <dl class="difficulty__stats home-halving__stats" aria-busy={h() ? "false" : "true"}>
           <div class="difficulty__stat">
             <dt class="difficulty__label">New subsidy</dt>
             <dd class="difficulty__value">
@@ -86,7 +83,7 @@ export function HalvingCountdown(props: {
                 {(a) => (
                   <>
                     <Amount sats={a().next} wrap />
-                    <span class="halving__sub">
+                    <span class="home-halving__sub">
                       from <Amount sats={a().subsidy} wrap />
                     </span>
                   </>
@@ -101,18 +98,21 @@ export function HalvingCountdown(props: {
                 {(a) => (
                   <>
                     <span class="num">{groupDigits(a().remaining)}</span>
-                    <span class="halving__sub num">at block {groupDigits(a().height)}</span>
+                    <span class="home-halving__sub num">at block {groupDigits(a().height)}</span>
                   </>
                 )}
               </Show>
             </dd>
           </div>
-          <div class="difficulty__stat">
+          <div
+            class="difficulty__stat"
+            title="The date assumes one block every ten minutes from now."
+          >
             <dt class="difficulty__label">Expected</dt>
             <dd class="difficulty__value">
               <Show when={h()}>
-                <span class="num halving__day">{halvingDay(at())}</span>
-                <span class="halving__sub num">{untilFar(at(), now() * 1000)}</span>
+                <span class="num home-halving__day">{halvingDay(at())}</span>
+                <span class="home-halving__sub num">{untilFar(at(), now() * 1000)}</span>
               </Show>
             </dd>
           </div>
