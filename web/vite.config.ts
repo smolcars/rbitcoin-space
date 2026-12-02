@@ -44,6 +44,7 @@ export default defineConfig({
         test: {
           name: "dom",
           environment: "happy-dom",
+          setupFiles: ["src/solidStrict.setup.ts"],
           include: ["src/**/*.test.tsx", ...domUnitTests],
         },
       },
