@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What the page asked of the browser's audio. */
 let made: FakeContext[] = [];
+/** When set, the browser holds each `resume` until the test calls `release`. */
+let slow = false;
+let release = () => {};
 
 const nothing = () => undefined;
 const param = () => ({
@@ -31,6 +34,14 @@ class FakeContext {
   }
   // As in a browser, a change of state takes effect later, in the order it was asked for.
   resume() {
+    if (slow) {
+      return new Promise<void>((resolve) => {
+        release = () => {
+          this.state = "running";
+          resolve();
+        };
+      });
+    }
     return Promise.resolve().then(() => {
       this.state = "running";
     });
@@ -78,6 +89,7 @@ const flush = () =>
 
 beforeEach(() => {
   made = [];
+  slow = false;
   vi.stubGlobal("AudioContext", FakeContext);
   localStorage.clear();
   activated(false);
@@ -171,6 +183,28 @@ describe("the confirmation chime", () => {
     await flush();
     now.mockRestore();
     expect(made.flatMap((c) => c.tones)).toHaveLength(0);
+  });
+
+  it("rings out in full when the browser starts the audio late, and rests after", async () => {
+    activated(true);
+    // The browser starts the audio 1.9 s after it is asked: late, but within the deadline.
+    slow = true;
+    vi.useFakeTimers();
+    try {
+      const { chime } = await load();
+      chime();
+      await vi.advanceTimersByTimeAsync(1900);
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(made[0]?.tones).toHaveLength(4);
+      // Past where a timer from the asking would have cut it off, it still rings.
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(made[0]?.state).toBe("running");
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(made[0]?.state).toBe("suspended");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("lets the audio rest when the page stops waiting without a chime", async () => {

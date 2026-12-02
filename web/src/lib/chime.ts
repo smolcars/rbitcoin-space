@@ -121,26 +121,31 @@ function suspend(): void {
   if (ctx && ctx.state !== "closed") ctx.suspend().catch(() => undefined);
 }
 
+/** Keeps the audio awake for `ms` from now, then lets it rest: one timer, the newest wins. */
+function awake(ms: number): void {
+  if (rest !== undefined) clearTimeout(rest);
+  rest = setTimeout(() => {
+    rest = undefined;
+    suspend();
+  }, ms);
+}
+
 /** Plays the chime, once, if it is on and the browser allows a sound. */
 export function chime(): void {
   if (!enabled) return;
   const c = context();
   if (!c) return;
-  // Held awake from now, so a page that stops waiting as it confirms does not silence it.
-  if (rest !== undefined) clearTimeout(rest);
-  const lastAt = NOTES.at(-1)?.at ?? 0;
-  rest = setTimeout(
-    () => {
-      rest = undefined;
-      suspend();
-    },
-    (lastAt + RING_S + 0.5) * 1000,
-  );
+  // Awake while the browser starts the audio, so a page that stops waiting as it confirms does
+  // not silence it; a start that never comes lets it rest at the deadline.
+  awake(LATE_MS);
   // A browser can hold `resume` until the reader's next press, perhaps on another page by then.
   const asked = Date.now();
   c.resume().then(
     () => {
-      if (enabled && Date.now() - asked < LATE_MS) ring(c);
+      if (!enabled || Date.now() - asked >= LATE_MS) return;
+      ring(c);
+      // Awake from the first note to the last one's end, however late the start came.
+      awake(((NOTES.at(-1)?.at ?? 0) + RING_S + 0.5) * 1000);
     },
     () => undefined,
   );
