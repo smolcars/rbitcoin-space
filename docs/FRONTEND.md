@@ -744,7 +744,7 @@ const TxGrid = lazy(() => import("../../components/txgrid/TxGrid"));
 - **States.** `onState("drawn")` after the first frame; `"lost"` when the WebGL context is lost (the canvas hides; show your stand-in until `"drawn"` comes again on restore); `"unsupported"` when the browser has no WebGL2 (keep your stand-in and say why). Keep a stand-in in the frame until `"drawn"`.
 - **Accessibility.** The canvas is `role="img"` with `label` as its name, and is not focusable. Put the same transactions in a list beside it and pass the hovered or focused row's id as `highlight`.
 - **Lit and dimmed** (`lit`). Squares `lit` returns false for fade where they stand to `--txgrid-dim` (0.14 in light, 0.2 in dark, `TxGrid.css`), so the block keeps its shape and its fee hint; lit ones keep full colour and grow back into place, leaders first (under reduced motion they only fade). A new `lit` relights with no new layout (`Scene.relight`); a new `txs` lays out as before, each square carrying its alpha. While no more than a tenth of the squares are lit, a second draw call marks every lit square narrower than 5 CSS px: drawn again at least that wide, centred, in a ring of `--color-text`, so a few among thousands are found on a phone. More lit than that, the dimmed ones are the few and rings would only be noise.
-- **Measures.** It records `txgrid layout`, `txgrid relight` and `txgrid first frame` with `performance.measure`, for profiling and browser tests.
+- **Measures.** It records `txgrid rank` (the one sort of the transactions, which the layout reuses), `txgrid layout`, `txgrid relight` and `txgrid first frame` with `performance.measure`, for profiling and browser tests.
 
 ### Goggles
 
