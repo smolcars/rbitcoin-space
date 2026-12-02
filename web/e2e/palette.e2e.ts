@@ -630,7 +630,9 @@ test.describe("a date looked up just before UTC midnight", () => {
       });
     });
     await page.clock.install({ time: new Date("2026-11-19T23:58:55Z") });
-    await page.goto("/regtest/");
+    // Not the home page: a minute of clock with its fee topic not yet heard polls the fees route,
+    // which a node still starting answers 503, and that is no part of this.
+    await page.goto("/regtest/blocks");
     await shortcut(page);
     await field(page).fill("2026-11-19");
     await page.clock.runFor(1000);
