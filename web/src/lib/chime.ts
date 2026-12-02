@@ -139,10 +139,11 @@ export function chime(): void {
   // not silence it; a start that never comes lets it rest at the deadline.
   awake(LATE_MS);
   // A browser can hold `resume` until the reader's next press, perhaps on another page by then.
-  const asked = Date.now();
+  // Elapsed time, not the wall clock, which the system may set forward or back meanwhile.
+  const asked = performance.now();
   c.resume().then(
     () => {
-      if (!enabled || Date.now() - asked >= LATE_MS) return;
+      if (!enabled || performance.now() - asked >= LATE_MS) return;
       ring(c);
       // Awake from the first note to the last one's end, however late the start came.
       awake(((NOTES.at(-1)?.at ?? 0) + RING_S + 0.5) * 1000);

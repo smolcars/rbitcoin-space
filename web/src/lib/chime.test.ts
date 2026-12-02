@@ -178,11 +178,22 @@ describe("the confirmation chime", () => {
     activated(true);
     const { chime } = await load();
     // Asked at 0; the audio starts at 5 s, when the reader may be on another page.
-    const now = vi.spyOn(Date, "now").mockReturnValueOnce(0).mockReturnValue(5000);
+    const now = vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(5000);
     chime();
     await flush();
     now.mockRestore();
     expect(made.flatMap((c) => c.tones)).toHaveLength(0);
+  });
+
+  it("times the late start by elapsed time, whatever the wall clock does", async () => {
+    activated(true);
+    const { chime } = await load();
+    // The system clock jumps a minute ahead while the audio starts at once.
+    const wall = vi.spyOn(Date, "now").mockReturnValueOnce(0).mockReturnValue(60_000);
+    chime();
+    await flush();
+    wall.mockRestore();
+    expect(made[0]?.tones).toHaveLength(4);
   });
 
   it("rings out in full when the browser starts the audio late, and rests after", async () => {
