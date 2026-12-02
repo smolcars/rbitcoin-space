@@ -64,7 +64,11 @@ function Home(props: { network: Network }) {
         <FeePanel answer={fees} />
         <MempoolPanel feed={live.mempool} network={props.network} />
         <RecentTxs feed={live.recent} />
-        <DifficultyPanel network={props.network} tip={() => blocks.data()?.[0]?.id} />
+        <DifficultyPanel
+          network={props.network}
+          tip={() => blocks.data()?.[0]?.id}
+          height={() => blocks.data()?.[0]?.height}
+        />
         <Pending>
           <RecentReplacements network={props.network} class="home-rbf" />
         </Pending>

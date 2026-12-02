@@ -1,0 +1,111 @@
+import { type Accessor, Show } from "solid-js";
+import { Amount } from "../../components/Amount";
+import { useNow } from "../../lib/clock";
+import { groupDigits } from "../../lib/format";
+import {
+  eraPercent,
+  HALVING_INTERVAL,
+  halvingAt,
+  halvingDay,
+  nextHalving,
+  untilFar,
+} from "../../lib/halving";
+import type { Network } from "../../lib/network";
+
+/**
+ * The countdown to the next halving, from the strip's tip: how far through the interval the chain
+ * is, the subsidy it brings, the blocks left and when, at one block every ten minutes from now. It
+ * wears the difficulty adjustment's classes, so the two views read alike.
+ */
+export function HalvingCountdown(props: {
+  network: Network;
+  height: Accessor<number | undefined>;
+}) {
+  const now = useNow();
+  const h = () => {
+    const tip = props.height();
+    return tip === undefined ? undefined : nextHalving(tip, HALVING_INTERVAL[props.network]);
+  };
+  const progress = () => {
+    const a = h();
+    return a ? a.mined / a.interval : 0;
+  };
+  const at = () => {
+    const a = h();
+    return a ? halvingAt(a, now() * 1000) : Number.NaN;
+  };
+
+  return (
+    <Show
+      when={h()?.subsidy !== 0}
+      fallback={
+        <p class="difficulty__note">
+          Every block's subsidy has halved to nothing: miners are paid by fees alone, and there is
+          no halving left to count down to.
+        </p>
+      }
+    >
+      <figure
+        class="difficulty__period"
+        title="The date assumes one block every ten minutes from now."
+      >
+        <div class="difficulty__bar">
+          <span
+            class={["difficulty__done halving__done", { "difficulty__done--loading": !h() }]}
+            style={{ "--p": String(progress()) }}
+          />
+        </div>
+        <figcaption class="difficulty__caption">
+          <span class="num difficulty__count">
+            <Show when={h()}>
+              {(a) => (
+                <>
+                  {groupDigits(a().mined)} of {groupDigits(a().interval)} blocks · {eraPercent(a())}
+                </>
+              )}
+            </Show>
+          </span>
+        </figcaption>
+      </figure>
+      <dl class="difficulty__stats halving__stats" aria-busy={h() ? "false" : "true"}>
+        <div class="difficulty__stat">
+          <dt class="difficulty__label">New subsidy</dt>
+          <dd class="difficulty__value">
+            <Show when={h()}>
+              {(a) => (
+                <>
+                  <Amount sats={a().next} />
+                  <span class="halving__sub">
+                    from <Amount sats={a().subsidy} />
+                  </span>
+                </>
+              )}
+            </Show>
+          </dd>
+        </div>
+        <div class="difficulty__stat">
+          <dt class="difficulty__label">Blocks left</dt>
+          <dd class="difficulty__value">
+            <Show when={h()}>
+              {(a) => (
+                <>
+                  <span class="num">{groupDigits(a().remaining)}</span>
+                  <span class="halving__sub num">at block {groupDigits(a().height)}</span>
+                </>
+              )}
+            </Show>
+          </dd>
+        </div>
+        <div class="difficulty__stat">
+          <dt class="difficulty__label">Expected</dt>
+          <dd class="difficulty__value">
+            <Show when={h()}>
+              <span class="num halving__day">{halvingDay(at())}</span>
+              <span class="halving__sub num">{untilFar(at(), now() * 1000)}</span>
+            </Show>
+          </dd>
+        </div>
+      </dl>
+    </Show>
+  );
+}

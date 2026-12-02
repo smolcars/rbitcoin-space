@@ -447,6 +447,68 @@
   .home-difficulty .difficulty__count {
     min-height: 0;
   }
+  /* Difficulty or halving, a segmented switch in the panel's head as on the mining page. */
+  .home-switch {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius-m);
+    background: var(--color-surface-sunken);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .home-switch__item {
+    min-height: 28px;
+    padding: 0 var(--space-3);
+    border: 0;
+    border-radius: calc(var(--radius-m) - 2px);
+    background: none;
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-medium);
+    color: var(--color-text-muted);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  @media (hover: hover) {
+    .home-switch__item:hover {
+      color: var(--color-text);
+    }
+  }
+  .home-switch__item[aria-pressed="true"] {
+    color: var(--color-text);
+    background: var(--color-surface);
+    box-shadow:
+      0 0 0 1px var(--color-line-strong),
+      inset 0 -2px 0 var(--color-accent);
+  }
+  .home-switch__item:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 1px;
+  }
+  /* The era mined so far, in the main series colour: it measures blocks, not fees. */
+  .home-difficulty .halving__done {
+    background: var(--series-1);
+  }
+  /* Unlike the difficulty's, the halving's sub-lines are seen: the date and the old subsidy. */
+  .halving__sub {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-regular);
+    letter-spacing: 0;
+    line-height: 1.5;
+    color: var(--color-text-muted);
+  }
+  /* An exact subsidy is wider than a third of a half-width panel: each figure keeps its own width,
+     and those that do not fit go to the next row. */
+  .halving__stats {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .halving__stats > * {
+    flex: 1 0 auto;
+  }
+  .halving__day {
+    white-space: nowrap;
+  }
   .home-difficulty .difficulty__value {
     min-height: calc(var(--text-xl) * 1.3);
   }

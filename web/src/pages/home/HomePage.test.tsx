@@ -798,6 +798,42 @@ describe("the difficulty adjustment", () => {
   });
 });
 
+describe("the halving countdown", () => {
+  const press = (el: HTMLElement, label: string) =>
+    [...el.querySelectorAll<HTMLButtonElement>(".home-switch__item")]
+      .find((b) => b.textContent === label)
+      ?.click();
+
+  it("switches the panel to the next halving, from the strip's tip, and back", async () => {
+    const { el } = await open();
+    const panel = () => el.querySelector(".home-difficulty") as HTMLElement;
+    const tip = Number(tileHeights(el)[0]);
+    press(panel(), "Halving");
+    try {
+      await waitFor(() =>
+        expect(panel().querySelector("h2")?.textContent).toBe("Halving countdown"),
+      );
+      // Regtest halves every 150 blocks: block 150 pays 25 BTC, down from 50.
+      const text = panel().textContent ?? "";
+      expect(text).toContain(`${tip} of 150 blocks`);
+      expect(text).toContain(`${150 - tip}`);
+      expect(text).toContain("at block 150");
+      expect(text).toContain("25.00");
+      expect(text).toContain("from 50.00");
+      expect(text).toMatch(/in \d+ h( \d+ min)?/);
+      expect(panel().querySelector('.home-switch__item[aria-pressed="true"]')?.textContent).toBe(
+        "Halving",
+      );
+    } finally {
+      press(panel(), "Difficulty");
+    }
+    await waitFor(() =>
+      expect(panel().querySelector("h2")?.textContent).toBe("Difficulty adjustment"),
+    );
+    expect(panel().textContent).toContain("Regtest never adjusts its difficulty");
+  });
+});
+
 /** A `projected` message on `tip`: eight blocks, the next first, rates in sat per 1,000 vB. */
 function projectedMsg(tip: number, blocks = 8, txs = 3000, stale = false) {
   const block = (i: number) => ({
