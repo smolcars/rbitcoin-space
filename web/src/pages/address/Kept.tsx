@@ -266,6 +266,7 @@ export function AddingUp(props: { ledger: Ledger }) {
   const now = useNow();
   // The seconds the server reported, counted on from when the page heard them.
   const heard = createMemo(() => {
+    // oxlint-disable-next-line typescript/no-meaningless-void-operator -- read only to track it
     void props.ledger;
     return untrack(now);
   });
