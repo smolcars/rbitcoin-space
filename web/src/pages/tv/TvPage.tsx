@@ -14,6 +14,8 @@ import { useNetwork, usePageTitle } from "../../lib/page";
 import { SITE_NAME } from "../../lib/site";
 import { Logo } from "../../shell/Logo";
 import { createFees } from "../home/fees";
+import { KioskMode } from "./KioskMode";
+import { nudge } from "./kiosk";
 import { createHistory, MempoolChart } from "./MempoolChart";
 import { Rail } from "./Rail";
 import { createTvMempool } from "./live";
@@ -108,9 +110,20 @@ function Tv(props: { network: Network; stage: Accessor<boolean> }) {
     },
   );
 
+  // Each block shifts the stage a pixel or two against burn-in: a jump, not a movement.
+  const [blocksSeen, setBlocksSeen] = createSignal(0);
+  createEffect(tip, (at, before) => {
+    if (before !== undefined && at !== undefined && at !== before) setBlocksSeen((n) => n + 1);
+  });
+  const offset = () => nudge(blocksSeen());
+
   return (
     <div class={["tv", { "tv--stage": props.stage() }]}>
-      <div class="tv__stage">
+      <KioskMode network={props.network} tip={tip} />
+      <div
+        class="tv__stage"
+        style={{ "--tv-nudge-x": `${offset()[0]}px`, "--tv-nudge-y": `${offset()[1]}px` }}
+      >
         <div class="tv-bar">
           <h1 class="visually-hidden">TV view</h1>
           <Link class="brand tap tv-bar__brand" href={paths.home()}>

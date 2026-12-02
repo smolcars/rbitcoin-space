@@ -9,9 +9,70 @@
   .tv__stage {
     display: flex;
     flex-direction: column;
+    /* The burn-in nudge (KioskMode): a jump of a pixel or two at each block, never animated. */
+    transform: translate(var(--tv-nudge-x, 0), var(--tv-nudge-y, 0));
   }
   .tv__now {
     display: none;
+  }
+
+  /* ---------- Kiosk: the cursor and the controls ---------- */
+  :root.tv-cursorless,
+  :root.tv-cursorless * {
+    cursor: none;
+  }
+  /* On the raised surface, shown on input and gone 3 s after it; sized in rem so it grows with
+     the stage, 44 px at a phone's 16 px. A row that takes one more button as it is. */
+  .tv-controls {
+    position: fixed;
+    z-index: var(--z-header);
+    inset-inline: 0;
+    bottom: max(var(--space-4), env(safe-area-inset-bottom, 0px));
+    width: fit-content;
+    max-width: calc(100% - 2 * var(--gutter));
+    margin-inline: auto;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-1);
+    padding: var(--space-1);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-l);
+    background: var(--color-surface-raised);
+    box-shadow: var(--shadow-pop);
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      opacity var(--dur-fade) var(--ease-out),
+      visibility 0s linear var(--dur-fade);
+  }
+  .tv-controls--shown {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity var(--dur-fade) var(--ease-out);
+  }
+  .tv-controls .btn {
+    min-height: 2.75rem;
+    white-space: nowrap;
+    padding-inline: var(--space-3) var(--space-4);
+  }
+  .tv-controls svg {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+  .tv-controls .btn svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+  }
+  /* The site's theme toggle, drawn as big as the buttons beside it. */
+  .tv-controls .icon-btn {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+  .tv-controls .icon-btn::before {
+    inset: 0;
+    border-color: var(--color-line-strong);
   }
 
   /* ---------- The bar ---------- */
@@ -425,6 +486,17 @@
     place-items: center;
     /* Round a stage on a screen of another shape. */
     background: var(--color-surface-sunken);
+  }
+  /* The controls in the middle of the stage's own bar, which holds nothing there: the stage is
+     centred in the view, so its top is half its height above the view's middle. */
+  .tv--stage {
+    position: relative;
+  }
+  .tv--stage .tv-controls {
+    position: absolute;
+    top: calc(50% - 27rem + 1.8rem);
+    bottom: auto;
+    translate: 0 -50%;
   }
   .tv--stage .tv__stage {
     width: 96rem;
