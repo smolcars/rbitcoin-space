@@ -483,6 +483,12 @@
       0 0 0 1px var(--color-line-strong),
       inset 0 -2px 0 var(--color-accent);
   }
+  /* A thumb's height of its own, so stacked choices never share a target (a .tap box would). */
+  @media (pointer: coarse) {
+    .home-switch__item {
+      min-height: var(--touch);
+    }
+  }
   .home-switch__item:focus-visible {
     outline: 2px solid var(--color-focus);
     outline-offset: 1px;

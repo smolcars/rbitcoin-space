@@ -34,7 +34,7 @@ export function DifficultyPanel(props: {
             {(v) => (
               <button
                 type="button"
-                class="home-switch__item tap"
+                class="home-switch__item"
                 aria-pressed={view() === v.id ? "true" : "false"}
                 onClick={() => {
                   lastView = v.id;
