@@ -1,7 +1,8 @@
 // Mounts components for tests, inside a router so links and network hooks work.
 import { createRouter, memoryHistory } from "@solidjs/router";
 import { type JSX, render } from "@solidjs/web";
-import { afterEach, vi } from "vitest";
+import { attribution } from "solid-js/attribution";
+import { afterAll, afterEach, beforeAll, vi } from "vitest";
 
 const mounted: (() => void)[] = [];
 afterEach(() => {
@@ -30,4 +31,28 @@ export function waitFor<T>(
   options?: { timeout?: number; interval?: number },
 ): Promise<T> {
   return vi.waitFor(fn, { interval: 2, ...options });
+}
+
+/**
+ * Turns on, for the calling file's tests, Solid's shape checks as `vite dev` runs them: a list
+ * that rebuilds rows equal to the ones it had (UNSTABLE_LIST_IDENTITY), an effect relaying a
+ * value a flush late (EFFECT_RELAY_TEAR). src/solidStrict.setup.ts fails a test on any finding.
+ * The checks that time the machine stay off: a unit test never passes on how fast it runs.
+ */
+export function shapeChecks(): void {
+  let release: (() => void) | undefined;
+
+  beforeAll(() => {
+    release = attribution.enable({
+      log: false,
+      hotRuns: false,
+      hotTime: false,
+      wastedRecompute: false,
+      waterfalls: false,
+      holds: false,
+      abandonedFlights: false,
+    });
+  });
+
+  afterAll(() => release?.());
 }

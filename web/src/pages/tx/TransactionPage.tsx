@@ -6,13 +6,14 @@ import {
   For,
   Match,
   onCleanup,
+  onSettled,
   Show,
   Switch,
   untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Amount, Sats } from "../../components/Amount";
-import type { StripMark } from "../../components/strip/mark";
+import { createMarkSlot, type OfferMark, type StripMark } from "../../components/strip/mark";
 import { PageStrip } from "../../components/strip/PageStrip";
 import { FeeRate } from "../../components/FeeRate";
 import { Note } from "../../components/Note";
@@ -98,7 +99,7 @@ export default function TransactionPage() {
   const id = () => (isTxid(params.txid) ? params.txid.toLowerCase() : null);
   usePageTitle(() => (id() ? `Transaction ${truncateMiddle(id() ?? "")}` : "Transaction"));
   // Where it is, on the block strip above the page: set by the page once it knows.
-  const [mark, setMark] = createSignal<StripMark>();
+  const [mark, offerMark] = createMarkSlot();
   return (
     <>
       <Show when={id()}>
@@ -110,7 +111,7 @@ export default function TransactionPage() {
           keyed
           fallback={<BadInput value={params.txid} />}
         >
-          {(key) => <TransactionView txid={key.slice(key.indexOf("/") + 1)} onMark={setMark} />}
+          {(key) => <TransactionView txid={key.slice(key.indexOf("/") + 1)} onMark={offerMark} />}
         </Show>
       </div>
     </>
@@ -145,7 +146,7 @@ function BadInput(props: { value: string }) {
 function TransactionView(props: {
   txid: string;
   /** Says where it is on the page's block strip, or nothing. */
-  onMark: (mark: StripMark | undefined) => void;
+  onMark: OfferMark;
 }) {
   const network = useNetwork();
   const [tx, { refetch }] = createApi<Transaction>(() => `/tx/${props.txid}`, { cached: true });
@@ -830,7 +831,7 @@ function Body(props: {
   spends: () => Outspend[] | null | undefined;
   spendsTip: () => ChainTip | undefined;
   /** Says where it is on the page's block strip, or nothing. */
-  onMark: (mark: StripMark | undefined) => void;
+  onMark: OfferMark;
   /** The height of the block that held it, when a reorganisation sent it back to the mempool. */
   reorged: number | undefined;
   /** What it replaced, as far as the server remembers. */
@@ -1107,36 +1108,31 @@ function Body(props: {
       : `${groupDigits(p.aheadTxs)} tx${p.aheadTxs === 1 ? "" : "s"} ahead`;
   // Where it is on the block strip above the page: its projected block, at its depth there in the
   // fee colour of the group it will be mined with, or its own block once mined.
-  createEffect(
-    (): StripMark | undefined => {
-      const st = status();
-      const subject = props.tx.txid;
-      if (confirmed() && st?.block_height !== undefined && st.block_hash !== undefined) {
-        const height = st.block_height;
-        return {
-          subject,
-          at: { height, hash: st.block_hash },
-          title: "This transaction",
-          // Counted from the strip's own tip, which moves on after the page stops following.
-          detail: (top: number) => confirmationsLine(Math.max(1, top - height + 1)),
-        };
-      }
-      const p = mempool()?.position;
-      if (!p || props.liveness === "off") return undefined;
+  const mark = createMemo((): StripMark | undefined => {
+    const st = status();
+    const subject = props.tx.txid;
+    if (confirmed() && st?.block_height !== undefined && st.block_hash !== undefined) {
+      const height = st.block_height;
       return {
         subject,
-        at: { projected: p.block },
-        aheadVsize: p.aheadVsize,
-        color: feeColor(p.effectiveRate),
+        at: { height, hash: st.block_hash },
         title: "This transaction",
-        detail: aheadShort(p),
+        // Counted from the strip's own tip, which moves on after the page stops following.
+        detail: (top: number) => confirmationsLine(Math.max(1, top - height + 1)),
       };
-    },
-    (mark) => {
-      props.onMark(mark);
-    },
-  );
-  onCleanup(() => props.onMark(undefined));
+    }
+    const p = mempool()?.position;
+    if (!p || props.liveness === "off") return undefined;
+    return {
+      subject,
+      at: { projected: p.block },
+      aheadVsize: p.aheadVsize,
+      color: feeColor(p.effectiveRate),
+      title: "This transaction",
+      detail: aheadShort(p),
+    };
+  });
+  onSettled(() => props.onMark(mark));
   /** Why there is no place in the queue to show, in a few words. */
   const unplaced = () =>
     props.liveness === "off"

@@ -49,21 +49,23 @@ export function FeePanel(props: { answer: () => FeeAnswer | null | undefined }) 
         }
       >
         <dl class="home-fees__list" aria-busy={props.answer() ? "false" : "true"}>
-          <For each={groups()}>
+          {/* By name: each answer is new objects for the same waits. */}
+          <For each={groups()} keyed={(g) => g.name}>
             {(g) => (
               <div
-                class={["home-fees__item", `home-fees__item--${placement(g.span, groups())}`]}
+                class={["home-fees__item", `home-fees__item--${placement(g().span, groups())}`]}
                 style={{
-                  "--span": String(g.span),
-                  "--band": band(g.rate) === undefined ? undefined : `var(--fee-${band(g.rate)})`,
+                  "--span": String(g().span),
+                  "--band":
+                    band(g().rate) === undefined ? undefined : `var(--fee-${band(g().rate)})`,
                 }}
               >
                 <dt>
-                  <span class="home-fees__name">{g.name}</span>
-                  <span class="home-fees__when">{g.when}</span>
+                  <span class="home-fees__name">{g().name}</span>
+                  <span class="home-fees__when">{g().when}</span>
                 </dt>
                 <dd class="home-fees__rate">
-                  <Show when={g.rate} fallback={<span class="muted">–</span>}>
+                  <Show when={g().rate} fallback={<span class="muted">–</span>}>
                     {(r) => (
                       <>
                         <span class="num">{formatFeeRateUp(r())}</span>
@@ -77,7 +79,7 @@ export function FeePanel(props: { answer: () => FeeAnswer | null | undefined }) 
                   <For each={BANDS}>
                     {(b) => (
                       <i
-                        class={["home-fees__step", { "home-fees__step--on": b === band(g.rate) }]}
+                        class={["home-fees__step", { "home-fees__step--on": b === band(g().rate) }]}
                         style={{ "--band": `var(--fee-${b})` }}
                       />
                     )}

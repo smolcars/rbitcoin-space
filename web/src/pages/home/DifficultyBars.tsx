@@ -132,23 +132,29 @@ export function DifficultyBars(props: {
         role="img"
         aria-label={barsSummary(bars(), perBar())}
       >
-        <For each={bars()}>
+        {/* By place: each new answer works out every bar afresh, and a bar is its slot. */}
+        <For each={bars()} keyed={false}>
           {(b, i) => {
-            const cut = offScale(b);
-            const h = b.average === undefined ? STUB : cut ? HEIGHT - CUT : height(b.average);
-            const tone =
-              b.average === undefined
+            const cut = () => offScale(b());
+            const h = () => {
+              const average = b().average;
+              return average === undefined ? STUB : cut() ? HEIGHT - CUT : height(average);
+            };
+            const tone = () => {
+              const average = b().average;
+              return average === undefined
                 ? "home-diffbars__slot"
-                : b.average < SPACING
+                : average < SPACING
                   ? "home-diffbars__bar home-diffbars__bar--fast"
                   : "home-diffbars__bar home-diffbars__bar--slow";
+            };
             return (
               <>
-                <rect class={tone} x={i() * SLOT} y={HEIGHT - h} width={BAR} height={h} />
+                <rect class={tone()} x={i * SLOT} y={HEIGHT - h()} width={BAR} height={h()} />
                 {/* Past the scale (always slower than ten minutes): cut short, a gap, and a cap of
                     its colour at the top. */}
-                {cut ? (
-                  <rect class="home-diffbars__cap" x={i() * SLOT} y={0} width={BAR} height={CAP} />
+                {cut() ? (
+                  <rect class="home-diffbars__cap" x={i * SLOT} y={0} width={BAR} height={CAP} />
                 ) : undefined}
               </>
             );

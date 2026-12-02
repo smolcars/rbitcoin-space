@@ -25,7 +25,7 @@ import { Link } from "../../components/Link";
 import { Note } from "../../components/Note";
 import { PoolName } from "../../components/PoolName";
 import { SectionHeader } from "../../components/SectionHeader";
-import type { StripMark } from "../../components/strip/mark";
+import { createMarkSlot, type OfferMark, type StripMark } from "../../components/strip/mark";
 import { PageStrip } from "../../components/strip/PageStrip";
 import { describeBands, Strata, strataLayers, strataTop } from "../../components/Strata";
 import { ErrorState } from "../../components/States";
@@ -112,7 +112,7 @@ export default function BlockPage() {
   };
   const heightError = () => (id()?.kind === "height" ? failed(byHeight) : undefined);
   // The block on the strip above the page, once the page knows it is on the best chain.
-  const [mark, setMark] = createSignal<StripMark>();
+  const [mark, offerMark] = createMarkSlot();
 
   return (
     <>
@@ -126,7 +126,7 @@ export default function BlockPage() {
         height={height()}
         heightError={heightError()}
         retry={() => byHeightCtl.refetch()}
-        onMark={setMark}
+        onMark={offerMark}
       />
     </>
   );
@@ -140,7 +140,7 @@ function BlockBody(props: {
   height: number | undefined;
   heightError: unknown;
   retry: () => void;
-  onMark: (mark: StripMark | undefined) => void;
+  onMark: OfferMark;
 }) {
   const id = () => props.id;
   const height = () => props.height;
@@ -272,7 +272,7 @@ function BlockView(props: {
   hash?: string | undefined;
   height?: number | undefined;
   /** Says where the block is on the page's block strip, or nothing. */
-  onMark: (mark: StripMark | undefined) => void;
+  onMark: OfferMark;
 }) {
   const network = useNetwork();
   const at = (suffix: string) => () => props.hash && `/block/${props.hash}${suffix}`;
@@ -438,28 +438,23 @@ function BlockView(props: {
   };
   // Marked on the strip while it is on the best chain: the strip shows only that chain, and a stale
   // block's height there is another block's.
-  createEffect(
-    (): StripMark | undefined => {
-      const blk = b();
-      if (!blk || s()?.in_best_chain !== true) return undefined;
-      const mined = blk.height;
-      return {
-        subject: blk.id,
-        at: { height: mined, hash: blk.id },
-        title: "This block",
-        current: true,
-        // Counted from the strip's own tip, so it moves on with the strip as blocks arrive.
-        detail: (tip: number) => {
-          const c = Math.max(1, tip - mined + 1);
-          return `${groupDigits(c)} confirmation${c === 1 ? "" : "s"}`;
-        },
-      };
-    },
-    (mark) => {
-      props.onMark(mark);
-    },
-  );
-  onCleanup(() => props.onMark(undefined));
+  const mark = createMemo((): StripMark | undefined => {
+    const blk = b();
+    if (!blk || s()?.in_best_chain !== true) return undefined;
+    const mined = blk.height;
+    return {
+      subject: blk.id,
+      at: { height: mined, hash: blk.id },
+      title: "This block",
+      current: true,
+      // Counted from the strip's own tip, so it moves on with the strip as blocks arrive.
+      detail: (tip: number) => {
+        const c = Math.max(1, tip - mined + 1);
+        return `${groupDigits(c)} confirmation${c === 1 ? "" : "s"}`;
+      },
+    };
+  });
+  onSettled(() => props.onMark(mark));
   const pageError = () => failed(block) ?? failed(status);
   const retry = () => {
     if (failed(block) !== undefined) blockCtl.refetch();

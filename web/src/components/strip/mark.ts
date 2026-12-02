@@ -1,5 +1,6 @@
 // What a page marks on the block strip: the tile its subject is in (docs/FRONTEND.md "The block
 // strip's past").
+import { type Accessor, createSignal } from "solid-js";
 import type { ProjectedTile } from "./projection";
 
 const MAX_WEIGHT = 4_000_000;
@@ -23,6 +24,23 @@ export interface StripMark {
   detail?: string | ((tip: number) => string);
   /** The tile is the page's own subject: its link is the current page. */
   current?: boolean;
+}
+
+/** Hands the page's body's mark to the strip above it; returns the hand-back for the body's end. */
+export type OfferMark = (source: Accessor<StripMark | undefined>) => () => void;
+
+/**
+ * The page's slot for the mark its body works out. The body offers its own accessor once, when it
+ * has settled, so the strip reads the mark where it is worked out: an effect copying each value
+ * across would leave the strip a flush behind the page. A body that goes takes only its own back.
+ */
+export function createMarkSlot(): [mark: Accessor<StripMark | undefined>, offer: OfferMark] {
+  const [source, setSource] = createSignal<Accessor<StripMark | undefined>>();
+  const offer: OfferMark = (s) => {
+    setSource(() => s);
+    return () => setSource((now) => (now === s ? undefined : now));
+  };
+  return [() => source()?.(), offer];
 }
 
 /** The projected tile holding block `block` of the projection: its own, or the last one. */

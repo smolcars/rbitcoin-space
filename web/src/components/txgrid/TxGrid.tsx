@@ -1,14 +1,14 @@
 // A block's transactions as packed squares, drawn with WebGL2 (docs/FRONTEND.md "Transaction
 // grid"). Loaded lazily: import it with `lazy()` so pages without a grid never fetch it.
 import { useNavigate } from "@solidjs/router";
-import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import { FEE_BANDS, formatSats, formatSize, MISSING, truncateMiddle } from "../../lib/format";
 import { onNetwork, paths } from "../../lib/network";
 import { useNetwork } from "../../lib/page";
 import { Amount } from "../Amount";
 import { FeeRate } from "../FeeRate";
 import { parseBezier, parseColor, type Paint, Renderer, type View } from "./gl";
-import { type GridTx, gridSize, hitTest, type Layout, layout, rateOf } from "./layout";
+import { type GridTx, gridSize, hitTest, type Layout, layout, rank, rateOf } from "./layout";
 import { type Motion, Scene } from "./scene";
 import "./TxGrid.css";
 
@@ -87,7 +87,19 @@ export default function TxGrid(props: TxGridProps) {
   /** Whether small lit squares are marked: see `RARE`. */
   let marks = false;
   const [geometry, setGeometry] = createSignal(0);
-  const [rankOf, setRankOf] = createSignal(new Map<number | string, number>());
+  // Each square's rank, the layout's order, from the transactions alone: what reads it agrees with
+  // them in the same flush, where a copy written by the layout's effect showed a frame behind.
+  const ranked = createMemo(() => {
+    const txs = props.txs;
+    const order = rank(txs);
+    const of = new Map<number | string, number>();
+    for (const [r, i] of order.entries()) {
+      const tx = txs[i];
+      if (tx) of.set(tx.id, r);
+    }
+    return { txs, order, of };
+  });
+  const rankOf = () => ranked().of;
   const [active, setActive] = createSignal<number | string>();
   const [touch, setTouch] = createSignal(false);
   // A lost context shows the browser's broken-canvas picture: hidden, so what is behind shows.
@@ -195,9 +207,6 @@ export default function TxGrid(props: TxGridProps) {
       lit ? (tx) => (lit(tx) ? 1 : d) : undefined,
     );
     marks = lit !== undefined && scene.lit <= scene.live * RARE;
-    const ranks = new Map<number | string, number>();
-    for (let r = 0; r < scene.live; r++) ranks.set(scene.ids[r] ?? r, r);
-    setRankOf(ranks);
     renderer.upload(scene.data);
     setGeometry((g) => g + 1);
     schedule();
@@ -335,9 +344,10 @@ export default function TxGrid(props: TxGridProps) {
     return r === -1 ? undefined : shown[current.order[r] ?? -1];
   };
   const byId = (id: number | string | undefined): GridTx | undefined => {
-    if (id === undefined || !current) return undefined;
-    const r = rankOf().get(id);
-    return r === undefined ? undefined : shown[current.order[r] ?? -1];
+    if (id === undefined) return undefined;
+    const { txs, order, of } = ranked();
+    const r = of.get(id);
+    return r === undefined ? undefined : txs[order[r] ?? -1];
   };
 
   let lookup = 0;
@@ -349,12 +359,14 @@ export default function TxGrid(props: TxGridProps) {
       return txid;
     });
   };
-  createEffect(active, (id) => {
-    clearTimeout(lookup);
-    const tx = byId(id);
-    // A short rest first, so sweeping across the grid does not ask for every square passed.
-    if (tx) lookup = window.setTimeout(() => void resolve(tx).catch(() => undefined), 90);
-  });
+  createEffect(
+    () => byId(active()),
+    (tx) => {
+      clearTimeout(lookup);
+      // A short rest first, so sweeping across the grid does not ask for every square passed.
+      if (tx) lookup = window.setTimeout(() => void resolve(tx).catch(() => undefined), 90);
+    },
+  );
   onCleanup(() => clearTimeout(lookup));
 
   const open = (tx: GridTx) => {

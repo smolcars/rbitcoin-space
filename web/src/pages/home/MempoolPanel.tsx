@@ -63,9 +63,12 @@ export function largestBand(bands: readonly FeeBandShare[]): FeeBandShare | unde
  * the largest band in words, which opens the share of every band that holds any: the figures are a tap or a key away,
  * never only in a hover title.
  */
-function WaitingBar(props: { bands: readonly FeeBandShare[] | undefined }) {
+export function WaitingBar(props: { bands: readonly FeeBandShare[] | undefined }) {
   const held = () => props.bands?.filter((b) => b.vsize > 0) ?? [];
-  const most = () => largestBand(held());
+  // The same band at the same share is the same line: a new answer alike rewrites nothing.
+  const most = createMemo(() => largestBand(held()), {
+    equals: (a, b) => a?.band === b?.band && a?.share === b?.share,
+  });
   return (
     <div class="home-stat home-waiting">
       <dt class="home-stat__label">Everything waiting, by fee</dt>
@@ -75,12 +78,13 @@ function WaitingBar(props: { bands: readonly FeeBandShare[] | undefined }) {
           role="img"
           aria-label={props.bands ? waitingLabel(props.bands) : "Loading"}
         >
-          <For each={held()}>
+          {/* By band: each answer is new objects for the same bands. */}
+          <For each={held()} keyed={(b) => b.band}>
             {(b) => (
               <span
                 class="home-waiting__band"
-                style={{ "--band": `var(--fee-${b.band})`, "flex-grow": String(b.share) }}
-                title={`${rangeLabel(b)} sat/vB: ${percent(b.share)}`}
+                style={{ "--band": `var(--fee-${b().band})`, "flex-grow": String(b().share) }}
+                title={`${rangeLabel(b())} sat/vB: ${percent(b().share)}`}
               />
             )}
           </For>
@@ -100,18 +104,18 @@ function WaitingBar(props: { bands: readonly FeeBandShare[] | undefined }) {
                 <span class="home-waiting__toggle">Bands waiting</span>
               </summary>
               <ul class="home-waiting__list">
-                <For each={held()}>
+                <For each={held()} keyed={(b) => b.band}>
                   {(b) => (
                     <li class="home-waiting__row">
                       <i
                         class="home-waiting__swatch"
-                        style={{ "--band": `var(--fee-${b.band})` }}
+                        style={{ "--band": `var(--fee-${b().band})` }}
                         aria-hidden="true"
                       />
                       <span>
-                        <span class="num">{rangeLabel(b)}</span> sat/vB
+                        <span class="num">{rangeLabel(b())}</span> sat/vB
                       </span>
-                      <span class="num">{percent(b.share)}</span>
+                      <span class="num">{percent(b().share)}</span>
                     </li>
                   )}
                 </For>
