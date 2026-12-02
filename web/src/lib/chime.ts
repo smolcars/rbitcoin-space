@@ -22,10 +22,19 @@ const [on, setOn] = createSignal(enabled);
 /** Whether the chime plays, for the page to draw: on unless the reader turned it off. */
 export { on as chimeOn };
 
-/** Turns the chime on or off here and on every transaction page after. */
-export function setChime(next: boolean): void {
+function apply(next: boolean): void {
   enabled = next;
   setOn(next);
+}
+
+// Turned on or off in another tab: that tab's transaction pages follow it at once.
+window.addEventListener("storage", (e) => {
+  if (e.key === KEY || e.key === null) apply(stored());
+});
+
+/** Turns the chime on or off here and on every transaction page after. */
+export function setChime(next: boolean): void {
+  apply(next);
   try {
     if (next) localStorage.removeItem(KEY);
     else localStorage.setItem(KEY, "off");
@@ -44,6 +53,8 @@ const NOTES = [
 const RING_S = 1.3;
 /** Loud enough to hear in another tab, never startling. */
 const PEAK = 0.16;
+/** A chime the browser lets start later than this is news no longer, and is dropped. */
+const LATE_MS = 2000;
 
 let ctx: AudioContext | undefined;
 let rest: ReturnType<typeof setTimeout> | undefined;
@@ -123,8 +134,12 @@ export function chime(): void {
     },
     (lastAt + RING_S + 0.5) * 1000,
   );
+  // A browser can hold `resume` until the reader's next press, perhaps on another page by then.
+  const asked = Date.now();
   c.resume().then(
-    () => ring(c),
+    () => {
+      if (enabled && Date.now() - asked < LATE_MS) ring(c);
+    },
     () => undefined,
   );
 }

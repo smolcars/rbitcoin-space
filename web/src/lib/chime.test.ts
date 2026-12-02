@@ -143,6 +143,32 @@ describe("the confirmation chime", () => {
     expect(made.flatMap((c) => c.tones)).toHaveLength(0);
   });
 
+  it("follows the chime turned off or on in another tab", async () => {
+    activated(true);
+    const { chime } = await load();
+    localStorage.setItem("chime", "off");
+    window.dispatchEvent(new StorageEvent("storage", { key: "chime" }));
+    chime();
+    await flush();
+    expect(made.flatMap((c) => c.tones)).toHaveLength(0);
+    localStorage.removeItem("chime");
+    window.dispatchEvent(new StorageEvent("storage", { key: "chime" }));
+    chime();
+    await flush();
+    expect(made.flatMap((c) => c.tones)).toHaveLength(4);
+  });
+
+  it("drops a chime the browser lets start only much later, as after the next press", async () => {
+    activated(true);
+    const { chime } = await load();
+    // Asked at 0; the audio starts at 5 s, when the reader may be on another page.
+    const now = vi.spyOn(Date, "now").mockReturnValueOnce(0).mockReturnValue(5000);
+    chime();
+    await flush();
+    now.mockRestore();
+    expect(made.flatMap((c) => c.tones)).toHaveLength(0);
+  });
+
   it("lets the audio rest when the page stops waiting without a chime", async () => {
     const { arm } = await load();
     const disarm = arm();
