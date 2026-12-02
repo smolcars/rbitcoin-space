@@ -56,7 +56,8 @@ export const halvingAt = (h: Halving, now: number): number => now + h.remaining 
 
 /** The share of the era mined, as a percentage to two decimals: `65.94%`. Never rounds up to 100. */
 export function eraPercent(h: Halving): string {
-  const hundredths = Math.floor((h.mined / h.interval) * 10_000);
+  // Multiplied first: an exact share such as 138 537 / 210 000 stays exact.
+  const hundredths = Math.floor((h.mined * 10_000) / h.interval);
   return `${(hundredths / 100).toFixed(2)}%`;
 }
 

@@ -22,6 +22,7 @@ export function DifficultyPanel(props: {
   network: Network;
   tip: Accessor<string | undefined>;
   height: Accessor<number | undefined>;
+  failed: Accessor<boolean>;
 }) {
   const [view, setView] = createSignal<View>(lastView);
   const title = () => VIEWS.find((v) => v.id === view())?.title ?? "";
@@ -56,7 +57,7 @@ export function DifficultyPanel(props: {
           />
         }
       >
-        <HalvingCountdown network={props.network} height={props.height} />
+        <HalvingCountdown network={props.network} height={props.height} failed={props.failed} />
       </Show>
     </section>
   );

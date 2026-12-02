@@ -504,7 +504,11 @@
     flex-wrap: wrap;
   }
   .halving__stats > * {
-    flex: 1 0 auto;
+    flex: 1 1 auto;
+  }
+  /* Longer than the difficulty's count: at a large text size it wraps between words. */
+  .home-difficulty .halving__caption {
+    white-space: normal;
   }
   .halving__day {
     white-space: nowrap;

@@ -68,6 +68,7 @@ function Home(props: { network: Network }) {
           network={props.network}
           tip={() => blocks.data()?.[0]?.id}
           height={() => blocks.data()?.[0]?.height}
+          failed={() => (blocks.data()?.length ?? 0) === 0 && blocks.error() !== undefined}
         />
         <Pending>
           <RecentReplacements network={props.network} class="home-rbf" />

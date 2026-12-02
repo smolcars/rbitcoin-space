@@ -334,6 +334,18 @@ test.describe("every page", () => {
   }
 });
 
+// The home page's other view: its exact subsidy and longer count reflow too.
+test("the home page's halving countdown reflows at large text sizes", async ({
+  page,
+  browserName,
+}) => {
+  await page.goto("/regtest/");
+  const panel = page.locator("section.home-difficulty");
+  await panel.getByRole("button", { name: "Halving" }).click();
+  await expect(panel.getByText(/at block/)).toBeVisible();
+  expect(await largeText(page, browserName)).toStrictEqual([]);
+});
+
 // The walk's ring check for a picture's controls: a stroke that is always there is no ring.
 test("an SVG control's ring is a focus-coloured stroke, not any stroke it always has", async ({
   page,

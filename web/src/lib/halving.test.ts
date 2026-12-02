@@ -24,6 +24,11 @@ describe("nextHalving", () => {
     expect(h && eraPercent(h)).toBe("0.00%");
   });
 
+  it("keeps a share that is exact to the hundredth", () => {
+    const h = nextHalving(978_537, 210_000);
+    expect(h && eraPercent(h)).toBe("65.97%");
+  });
+
   it("never rounds the share up to 100 on the last block before", () => {
     const h = nextHalving(1_049_999, 210_000);
     expect(h?.remaining).toBe(1);

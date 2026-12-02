@@ -832,6 +832,20 @@ describe("the halving countdown", () => {
     );
     expect(panel().textContent).toContain("Regtest never adjusts its difficulty");
   });
+
+  it("says there is no tip to count from when the strip cannot load the chain", async () => {
+    replies["/blocks"] = () => Response.json({ error: "upstream failed" }, { status: 502 });
+    const el = mount(() => <HomePage />, "/regtest/");
+    const panel = () => el.querySelector(".home-difficulty") as HTMLElement;
+    await waitFor(() => expect(panel()).not.toBeNull());
+    press(panel(), "Halving");
+    try {
+      await waitFor(() => expect(panel().textContent).toContain("no tip to count from"));
+      expect(panel().querySelector('[aria-busy="true"]')).toBeNull();
+    } finally {
+      press(panel(), "Difficulty");
+    }
+  });
 });
 
 /** A `projected` message on `tip`: eight blocks, the next first, rates in sat per 1,000 vB. */
