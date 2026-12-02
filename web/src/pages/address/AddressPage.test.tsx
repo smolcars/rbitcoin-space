@@ -1310,6 +1310,10 @@ describe("balance chart", () => {
     flush();
   };
   const summaries = () => calls.filter((c) => c.includes("/txs/summary"));
+  const drawn = (el: Element, selector: string) =>
+    [...el.querySelectorAll(`.address-balance ${selector}`)]
+      .map((p) => p.getAttribute("d") ?? "")
+      .join("");
 
   beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
@@ -1366,6 +1370,9 @@ describe("balance chart", () => {
     expect(text(el.querySelector(".chart__readout") as Element)).toContain(
       "0.00\u202F050\u202F000 BTC",
     );
+    // A whole history rose from nothing: its axis starts at zero, so its area is filled, faded.
+    expect(drawn(el, ".chart__area")).not.toBe("");
+    expect(el.querySelector("#address-balance-fade")).not.toBeNull();
     // One summary page held the whole history: nothing else was asked.
     expect(summaries()).toStrictEqual([`/api/address/${ME}/txs/summary`]);
     expect(calls.filter((c) => c.includes("asof"))).toStrictEqual([]);
@@ -1441,6 +1448,9 @@ describe("balance chart", () => {
     expect(chart.getAttribute("aria-valuetext")).toContain(
       `Balance 0.08\u202F980\u202F100 BTC, Block 9${NNBSP}801, Change no data`,
     );
+    // Its axis fits the data, far from zero: the line stands alone, with no area under it.
+    expect(drawn(el, ".chart__line")).not.toBe("");
+    expect(drawn(el, ".chart__area")).toBe("");
   });
 
   it("follows a new payment with one request, not the whole history again", async () => {

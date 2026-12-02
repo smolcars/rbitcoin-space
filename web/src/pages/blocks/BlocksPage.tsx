@@ -7,6 +7,7 @@ import { FeeRate } from "../../components/FeeRate";
 import { Hash } from "../../components/Hash";
 import { Link } from "../../components/Link";
 import { Note } from "../../components/Note";
+import { PoolName } from "../../components/PoolName";
 import { ErrorState } from "../../components/States";
 import { TimeAgo } from "../../components/Time";
 import { createApi, createRequest, fetchApi } from "../../lib/api";
@@ -122,7 +123,7 @@ const columns = (
       return m ? (
         <span class="blocks-minercell">
           <Link class="blocks-miner tap-line" href={paths.pool(m.slug)} title={m.name}>
-            {m.name}
+            <PoolName name={m.name} />
           </Link>
           {/* Not a control: it opens nothing of its own, and the block's page explains it. */}
           {f !== "failed" && f.sv2 === true && (

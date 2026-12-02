@@ -473,6 +473,17 @@ export default function Chart(props: ChartProps) {
     const sliver = props.gap === undefined ? 0 : 2;
     const yOf = (s: ChartSeries) => ((s.axis ?? "left") === "right" && yr ? yr : yl).scale;
     const floor = yl.scale(yl.scale.domain[0]);
+    const r = (v: number) => Math.round(v * 10) / 10;
+    // A step's last value held flat on to its `until`: the line, or with `base` its area down there.
+    const held = (s: ChartSeries, sy: (v: number) => number, base?: number) => {
+      const v = s.values.at(-1);
+      if (s.draw !== "step" && s.draw !== "step-area") return "";
+      if (s.until === undefined || s.until <= last || typeof v !== "number") return "";
+      const x1 = r(sx(s.until));
+      if (base === undefined) return `H${x1}`;
+      const x0 = r(sx(last));
+      return `M${x0} ${r(sy(v))}H${x1}V${r(sy(base))}H${x0}Z`;
+    };
     const time = timeTicks(domain[0], domain[1], Math.max(2, Math.floor((right - left) / 84)));
     // Too narrow for ticks a reader can place (a phone): the axis names its two ends instead.
     const ends = right - left < 420 ? endLabels(domain[0], domain[1], right - left) : undefined;
@@ -529,7 +540,7 @@ export default function Chart(props: ChartProps) {
               sliver,
               undefined,
               s.draw === "step-area",
-            )
+            ) + held(s, yOf(s), yOf(s).domain[0])
           : "",
       ),
       columns: series().flatMap((s) =>
@@ -559,9 +570,7 @@ export default function Chart(props: ChartProps) {
         s.draw === "columns"
           ? ""
           : linePath(xs, s.values, sx, yOf(s), gap, s.draw === "step" || s.draw === "step-area") +
-            (s.draw === "step" && s.until !== undefined && typeof s.values.at(-1) === "number"
-              ? `H${Math.round(sx(s.until) * 10) / 10}`
-              : ""),
+            held(s, yOf(s)),
       ),
       marks: series().map((s) =>
         s.marks === true && spread >= MARK_SPACING

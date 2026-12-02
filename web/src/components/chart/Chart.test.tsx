@@ -106,3 +106,43 @@ describe("a chart's selection", () => {
     expect(s.getAttribute("aria-valuetext")).toContain("; span 0: Opened 1");
   });
 });
+
+describe("a step-area", () => {
+  /** A balance's steps at 0, 1 and 2 hours, held on to 4 hours, over the axis `zero` asks for. */
+  const draw = (values: number[], zero: boolean) =>
+    mount(() => (
+      <Chart
+        label="Balance"
+        x={[T, T + H, T + 2 * H]}
+        domain={[T, T + 4 * H]}
+        gap={Number.POSITIVE_INFINITY}
+        left={{ format: String, zero }}
+        series={[{ name: "Balance", values, draw: "step-area", until: T + 4 * H, format: String }]}
+      />
+    ));
+  const path = (el: Element, selector: string) =>
+    waitFor(() => {
+      const d = el.querySelector(selector)?.getAttribute("d");
+      expect(d).toBeDefined();
+      return d ?? "";
+    });
+  /** The largest x a path reaches. */
+  const right = (d: string) =>
+    Math.max(...[...d.matchAll(/[MLH](-?[\d.]+)/g)].map((m) => Number(m[1])));
+
+  it("fills over an axis from zero, its line and area both held on to `until`", async () => {
+    const el = draw([5, 3, 8], true);
+    const line = await path(el, ".chart__line");
+    const area = await path(el, ".chart__area");
+    expect(area).not.toBe("");
+    expect(right(area)).toBe(right(line));
+    expect(line).toMatch(/H[\d.]+$/);
+  });
+
+  it("draws no area over a cut axis, only the line", async () => {
+    const el = draw([500, 510, 520], false);
+    const line = await path(el, ".chart__line");
+    expect(line).not.toBe("");
+    expect(el.querySelector(".chart__area")?.getAttribute("d")).toBe("");
+  });
+});

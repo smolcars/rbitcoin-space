@@ -315,6 +315,23 @@ describe("BlockPage", () => {
       (a) => a.textContent === "Foundry USA",
     );
     expect(link?.getAttribute("href")).toBe("/mining/pool/foundryusa");
+    expect(link?.getAttribute("title")).toBe("Foundry USA");
+    // The pool's colour chip leads the name, inside the link; the name keeps the text colour.
+    const chip = link?.querySelector<HTMLElement>(".pool-name__chip");
+    expect(chip?.style.getPropertyValue("--chip")).toBe("var(--pool-1)");
+    expect(link?.firstElementChild).toBe(chip);
+  });
+
+  it("gives a pool off the coloured list the shared grey chip", async () => {
+    const miner = { name: "<b>Tiny</b> Pool", slug: "tinypool" };
+    serve({ ...normal(), [summaryPath(HASH)]: { body: [{ ...SUMMARY, miner }] } });
+    const el = open(`/block/${HASH}`);
+    await until(() => expect(fact(el, "Miner")).toContain("<b>Tiny</b> Pool"));
+    const link = el.querySelector<HTMLAnchorElement>('.block-fact a[href="/mining/pool/tinypool"]');
+    expect(link?.textContent).toBe("<b>Tiny</b> Pool");
+    expect(link?.querySelector("b")).toBeNull();
+    const chip = link?.querySelector<HTMLElement>(".pool-name__chip");
+    expect(chip?.style.getPropertyValue("--chip")).toBe("var(--pool-other)");
   });
 
   it("says Unknown as such, never the miner's own tag", async () => {
@@ -937,6 +954,43 @@ describe("BlocksPage", () => {
     expect(cell(0)?.querySelector("button")).toBeNull();
     expect(text(cell(1) as Element)).toBe("MARA Pool");
     expect(el.querySelectorAll("tbody .block-sv2")).toHaveLength(1);
+  });
+
+  it("puts each miner's pool colour chip in its link, grey for a pool off the list", async () => {
+    const rows = list(975_420);
+    const table: typeof replies = {
+      "/blocks": { body: rows },
+      "/blocks/975410": { body: [] },
+      "/blocks/tip/height": { body: "975420" },
+    };
+    const pools = [
+      { name: "AntPool", slug: "antpool" },
+      { name: "Unknown", slug: "unknown" },
+      { name: "<img src=x onerror=alert(1)>", slug: "odd" },
+    ];
+    for (const [i, b] of rows.entries()) {
+      const miner = pools[i];
+      table[summaryPath(b.id)] = { body: [{ ...SUMMARY, id: b.id, ...(miner && { miner }) }] };
+    }
+    serve(table);
+    const el = open("/blocks");
+    const header = [...el.querySelectorAll("thead th")].map((th) => text(th));
+    const col = header.indexOf("Miner");
+    const cell = (i: number) => el.querySelectorAll("tbody tr")[i]?.querySelectorAll("td")[col];
+    await until(() => expect(text(cell(2) as Element)).toBe("<img src=x onerror=alert(1)>"));
+    const chip = (i: number) =>
+      cell(i)?.querySelector<HTMLElement>("a .pool-name__chip")?.style.getPropertyValue("--chip");
+    expect(chip(0)).toBe("var(--pool-2)");
+    expect(chip(1)).toBe("var(--pool-other)");
+    expect(chip(2)).toBe("var(--pool-other)");
+    const link = cell(0)?.querySelector("a");
+    expect(link?.getAttribute("href")).toBe("/mining/pool/antpool");
+    expect(link?.getAttribute("title")).toBe("AntPool");
+    expect(link?.textContent).toBe("AntPool");
+    expect(el.querySelector("img")).toBeNull();
+    // A block the server names no miner for keeps its dash, and no chip.
+    await until(() => expect(text(cell(3) as Element)).toBe("–"));
+    expect(cell(3)?.querySelector(".pool-name__chip")).toBeNull();
   });
 
   it("refuses a bad height", () => {

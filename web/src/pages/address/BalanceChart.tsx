@@ -18,7 +18,7 @@ import { formatBtc, formatBtcScale, groupDigits } from "../../lib/format";
 import { useNetwork } from "../../lib/page";
 import { refusal } from "./address";
 import { advance, type History, loadHistory, points, readRows } from "./balance";
-import { settled } from "./parts";
+import { BalanceFade, settled } from "./parts";
 
 const Chart = lazy(() => import("../../components/chart/Chart"));
 
@@ -46,7 +46,7 @@ type Shown =
   | { kind: "failed"; error: unknown };
 
 /**
- * The confirmed balance after each block, as a step line. Its requests start once the page's own
+ * The confirmed balance after each block, as a step line, its area filled over an axis from zero. Its requests start once the page's own
  * have answered, and its code with them; addresses with no history, or too much for the node to
  * add up, never load either. docs/FRONTEND.md "The address balance chart".
  */
@@ -209,6 +209,7 @@ export function BalanceChart(props: {
               <Match when={view()}>
                 {(v) => (
                   <Pending>
+                    <BalanceFade />
                     <Chart
                       label={
                         v().h.complete
@@ -225,7 +226,8 @@ export function BalanceChart(props: {
                         {
                           name: "Balance",
                           values: v().pts.map((p) => p.balance),
-                          draw: "step",
+                          // Chart fills it only over an axis from zero, as a whole history's is.
+                          draw: "step-area",
                           until: v().end,
                           format: btc,
                           rawUnit: "sat",

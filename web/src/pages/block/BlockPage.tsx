@@ -23,6 +23,7 @@ import { Goggles } from "../../components/Goggles";
 import { Hash, HashFull } from "../../components/Hash";
 import { Link } from "../../components/Link";
 import { Note } from "../../components/Note";
+import { PoolName } from "../../components/PoolName";
 import { SectionHeader } from "../../components/SectionHeader";
 import type { StripMark } from "../../components/strip/mark";
 import { PageStrip } from "../../components/strip/PageStrip";
@@ -597,7 +598,7 @@ function BlockView(props: {
                                 href={paths.pool(m().slug)}
                                 title={m().name}
                               >
-                                {m().name}
+                                <PoolName name={m().name} />
                               </Link>
                               <Show when={sum()?.sv2 === true}>
                                 <Note
