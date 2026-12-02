@@ -210,14 +210,16 @@ test.describe("a route that refuses", () => {
       route.fulfill({ status: 503, json: { error: "still syncing" } }),
     );
     await liveFeed(page);
-    // The page asks again for about a minute before it says so: the clock runs that minute.
+    // The page asks again for about a minute before it says so: the clock runs that minute, a
+    // step at a time, since each ask waits for its answer and one long run does not.
     await page.clock.install();
     await page.goto("/regtest/lightning");
     await expect(page.locator(".ln-feed li")).toHaveCount(RECENT.length);
-    await page.clock.runFor(90_000);
-    await expect(page.locator("[aria-labelledby=ln-movers-title]")).toContainText(
-      "The server is busy for a moment",
-    );
+    const movers = page.locator("[aria-labelledby=ln-movers-title]");
+    await expect(async () => {
+      await page.clock.runFor(10_000);
+      await expect(movers).toContainText("The server is busy for a moment", { timeout: 200 });
+    }).toPass();
     await expect(page.getByRole("heading", { name: "Closes by kind" })).toBeVisible();
     await expect(page.getByRole("slider", { name: /Lightning channels/ })).toBeVisible();
   });
