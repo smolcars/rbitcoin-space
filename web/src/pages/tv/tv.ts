@@ -185,10 +185,13 @@ export function chartFrame(h: History, s: Series, floor: number): ChartFrame {
   const at = s.x.length - 1;
   const total = top[at];
   const times: ChartFrame["times"] = [];
+  // The window ends on a stored minute, so it can fall a step short of its name: the tick it names
+  // stands at the far edge.
   const span = h.to - h.from;
-  for (let back = 0; back <= span; back += TICK_EVERY) {
-    const anchor = back === 0 ? "start" : back + TICK_EVERY > span ? "end" : "middle";
-    times.push({ x: sx(h.to - back), label: agoLabel(back), anchor });
+  for (let back = 0; back <= span + h.step; back += TICK_EVERY) {
+    const last = back + TICK_EVERY > span + h.step;
+    const anchor = back === 0 ? "start" : last ? "end" : "middle";
+    times.push({ x: sx(Math.max(h.from, h.to - back)), label: agoLabel(back), anchor });
   }
   const start = h.first === null ? undefined : Math.floor(h.first / h.step) * h.step;
   return {

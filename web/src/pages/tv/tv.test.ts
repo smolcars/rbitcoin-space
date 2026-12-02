@@ -130,6 +130,12 @@ describe("the chart's frame", () => {
       "2 h ago",
     ]);
   });
+  it("puts the window's named end at the far edge when the window falls a step short", () => {
+    const short = history({ from: T0 + 57, first: T0 + 3600, points });
+    const g = chartFrame(short, seriesOf(short), 0);
+    expect(g.times.at(-1)).toStrictEqual({ x: VIEW, label: "2 h ago", anchor: "end" });
+    expect(g.times.at(-2)?.anchor).toBe("middle");
+  });
   it("labels the newest total and hatches the stretch before the record began", () => {
     expect(f.latest?.total).toBe(2_500_000);
     expect(f.unrecorded).toStrictEqual({ x0: VIEW / 2, x1: VIEW });
