@@ -218,7 +218,8 @@ test.describe("a route that refuses", () => {
     await page.clock.install();
     await page.goto("/regtest/lightning");
     await expect(page.locator(".ln-feed li")).toHaveCount(RECENT.length);
-    await expect.poll(() => asks).toBe(1);
+    // At least the first: on a slow feed the first retry may already have gone; seven at the end.
+    await expect.poll(() => asks).toBeGreaterThanOrEqual(1);
     // Read through a function: the route's handler counts the asks while the loop waits.
     const asked = () => asks;
     for (let ran = 0; asked() < 7; ran += 1000) {

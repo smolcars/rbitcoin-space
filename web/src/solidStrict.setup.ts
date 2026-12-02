@@ -2,7 +2,7 @@
 // (a strict untracked read, a primitive or onCleanup in a ref or effect callback, a leak), so a
 // slip fails CI instead of passing with a warning in the log. Rules: docs/FRONTEND.md, rule 10.
 import { DEV, OBSERVE } from "solid-js";
-import { afterAll, afterEach, expect } from "vitest";
+import { afterEach, aroundAll, expect } from "vitest";
 
 if (DEV === undefined || OBSERVE === undefined) {
   throw new Error("Solid's production build was loaded: its strict checks would not run");
@@ -19,6 +19,9 @@ const check = (when: string) => {
   expect(seen.join("\n"), `Solid's diagnostics ${when}`).toBe("");
 };
 afterEach(() => check("while the test ran"));
-// Registered first, so it runs after every file's own teardown (hooks run as a stack): what a
-// file's afterAll disposes is held to the same rule.
-afterAll(() => check("while the file tore down"));
+// Around the whole file, so it runs after all of the file's own teardown (an afterAll, a
+// beforeAll's returned cleanup, an inner aroundAll): what that disposes is held to the same rule.
+aroundAll(async (runSuite) => {
+  await runSuite();
+  check("while the file tore down");
+});
