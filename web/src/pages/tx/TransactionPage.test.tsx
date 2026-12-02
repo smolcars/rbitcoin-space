@@ -8,7 +8,14 @@ import { clearSummaries } from "../../lib/summary";
 import type { Outspend, Transaction, TxStatus } from "../../lib/esplora";
 import { fakeBlock, FakeSocket } from "../../lib/fakes";
 import { handoverState, type Lookalike } from "../../lib/lookalike";
+import { chime } from "../../lib/chime";
 import TransactionPage, { POLL_MS } from "./TransactionPage";
+
+// The sound itself is lib/chime.ts's to test; here, only when the page asks for it.
+vi.mock(import("../../lib/chime"), async (real) => ({
+  ...(await real()),
+  chime: vi.fn<() => void>(),
+}));
 
 const TXID = "d1d7cf2b9189a07521354c5d5012c3147d9825596b6ec6cc3100904f0785fcfe";
 const SPENDER = "3207f7d34cbb4c3210986ed8f357e5ebeb8189716f571d5c08731e5e46e7fab4";
@@ -493,6 +500,58 @@ describe("TransactionPage", () => {
     ws.receive({ topic: "blocks", type: "block", block: fakeBlock(975_517) });
     await settle();
     expect(text(el)).toContain("2 of 6 confirmations");
+  });
+
+  it("chimes once when it confirms while open, and says so in a background tab's title", async () => {
+    vi.mocked(chime).mockClear();
+    serve(payment({ confirmed: false }));
+    const el = page(`/tx/${TXID}`);
+    await settle();
+    const ws = FakeSocket.last();
+    ws.hello({ network: "mainnet" });
+    ws.receive(mempoolMsg(0));
+    await settle();
+    const bell = () =>
+      [...el.querySelectorAll("button")].find((b) => text(b) === "Chime when it confirms");
+    expect(bell()?.getAttribute("aria-pressed")).toBe("true");
+    // Turned off and on again: remembered for every transaction page, here as the default.
+    bell()?.click();
+    flush();
+    expect(bell()?.getAttribute("aria-pressed")).toBe("false");
+    expect(localStorage.getItem("chime")).toBe("off");
+    bell()?.click();
+    flush();
+    expect(bell()?.getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("chime")).toBeNull();
+    expect(chime).not.toHaveBeenCalled();
+
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    replies[api(`/tx/${TXID}/status`)] = { status: 200, body: confirmed };
+    ws.receive(msg({ state: "confirmed", height: 975_516, hash: BLOCK }));
+    await settle();
+    expect(chime).toHaveBeenCalledOnce();
+    expect(document.title).toMatch(/^✓ Confirmed: Transaction /);
+    // Nothing left to wait for: the bell goes with the wait.
+    expect(bell()).toBeUndefined();
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    flush();
+    expect(document.title).toMatch(/^Transaction /);
+    ws.receive({ topic: "blocks", type: "block", block: fakeBlock(975_517) });
+    await settle();
+    expect(chime).toHaveBeenCalledOnce();
+  });
+
+  it("plays no chime and offers none for a transaction already confirmed when opened", async () => {
+    vi.mocked(chime).mockClear();
+    serve(payment(confirmed));
+    const el = page(`/tx/${TXID}`);
+    await settle();
+    FakeSocket.last().hello({ network: "mainnet" });
+    await settle();
+    expect(el.querySelector(".tx-status")?.textContent).toBe("Confirmed");
+    expect(el.querySelector(".tx-chime")).toBeNull();
+    expect(chime).not.toHaveBeenCalled();
   });
 
   it("falls back to checking over HTTP when the live channel drops, and says so", async () => {

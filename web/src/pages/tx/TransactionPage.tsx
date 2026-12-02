@@ -47,9 +47,11 @@ import { CompareLine } from "./Compare";
 import { Flow, type Selection } from "./Flow";
 import { Inspector } from "./Inspector";
 import { LookalikeNotice, lookalikeTitle, marksOf } from "./Lookalike";
-import { Chain, Follow, Group, leftWithParent, LiveState, POLL_MS } from "./Live";
+import { arm, chime, chimeOn } from "../../lib/chime";
+import { Chain, ChimeToggle, Follow, Group, leftWithParent, LiveState, POLL_MS } from "./Live";
 import {
   announcement as sayChange,
+  confirmedWhileOpen,
   LEFT_WITH_PARENT,
   answered,
   EMPTY,
@@ -97,7 +99,12 @@ export default function TransactionPage() {
   const params = useParams<{ txid: string }>();
   const network = useNetwork();
   const id = () => (isTxid(params.txid) ? params.txid.toLowerCase() : null);
-  usePageTitle(() => (id() ? `Transaction ${truncateMiddle(id() ?? "")}` : "Transaction"));
+  // Confirmed while the tab was in the background: said in the tab's title until it is looked at.
+  const [unseen, setUnseen] = createSignal(false);
+  usePageTitle(
+    () =>
+      `${unseen() ? "✓ Confirmed: " : ""}${id() ? `Transaction ${truncateMiddle(id() ?? "")}` : "Transaction"}`,
+  );
   // Where it is, on the block strip above the page: set by the page once it knows.
   const [mark, offerMark] = createMarkSlot();
   return (
@@ -111,7 +118,13 @@ export default function TransactionPage() {
           keyed
           fallback={<BadInput value={params.txid} />}
         >
-          {(key) => <TransactionView txid={key.slice(key.indexOf("/") + 1)} onMark={offerMark} />}
+          {(key) => (
+            <TransactionView
+              txid={key.slice(key.indexOf("/") + 1)}
+              onMark={offerMark}
+              onUnseen={setUnseen}
+            />
+          )}
         </Show>
       </div>
     </>
@@ -147,6 +160,8 @@ function TransactionView(props: {
   txid: string;
   /** Says where it is on the page's block strip, or nothing. */
   onMark: OfferMark;
+  /** Whether it confirmed while the tab was in the background and has not been looked at since. */
+  onUnseen: (unseen: boolean) => void;
 }) {
   const network = useNetwork();
   const [tx, { refetch }] = createApi<Transaction>(() => `/tx/${props.txid}`, { cached: true });
@@ -571,12 +586,32 @@ function TransactionView(props: {
       if (!before || before === after) return;
       const said = sayChange(before, after, child);
       if (said !== undefined) say(said);
+      if (confirmedWhileOpen(before, after)) {
+        chime();
+        if (document.visibilityState === "hidden") props.onUnseen(true);
+      }
       if (after.kind === "confirmed") {
         setReorged(undefined);
       } else if (after.kind === "mempool" && before.kind === "confirmed") {
         setReorged(before.height);
       }
     },
+  );
+
+  const seen = () => {
+    if (document.visibilityState === "visible") props.onUnseen(false);
+  };
+  document.addEventListener("visibilitychange", seen);
+  onCleanup(() => {
+    document.removeEventListener("visibilitychange", seen);
+    props.onUnseen(false);
+  });
+  // Waiting to be mined, or for a transaction the node does not know yet to appear: what the
+  // chime is for. The reader's first press or key while it waits lets the browser play it.
+  const waits = () => following() && (shownNow().kind === "mempool" || missing());
+  createEffect(
+    () => waits() && chimeOn(),
+    (armed) => (armed ? arm() : undefined),
   );
 
   const topic = txTopic(props.txid);
@@ -611,6 +646,9 @@ function TransactionView(props: {
           </Show>
           <Show when={following()}>
             <LiveState liveness={live()} network={NETWORK_NAMES[network()]} />
+          </Show>
+          <Show when={waits()}>
+            <ChimeToggle />
           </Show>
         </div>
         <HashFull value={props.txid} copyLabel="Copy transaction ID" />

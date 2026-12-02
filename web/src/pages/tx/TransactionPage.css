@@ -470,6 +470,22 @@
     stroke: var(--color-text-muted);
     stroke-width: 1.4;
   }
+  .tx-chime {
+    color: var(--color-text-muted);
+  }
+  .tx-chime[aria-pressed="true"] {
+    color: var(--color-text);
+  }
+  .tx-chime__icon {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
   @keyframes tx-breathe {
     50% {
       opacity: 0.35;

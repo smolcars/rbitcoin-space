@@ -5,6 +5,7 @@ import { txTopic, type TxMessage } from "../../lib/track-topics";
 import {
   announcement,
   answered,
+  confirmedWhileOpen,
   EMPTY,
   group,
   heard,
@@ -344,6 +345,31 @@ describe("what is announced", () => {
     expect(announcement(at(0), at(0))).toBeUndefined();
     expect(announcement(s(EMPTY), at(0))).toBeUndefined();
     expect(announcement(s(run(waiting)), at(0))).toBeUndefined();
+  });
+});
+
+describe("when the chime plays", () => {
+  const s = (m: Model): Shown => shown(m);
+  const waits = s(run(waiting, mempool()));
+  const confirms = s(run(waiting, confirmed()));
+  it("plays when it confirms in front of the reader, from whatever the page showed", () => {
+    expect(confirmedWhileOpen(waits, confirms)).toBe(true);
+    // Waiting over HTTP while the socket is down: the next poll finds it mined.
+    expect(confirmedWhileOpen(s(run(waiting)), s(run(waiting, mined)))).toBe(true);
+    // A version shown replaced or dropped that is mined after all, or one opened before it was
+    // broadcast.
+    expect(confirmedWhileOpen(s(run(waiting, replaced())), confirms)).toBe(true);
+    expect(confirmedWhileOpen(s(run(waiting, evicted())), confirms)).toBe(true);
+    expect(confirmedWhileOpen(s(run("missing")), s(run("missing", mined)))).toBe(true);
+    // Sent back by a reorganisation and mined again.
+    expect(confirmedWhileOpen(s(run(mined, mempool())), confirms)).toBe(true);
+  });
+
+  it("stays quiet on the first load, and for a confirmed transaction that only moves", () => {
+    expect(confirmedWhileOpen(s(EMPTY), s(run(mined)))).toBe(false);
+    expect(confirmedWhileOpen(confirms, s(run(waiting, confirmed(HASH2, 975_531))))).toBe(false);
+    expect(confirmedWhileOpen(confirms, waits)).toBe(false);
+    expect(confirmedWhileOpen(waits, s(run(waiting, replaced())))).toBe(false);
   });
 });
 

@@ -7,6 +7,7 @@ import { Hash } from "../../components/Hash";
 import { Link } from "../../components/Link";
 import { More } from "../../components/More";
 import { TimeUtc } from "../../components/Time";
+import { chimeOn, setChime } from "../../lib/chime";
 import { groupDigits } from "../../lib/format";
 import { type Topic, useLiveStatus, useTopic } from "../../lib/live";
 import { paths } from "../../lib/network";
@@ -75,6 +76,28 @@ export function LiveState(props: { liveness: Liveness; network: string }) {
         <span class="tx-live__detail">{detail()}</span>
       </Show>
     </p>
+  );
+}
+
+/** Turns the chime it plays when it confirms on or off, for every transaction page. */
+export function ChimeToggle() {
+  return (
+    <button
+      type="button"
+      class="btn tx-chime"
+      aria-pressed={chimeOn() ? "true" : "false"}
+      onClick={() => setChime(!chimeOn())}
+      title={chimeOn() ? "A chime plays when it confirms" : "No chime when it confirms"}
+    >
+      <svg class="tx-chime__icon" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M3.5 11.5h9l-1.25-1.75V7a3.25 3.25 0 0 0-6.5 0v2.75z" />
+        <path d="M6.6 13.6a1.5 1.5 0 0 0 2.8 0" />
+        <Show when={!chimeOn()}>
+          <path d="M2.5 2.5l11 11" />
+        </Show>
+      </svg>
+      Chime<span class="visually-hidden"> when it confirms</span>
+    </button>
   );
 }
 

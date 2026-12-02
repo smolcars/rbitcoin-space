@@ -173,6 +173,15 @@ export const LEFT_WITH_PARENT =
   "Not replaced itself: it left the mempool with a transaction it depended on, which was replaced.";
 
 /**
+ * Whether it just confirmed in front of the reader: from any other state the page had shown, so
+ * never on the first load, and not for a confirmed transaction that only moved to another block.
+ * When the chime plays, and the moment the announcement says "Confirmed in block N."
+ */
+export function confirmedWhileOpen(before: Shown, after: Shown): boolean {
+  return after.kind === "confirmed" && before.kind !== "confirmed" && before.kind !== "loading";
+}
+
+/**
  * The sentence to announce once when the shown state changes, or undefined. `child`: the page
  * already knows its own link is a child's (docs/MEMPOOL.md, "Versions").
  */

@@ -10,6 +10,7 @@ const server = `http://${process.env["LISTEN_ADDR"] ?? "127.0.0.1:8080"}`;
 const domUnitTests = [
   "src/components/dragScroll.test.ts",
   "src/lib/api.test.ts",
+  "src/lib/chime.test.ts",
   "src/lib/chunks.test.ts",
   "src/lib/live.test.ts",
   "src/lib/summary.test.ts",
