@@ -70,7 +70,6 @@ import {
 import { markedTile, markLevel, type StripMark } from "./mark";
 import { createSummaries, type TileFacts } from "./summaries";
 import { dragScroll } from "../dragScroll";
-import { owned } from "../owned";
 
 const MAX_WEIGHT = 4_000_000;
 /** Newer blocks an anchored lane holds above the marked one, so the visitor can walk on from it. */
@@ -121,7 +120,11 @@ export function BlockStrip(props: {
 }) {
   const now = useNow();
   const [shown, setShown] = createSignal<Block[]>();
-  const [view, setView] = createSignal<ProjectedView>(projectedView(EMPTY_MODEL, undefined, 0));
+  // What the lane last showed, for the effect that writes it to compare against: its own writes
+  // are not its triggers.
+  let shownList: Block[] | undefined;
+  let shownView = projectedView(EMPTY_MODEL, undefined, 0);
+  const [view, setView] = createSignal<ProjectedView>(shownView);
   const [announcement, setAnnouncement] = createSignal("");
   // A held projection is released by time, not by a message: this ticks when it is due.
   const [tick, setTick] = createSignal(0);
@@ -315,8 +318,8 @@ export function BlockStrip(props: {
   /** Whether projected tiles drawn now settle their layers in by themselves (see `sequence`). */
   let settleNew = false;
   let scroller: HTMLDivElement | undefined;
-  /** Ends a mouse flick's glide, so it cannot carry on over a scroll from here. */
-  let stopGlide: (() => void) | undefined;
+  /** Its `stop` ends a mouse flick's glide, so it cannot carry on over a scroll from here. */
+  const drag = dragScroll();
   let lane: HTMLOListElement | undefined;
   let upcoming: HTMLDivElement | undefined;
   let next: HTMLDivElement | undefined;
@@ -362,7 +365,8 @@ export function BlockStrip(props: {
   const target = createMemo(() => {
     tick();
     const blocks = props.blocks();
-    return { blocks, view: projectedView(props.projection(), blocks, Date.now()) };
+    const model = props.projection();
+    return { blocks, model, view: projectedView(model, blocks, Date.now()) };
   });
   createEffect(
     () => releaseIn(props.projection(), props.blocks(), Date.now()),
@@ -373,12 +377,13 @@ export function BlockStrip(props: {
     },
   );
 
-  createEffect(target, ({ blocks: list, view: nextView }) => {
-    const before = shown();
-    const beforeView = view();
+  createEffect(target, ({ blocks: list, model, view: nextView }) => {
+    const before = shownList;
+    const beforeView = shownView;
     const minedSame = sameIds(before, list);
     // The same tiles in the same places: the figures change where they stand.
     if (minedSame && sameTiles(beforeView, nextView)) {
+      shownView = nextView;
       setView(nextView);
       return;
     }
@@ -391,7 +396,6 @@ export function BlockStrip(props: {
     // What the new blocks were projected to be, shown until each lands.
     const fresh: [string, ProjectedBlock][] = [];
     if (before && list && !document.hidden) {
-      const model = props.projection();
       for (const b of list) {
         if (b.height <= oldTip) break;
         const p = provisionalFor(model, list, b);
@@ -406,13 +410,15 @@ export function BlockStrip(props: {
       }
     };
     const show = () => {
+      shownList = list;
+      shownView = nextView;
       setShown(list);
       setView(nextView);
     };
     // Looking at the past: nothing plays, and what is in view stays where it is.
     const shift =
       untrack(anchor) === undefined ? (list?.[0]?.height ?? 0) - (before?.[0]?.height ?? 0) : 0;
-    if (away() && list?.[0] && before?.[0]) {
+    if (untrack(away) && list?.[0] && before?.[0]) {
       interrupt();
       settleNew = false;
       show();
@@ -708,7 +714,7 @@ export function BlockStrip(props: {
   /** Back to the "now" line: glides when it is near and motion is welcome, else jumps. */
   const toNow = (focus: boolean) => {
     if (!scroller) return;
-    stopGlide?.();
+    drag.stop();
     if (untrack(anchor) !== undefined) {
       // The lane goes back to starting at the tip; once it is drawn so, jump to the line.
       setAnchor(undefined);
@@ -770,7 +776,7 @@ export function BlockStrip(props: {
         ? left - margin
         : left + width + margin - viewWidth
       : left + width / 2 - viewWidth / 2;
-    stopGlide?.();
+    drag.stop();
     const glide = revealed !== undefined && near && !motion().reduced;
     scroller.scrollTo({ left: to, behavior: glide ? "smooth" : "instant" });
     measure();
@@ -912,13 +918,7 @@ export function BlockStrip(props: {
           <LiveIndicator status={props.status} stale={props.stale} />
         </Show>
       </div>
-      <div
-        class="block-strip__scroller"
-        ref={owned((el) => {
-          scroller = el;
-          stopGlide = dragScroll(el);
-        })}
-      >
+      <div class="block-strip__scroller" ref={[(el) => (scroller = el), drag]}>
         <div class="block-strip__track">
           <div class="block-strip__upcoming" ref={upcoming}>
             <p class="block-strip__pending">{note()}</p>
