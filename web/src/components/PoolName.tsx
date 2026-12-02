@@ -8,7 +8,11 @@ export function PoolName(props: { name: string | undefined }) {
     <Show when={props.name}>
       {(name) => (
         <>
-          <span class="pool-name__chip" style={{ "--chip": poolColourVar(name()) }} />
+          <span
+            class="pool-name__chip"
+            aria-hidden="true"
+            style={{ "--chip": poolColourVar(name()) }}
+          />
           {name()}
         </>
       )}
