@@ -43,7 +43,7 @@ describe("the VTXO lookup", () => {
   it("asks Bark for the VTXO and says when it does not know it", async () => {
     const el = open(`/ark/vtxo/${TXID}:1`);
     await waitFor(() => expect(asked).toStrictEqual([`/app/ark/bark/vtxo/${TXID}:1`]));
-    await waitFor(() => expect(el.textContent).toContain("Bark"));
+    await waitFor(() => expect(el.textContent).toContain("Not found on Bark"));
     expect(el.querySelector(".ark-lookup__id")?.textContent).toBe(`${TXID}:1`);
   });
 });

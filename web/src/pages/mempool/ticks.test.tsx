@@ -2,7 +2,7 @@
 // are worked out afresh each time, and a list keyed by identity rebuilt every label
 // (UNSTABLE_LIST_IDENTITY, which shapeChecks turns into a failure).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount, shapeChecks, waitFor } from "../../components/test-utils";
+import { expectSameNodes, mount, shapeChecks, waitFor } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
 import MempoolPage from "./MempoolPage";
 import { history, T0 } from "./testdata";
@@ -41,6 +41,6 @@ describe("the mempool history chart", () => {
     await waitFor(() => expect(labels().length).toBeGreaterThan(4));
     const before = labels();
     for (let minute = 1; minute <= 4; minute++) await nextMinute(minute + 1);
-    expect(labels()).toStrictEqual(before);
+    expectSameNodes(labels(), before);
   });
 });

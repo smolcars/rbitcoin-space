@@ -3,7 +3,7 @@
 // the test on that, as UNSTABLE_LIST_IDENTITY).
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount, shapeChecks, waitFor } from "../../components/test-utils";
+import { expectSameNodes, mount, shapeChecks, waitFor } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
 import { DifficultyBars } from "./DifficultyBars";
 import { FeePanel } from "./FeePanel";
@@ -54,7 +54,7 @@ describe("an answer that comes again the same", () => {
     const [now, setNow] = createSignal(answer());
     const el = mount(() => <FeePanel answer={now} />);
     const { before, after } = await rows(el, ".home-fees__item", () => setNow(answer()));
-    expect(after).toStrictEqual(before);
+    expectSameNodes(after, before);
   });
 
   it("keeps the waiting bar's bands, and the list of them", async () => {
@@ -64,7 +64,7 @@ describe("an answer that comes again the same", () => {
     const { before, after } = await rows(el, ".home-waiting__band, .home-waiting__row", () =>
       setNow(bands()),
     );
-    expect(after).toStrictEqual(before);
+    expectSameNodes(after, before);
   });
 
   it("keeps the difficulty bars when the tip is read again unchanged", async () => {
@@ -81,6 +81,6 @@ describe("an answer that comes again the same", () => {
     const { before, after } = await rows(el, ".home-diffbars__plot rect", () =>
       setTick((n) => n + 1),
     );
-    expect(after).toStrictEqual(before);
+    expectSameNodes(after, before);
   });
 });

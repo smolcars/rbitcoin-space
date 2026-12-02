@@ -186,6 +186,19 @@
         "vitest/no-hooks": "off",
         "vitest/require-hook": "off",
         "vitest/padding-around-test-blocks": "off",
+        // expectSameNodes (components/test-utils.tsx) asserts by identity, which expect cannot.
+        "vitest/expect-expect": [
+          "error",
+          {
+            "assertFunctionNames": [
+              "expect",
+              "expectTypeOf",
+              "assert",
+              "assertType",
+              "expectSameNodes"
+            ]
+          }
+        ],
         // The same taste, added in oxlint 1.96: blank lines between a test's statements.
         "vitest/padding-around-all": "off",
         "vitest/padding-around-expect-groups": "off",

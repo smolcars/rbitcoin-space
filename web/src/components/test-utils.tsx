@@ -2,7 +2,7 @@
 import { createRouter, memoryHistory } from "@solidjs/router";
 import { type JSX, render } from "@solidjs/web";
 import { attribution } from "solid-js/attribution";
-import { afterAll, afterEach, beforeAll, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
 
 const mounted: (() => void)[] = [];
 afterEach(() => {
@@ -11,6 +11,15 @@ afterEach(() => {
 });
 
 /** Renders `ui` at `url` and returns its container. */
+/**
+ * The same elements, by identity: a list that rebuilt a row with identical markup fails, where
+ * `toStrictEqual` would pass it (Vitest compares DOM nodes by `isEqualNode`).
+ */
+export function expectSameNodes(after: readonly Element[], before: readonly Element[]): void {
+  expect(after).toHaveLength(before.length);
+  after.forEach((node, i) => expect(node, `element ${i} was replaced`).toBe(before[i]));
+}
+
 export function mount(ui: () => JSX.Element, url = "/"): HTMLElement {
   const Router = createRouter({
     routes: [{ path: "*", component: ui }],
