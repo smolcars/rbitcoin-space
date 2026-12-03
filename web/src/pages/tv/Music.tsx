@@ -133,6 +133,7 @@ export function MusicToggle(props: {
       return;
     }
     want(true);
+    setTrouble(undefined);
     asked = at === "waiting";
     remember(true);
     if (!music) unlock();
