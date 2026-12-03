@@ -480,29 +480,14 @@
     --tile-h: 9.5rem;
     --tile-gap: 1.6rem;
     --gutter: 1.6rem;
+    position: relative;
     flex: 1;
     display: grid;
     place-items: center;
-    /* Round a stage on a screen of another shape. */
-    background: var(--color-surface-sunken);
-  }
-  /* The controls in the middle of the stage's own bar, which holds nothing there: the stage is
-     centred in the view, so its top is half its height above the view's middle. */
-  .tv--stage {
-    position: relative;
     /* The nudged stage reaches a pixel or two past the view: cut, never a page that scrolls. */
     overflow: clip;
-  }
-  /* The burn-in nudge (TvPage): a jump of a pixel or two after each block, never animated. The
-     column that scrolls moves under the reader anyway, so it stays put. */
-  .tv--stage .tv__stage {
-    transform: translate(var(--tv-nudge-x, 0), var(--tv-nudge-y, 0));
-  }
-  .tv--stage .tv-controls {
-    position: absolute;
-    top: calc(50% - 27rem + 1.8rem);
-    bottom: auto;
-    translate: 0 -50%;
+    /* Round a stage on a screen of another shape. */
+    background: var(--color-surface-sunken);
   }
   .tv--stage .tv__stage {
     width: 96rem;
@@ -512,6 +497,19 @@
     grid-template-rows: auto auto minmax(0, 1fr) auto;
     background: var(--color-bg);
     outline: 1px solid var(--color-line);
+    /* The burn-in nudge (TvPage): a jump of a pixel or two after each block, never animated. The
+       column that scrolls moves under the reader anyway, so it stays put. */
+    transform: translate(var(--tv-nudge-x, 0), var(--tv-nudge-y, 0));
+  }
+  /* The controls in the middle of the stage's own bar, which holds nothing there: the stage is
+     centred in the view, so its top is half its height above the view's middle. On a short
+     screen that bar is thinner than the controls, so they sit lower, keeping 4 px above them for
+     a focus ring (2 px out, 2 px wide), which the stage would otherwise cut. */
+  .tv--stage .tv-controls {
+    --tv-controls-h: calc(max(2.75rem, var(--touch)) + 2 * var(--space-1) + 2px);
+    position: absolute;
+    top: calc(50% - 27rem + max(4px, 1.8rem - var(--tv-controls-h) / 2));
+    bottom: auto;
   }
   .tv--stage .tv__lower {
     position: relative;
