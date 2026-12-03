@@ -205,17 +205,21 @@ export function createPoll<T>(
   const [received, setReceived] = createSignal(0);
   let controller: AbortController | undefined;
   let lastAt = Number.NEGATIVE_INFINITY;
+  /** An ask is out and has not settled. */
+  let asking = false;
 
   const refresh = () => {
     controller?.abort();
     const c = new AbortController();
     controller = c;
     lastAt = Date.now();
+    asking = true;
     // An answer counts as of when it was asked: what reached the page meanwhile is newer.
     const at = receipt();
     fetchApi<unknown>(network, path, { signal: c.signal, cached: true }).then(
       (v) => {
         if (c.signal.aborted) return;
+        asking = false;
         if (valid(v)) {
           setData(() => v);
           setReceived(at);
@@ -225,7 +229,9 @@ export function createPoll<T>(
         }
       },
       (e: unknown) => {
-        if (!c.signal.aborted && !isAbort(e)) setError(e);
+        if (c.signal.aborted || isAbort(e)) return;
+        asking = false;
+        setError(e);
       },
     );
   };
@@ -244,8 +250,13 @@ export function createPoll<T>(
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", due);
-      // Switched off, an ask still out (or waiting out a refusal) is not wanted either.
-      controller?.abort();
+      // Switched off, an ask still out (or waiting out a refusal) is not wanted either; dropped,
+      // it never answered, so switched on again the poll asks at once rather than a period later.
+      if (asking) {
+        controller?.abort();
+        asking = false;
+        lastAt = Number.NEGATIVE_INFINITY;
+      }
     };
   });
   onCleanup(() => controller?.abort());
