@@ -51,7 +51,7 @@ export interface Score {
 
 export const SECTION_BARS = 16;
 export const MOVEMENT_BARS = SECTION_BARS * 8;
-/** Bells this close together ring once, so a burst of blocks is one moment, not a wall. */
+/** Blocks this close together are one moment: one bell and one turn, never a wall of them. */
 export const BELL_MERGE_SECONDS = 4;
 
 // Rootless voicings, the intervals above the chord's root.
