@@ -5,7 +5,7 @@ import { type Accessor, createMemo, createSignal, onCleanup } from "solid-js";
 import { createProjection } from "../../components/strip/PageStrip";
 import type { ProjectionModel } from "../../components/strip/projection";
 import type { MempoolSummary } from "../../lib/esplora";
-import { createPoll } from "../../lib/feeds";
+import { createPoll, receipt } from "../../lib/feeds";
 import { type LiveStatus, useTopic } from "../../lib/live";
 import { type MempoolState, mempoolTopic } from "../../lib/mempool-topics";
 import type { Network } from "../../lib/network";
@@ -36,6 +36,8 @@ export interface TvMempool {
 export function createTvMempool(network: Network, status: Accessor<LiveStatus>): TvMempool {
   const [topicOff, setTopicOff] = createSignal(false);
   const [state, setState] = createSignal<MempoolState>();
+  /** When `state` came, as a {@link receipt}, to weigh it against the polled answer. */
+  const [stateAt, setStateAt] = createSignal(0);
   const [silent, setSilent] = createSignal(false);
   /**
    * This connection has sent its snapshot. A socket is live at its greeting, before the snapshot:
@@ -49,6 +51,7 @@ export function createTvMempool(network: Network, status: Accessor<LiveStatus>):
       setTopicOff(m.type === "off");
       if (m.type === "mempool") {
         setState(m);
+        setStateAt(receipt());
         setCurrent(true);
       }
     },
@@ -73,12 +76,13 @@ export function createTvMempool(network: Network, status: Accessor<LiveStatus>):
     polling,
   );
   return {
-    // The socket's state wins while it is live; otherwise the newer of the two.
+    // The socket's state wins while it is live; otherwise whichever came last, so a disconnect
+    // never brings back an older answer than the one on screen.
     figures: createMemo(() => {
       if (off()) return undefined;
       const s = state();
       const p = polled.data();
-      if (s && (live() || !p)) return figuresFromTopic(s);
+      if (s && (live() || !p || stateAt() > polled.received())) return figuresFromTopic(s);
       return p ? figuresFromSummary(p) : undefined;
     }),
     // An `off` says why there are no figures; a failed ask from before it is not the reason.

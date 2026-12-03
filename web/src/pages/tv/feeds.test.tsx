@@ -106,6 +106,53 @@ describe("the TV view's history", () => {
     expect(historyAsks()).toBe(1);
   });
 
+  it("drops an ask waiting out refusals when the tab hides, and asks once when it is shown", async () => {
+    let hidden = false;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    const turn = (to: boolean) => {
+      hidden = to;
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    try {
+      replies[HISTORY] = busy;
+      mount(() => <Probe />, "/regtest/tv");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(historyAsks()).toBe(1);
+      turn(true);
+      setTip("a");
+      flush();
+      setTip("b");
+      flush();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      // No retry and no new ask while hidden: the one that was out is cut off.
+      expect(historyAsks()).toBe(1);
+      expect(signals[0]?.aborted).toBe(true);
+      replies[HISTORY] = () => Response.json(history());
+      turn(false);
+      await waitFor(() => expect(feed.history()).toBeDefined());
+      expect(historyAsks()).toBe(2);
+    } finally {
+      Reflect.deleteProperty(document, "hidden");
+    }
+  });
+
+  it("drops an ask waiting out refusals once the mempool is not tracked, and asks when it is", async () => {
+    replies[HISTORY] = busy;
+    mount(() => <Probe />, "/regtest/tv");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(historyAsks()).toBe(1);
+    setOff(true);
+    flush();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(historyAsks()).toBe(1);
+    expect(signals[0]?.aborted).toBe(true);
+    replies[HISTORY] = () => Response.json(history());
+    setOff(false);
+    flush();
+    await waitFor(() => expect(feed.history()).toBeDefined());
+    expect(historyAsks()).toBe(2);
+  });
+
   it("asks nothing while the mempool is not tracked", async () => {
     replies[HISTORY] = () => Response.json(history());
     mount(() => <Probe />, "/regtest/tv");
@@ -169,6 +216,28 @@ describe("the TV view's mempool", () => {
     snapshot(300);
     expect(feed.figures()?.count).toBe(300);
     expect(feed.polling()).toBe(false);
+  });
+
+  it("never brings back an older answer on a second disconnect", async () => {
+    replies["/api/mempool"] = summary(200);
+    mount(() => <Probe />, "/regtest/tv");
+    FakeSocket.last().hello();
+    snapshot(100);
+    FakeSocket.last().drop(1006);
+    await waitFor(() => expect(feed.figures()?.count).toBe(200));
+    await reconnect();
+    snapshot(300);
+    expect(feed.figures()?.count).toBe(300);
+    // The next ask is slow to answer: until it does, the socket's 300 is the newest reading.
+    replies["/api/mempool"] = () =>
+      new Promise<Response>(() => {
+        // Never answers.
+      });
+    FakeSocket.last().drop(1006);
+    await waitFor(() => expect(status()).not.toBe("live"));
+    expect(feed.figures()?.count).toBe(300);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(feed.figures()?.count).toBe(300);
   });
 
   it("says nothing failed once the server says the mempool is not tracked", async () => {

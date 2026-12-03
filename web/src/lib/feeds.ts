@@ -34,6 +34,13 @@ export interface Feed<T> {
 
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === "AbortError";
 
+let receipts = 0;
+/**
+ * The next number in the order answers reached the page, across every feed: of two readings of one
+ * thing from different transports, the one with the larger number is the newer.
+ */
+export const receipt = (): number => ++receipts;
+
 /**
  * The mined blocks, newest first. Loaded over HTTP, then kept current from the `blocks` topic.
  * A gap, a `resync` that disagrees, and a reconnect all fetch the list again; while the socket is
@@ -190,9 +197,11 @@ export function createPoll<T>(
   valid: (v: unknown) => v is T,
   /** Polls only while this is true, and at once when it becomes true. */
   enabled: Accessor<boolean> = () => true,
-): Feed<T> {
+): Feed<T> & { received: Accessor<number> } {
   const [data, setData] = createSignal<T>();
   const [error, setError] = createSignal<unknown>();
+  /** When `data` came, as a {@link receipt}; 0 before it has. */
+  const [received, setReceived] = createSignal(0);
   let controller: AbortController | undefined;
   let lastAt = Number.NEGATIVE_INFINITY;
 
@@ -206,6 +215,7 @@ export function createPoll<T>(
         if (c.signal.aborted) return;
         if (valid(v)) {
           setData(() => v);
+          setReceived(receipt());
           setError(undefined);
         } else {
           setError(new Error("unexpected reply"));
@@ -234,5 +244,5 @@ export function createPoll<T>(
     };
   });
   onCleanup(() => controller?.abort());
-  return { data, error, refresh };
+  return { data, error, refresh, received };
 }

@@ -44,8 +44,9 @@ export interface HistoryFeed {
  * The last two hours of the mempool's record, asked again just after each minute is stored and
  * whenever the tip changes. One ask at a time: one made while another is out (and perhaps waiting
  * out a busy refusal) waits for it to settle, then asks once. Nothing is asked while the mempool
- * is not tracked or the tab is hidden, and nothing more once the server says it keeps no history.
- * The last good answer stays through a failure.
+ * is not tracked or the tab is hidden: an ask still out, retries and all, is dropped when either
+ * happens, and the tab asks again once shown. Nothing more once the server says it keeps no
+ * history. The last good answer stays through a failure.
  */
 export function createHistory(
   network: Network,
@@ -55,28 +56,29 @@ export function createHistory(
   const [history, setHistory] = createSignal<History>();
   const [failed, setFailed] = createSignal(false);
   const [noStore, setNoStore] = createSignal(false);
-  const controller = new AbortController();
+  /** The ask that is out, to drop when the tab hides or the mempool stops being tracked. */
+  let out: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let asked = false;
-  let asking = false;
   /** Asked for while an ask was out: asked again once it settles. */
   let again = false;
   /** The server keeps no history: no later ask changes that. */
   let stopped = false;
   const load = () => {
     if (stopped || untrack(off) || document.hidden) return;
-    if (asking) {
+    if (out) {
       again = true;
       return;
     }
-    asking = true;
+    const ask = new AbortController();
+    out = ask;
     // Later asks follow the record, which an answer from the page's cache would predate.
     const fresh = asked;
     asked = true;
-    const signal = controller.signal;
+    const signal = ask.signal;
     const settled = () => {
-      asking = false;
-      if (again && !signal.aborted) {
+      out = undefined;
+      if (again) {
         again = false;
         load();
       }
@@ -110,9 +112,16 @@ export function createHistory(
       60_000 - (Date.now() % 60_000) + REFRESH_OFFSET_MS,
     );
   };
-  // Back in view, a tab that skipped its asks catches up at once.
+  /** Drops the ask that is out, its retries with it; whatever it was for is asked anew later. */
+  const drop = () => {
+    out?.abort();
+    out = undefined;
+    again = false;
+  };
+  // Hidden, nothing is asked, retries included; back in view, the tab catches up at once.
   const shown = () => {
-    if (!document.hidden) load();
+    if (document.hidden) drop();
+    else load();
   };
   untrack(load);
   schedule();
@@ -123,8 +132,12 @@ export function createHistory(
     if (before === undefined || now === undefined || now === before) return;
     load();
   });
+  createEffect(off, (isOff, was) => {
+    if (isOff) drop();
+    else if (was === true) load();
+  });
   onCleanup(() => {
-    controller.abort();
+    drop();
     clearTimeout(timer);
     document.removeEventListener("visibilitychange", shown);
   });
