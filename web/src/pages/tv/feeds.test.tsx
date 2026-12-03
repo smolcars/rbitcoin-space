@@ -14,6 +14,8 @@ let asks: string[];
 /** Each ask's signal, so a test can see whether one was cut off. */
 let signals: (AbortSignal | undefined)[];
 let start = Date.now();
+/** The real timer, kept before the fake clock replaces it. */
+const realTimeout = globalThis.setTimeout;
 
 beforeEach(() => {
   // Answers are remembered page-wide, so each test starts well past the others' clock.
@@ -30,6 +32,11 @@ beforeEach(() => {
     asks.push(path);
     signals.push(init?.signal ?? undefined);
     const reply = replies[path];
+    // A real reply comes back on a later task, outside the fake clock (as a body read does
+    // under load): tests wait on what the page shows, never on the clock alone.
+    await new Promise((resolve) => {
+      realTimeout(resolve, 0);
+    });
     return reply ? reply() : new Response("{}", { status: 404 });
   });
 });
@@ -82,11 +89,13 @@ describe("the TV view's history", () => {
     flush();
     setTip("c");
     flush();
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(feed.history()).toBeDefined();
-    expect(feed.failed()).toBe(false);
     // The first ask and its two retries, then one for everything that came while it was out.
-    expect(historyAsks()).toBe(4);
+    await waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(feed.history()).toBeDefined();
+      expect(historyAsks()).toBe(4);
+    });
+    expect(feed.failed()).toBe(false);
     expect(signals.filter((x) => x?.aborted === true)).toHaveLength(0);
   });
 
@@ -252,7 +261,11 @@ describe("the TV view's mempool", () => {
     snapshot(100);
     FakeSocket.last().drop(1006);
     await reconnect();
-    expect(answers.length).toBeGreaterThan(0);
+    const mempoolAsks = () => asks.filter((a) => a === "/api/mempool").length;
+    await waitFor(() => {
+      expect(answers.length).toBeGreaterThan(0);
+      expect(answers).toHaveLength(mempoolAsks());
+    });
     snapshot(300);
     expect(feed.polling()).toBe(false);
     // The snapshot switches polling off, which aborts the asks still in flight.
