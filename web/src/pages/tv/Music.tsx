@@ -46,8 +46,11 @@ export function MusicToggle(props: {
   let on = remembered();
   const [wanted, setWanted] = createSignal(on);
   const [sound, setSound] = createSignal<Sound>("off");
+  /** A press already asked held music to play; the next press while it still waits turns it off. */
+  let asked = false;
   const want = (v: boolean) => {
     on = v;
+    asked = false;
     setWanted(v);
   };
   const state = () => stateOf(wanted(), sound());
@@ -86,7 +89,10 @@ export function MusicToggle(props: {
       ({ createMusic }) => {
         if (!music) {
           music = createMusic();
-          unsubscribe = music.subscribe(setSound);
+          unsubscribe = music.subscribe((s) => {
+            if (s === "sounding") asked = false;
+            setSound(s);
+          });
         }
         begin(music);
       },
@@ -98,14 +104,18 @@ export function MusicToggle(props: {
     );
   };
   const press = () => {
-    // Only a press on music that sounds stops it: while it starts or waits, a press is for playing.
-    if (now() === "playing") {
+    // A press on music that sounds stops it; while it starts or waits, a press is for playing,
+    // and a second press on music that still waits stops it, so a browser that never lets it
+    // sound cannot hold it on.
+    const at = now();
+    if (at === "playing" || (at === "waiting" && asked)) {
       want(false);
       remember(false);
       music?.stop();
       return;
     }
     want(true);
+    asked = at === "waiting";
     remember(true);
     if (!music) unlock();
     play();

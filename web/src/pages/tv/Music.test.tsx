@@ -380,6 +380,24 @@ describe("the TV view's music toggle", () => {
     expect(fake.calls).not.toContain("stop");
   });
 
+  it("stops on a second press while it still waits, when the browser never lets it sound", async () => {
+    localStorage.setItem("tv-music", "on");
+    fake.state.allowed = false;
+    mount(() => <Probe />, "/regtest/tv");
+    await waitFor(() => expect(fake.calls).toContain("start"));
+    flush();
+    expect(button().dataset["music"]).toBe("waiting");
+    // The first press asks it to play; the browser still holds it.
+    await press();
+    expect(button().dataset["music"]).toBe("waiting");
+    expect(fake.calls).not.toContain("stop");
+    // The second turns it off and forgets the choice.
+    await press();
+    expect(fake.calls.at(-1)).toBe("stop");
+    expect(button().dataset["music"]).toBe("off");
+    expect(localStorage.getItem("tv-music")).toBeNull();
+  });
+
   it("stops on a press straight after a key let it sound", async () => {
     localStorage.setItem("tv-music", "on");
     fake.state.allowed = false;
