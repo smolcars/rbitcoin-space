@@ -61,10 +61,13 @@ export function watchRelease(w: ReleaseWatch): () => void {
   const check = async () => {
     if (!alive) return;
     const page = w.page();
-    // A reload that arrived ends what was tried before it.
-    const before = w.tried();
-    if (!settled && before !== undefined && settle(before, page) !== before) w.keep([]);
-    settled = true;
+    // A reload that arrived ends what was tried before it, told once the page knows its release:
+    // a page with no commit has none until its config answers.
+    if (!settled && releaseKey(page) !== "") {
+      const before = w.tried();
+      if (before !== undefined && settle(before, page) !== before) w.keep([]);
+      settled = true;
+    }
     const served = await ask();
     if (!alive) return;
     if (served === undefined) {

@@ -196,4 +196,34 @@ describe("the reload after a deploy", () => {
     expect(reloads).toStrictEqual([1]);
     stop();
   });
+
+  it("forgets what it tried only once a page without a commit knows its version", async () => {
+    // Reloaded for 0.6.0 and then 0.7.0; this page is 0.7.0, its config answering after a check.
+    let version = "";
+    let served = "0.7.0";
+    let tried: readonly string[] = ["0.6.0", "0.7.0"];
+    let reloads = 0;
+    const stop = watchRelease({
+      page: () => ({ revision: "unknown", version }),
+      ask: () => Promise.resolve({ revision: "unknown", version: served }),
+      tried: () => tried,
+      keep: (next) => {
+        tried = next;
+        return true;
+      },
+      busy: () => false,
+      reload: () => reloads++,
+    });
+    await vi.advanceTimersByTimeAsync(CHECK_MS);
+    expect(tried).toStrictEqual(["0.6.0", "0.7.0"]);
+    version = "0.7.0";
+    await vi.advanceTimersByTimeAsync(CHECK_MS);
+    expect(tried).toStrictEqual([]);
+    // A rollback to a release it once reloaded for still reloads.
+    served = "0.6.0";
+    await vi.advanceTimersByTimeAsync(CHECK_MS);
+    expect(reloads).toBe(1);
+    expect(tried).toStrictEqual(["0.6.0"]);
+    stop();
+  });
 });
