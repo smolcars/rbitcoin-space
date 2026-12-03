@@ -454,11 +454,16 @@ export function createPlayer(ctx: BaseAudioContext, seed: number): Player {
       score = withArrivals(score, vbps);
     },
     block(at, ring = true) {
+      // A held context's clock stands still, so a silent block neither reads nor sets the bell's
+      // time: it would swallow the first real bell after a resume, or be swallowed by an old one.
+      if (!ring) {
+        score = withBlock(score);
+        return;
+      }
       // Blocks a few seconds apart are one moment: one bell, one turn of the chords.
       if (!rings(lastBell, at)) return;
       lastBell = at;
       score = withBlock(score);
-      if (!ring) return;
       for (const n of bell(keyAt(seed, score.bar))) play(n, at + n.at);
       // The music opens a little with it, and settles back.
       const top = Math.min(cutoff() * 2.2, 7000);

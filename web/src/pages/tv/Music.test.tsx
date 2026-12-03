@@ -7,7 +7,8 @@ import type { Music, Sound } from "./music/music";
 /** The fake engine: each call recorded, and whether the browser lets it sound. */
 const fake = vi.hoisted(() => {
   const calls: string[] = [];
-  const state = { allowed: true };
+  // allowed: the browser lets it sound; audio: it can make an audio context at all.
+  const state = { allowed: true, audio: true };
   const listeners = new Set<(s: Sound) => void>();
   let sound: Sound = "off";
   const become = (s: Sound) => {
@@ -35,6 +36,7 @@ vi.mock(import("./music/music"), () => ({
     return {
       start: (ctx) => {
         fake.calls.push(ctx ? "start with the press's context" : "start");
+        if (!fake.state.audio) return;
         fake.become(fake.state.allowed ? "sounding" : "held");
       },
       stop: () => {
@@ -60,12 +62,19 @@ vi.mock(import("./music/music"), () => ({
 /** A browser's audio context, made in a press before the engine loads. */
 class PressContext {
   static made: PressContext[] = [];
+  /** Whether a resume now counts: a touch's pointerdown comes before its gesture does. */
+  static allow = true;
   constructor() {
     PressContext.made.push(this);
   }
   resumed = false;
+  resumes = 0;
+  get state(): AudioContextState {
+    return this.resumed ? "running" : "suspended";
+  }
   readonly resume = () => {
-    this.resumed = true;
+    this.resumes++;
+    if (PressContext.allow) this.resumed = true;
     return Promise.resolve();
   };
   readonly close = () => {
@@ -117,9 +126,11 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   fake.calls.length = 0;
   fake.state.allowed = true;
+  fake.state.audio = true;
   fake.reset();
   fake.made = 0;
   PressContext.made = [];
+  PressContext.allow = true;
   localStorage.clear();
 });
 afterEach(() => {
@@ -301,6 +312,39 @@ describe("the TV view's music toggle", () => {
     flush();
     await settle();
     expect(fake.calls).not.toContain("start");
+    // Nor makes an engine, or listens to one, for a view that is gone.
+    expect(fake.made).toBe(0);
+    expect(fake.listeners.size).toBe(0);
+  });
+
+  it("asks the press's context to resume again on a touch's end, which is when it counts", async () => {
+    vi.stubGlobal("AudioContext", PressContext);
+    localStorage.setItem("tv-music", "on");
+    mount(() => <Probe />, "/regtest/tv");
+    // A tap elsewhere on the view while the engine loads: its start does not count yet.
+    PressContext.allow = false;
+    window.dispatchEvent(new PointerEvent("pointerdown"));
+    expect(PressContext.made).toHaveLength(1);
+    expect(PressContext.made[0]?.state).toBe("suspended");
+    PressContext.allow = true;
+    window.dispatchEvent(new PointerEvent("pointerup"));
+    expect(PressContext.made).toHaveLength(1);
+    expect(PressContext.made[0]?.resumes).toBe(2);
+    expect(PressContext.made[0]?.state).toBe("running");
+  });
+
+  it("stands off when the browser can make no audio context, and stops asking", async () => {
+    fake.state.audio = false;
+    mount(() => <Probe />, "/regtest/tv");
+    await press();
+    await waitFor(() => expect(fake.calls).toContain("start"));
+    flush();
+    expect(button().getAttribute("aria-pressed")).toBe("false");
+    expect(button().title).toMatch(/could not play/);
+    // Keys on the view ask nothing more of it.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    window.dispatchEvent(new PointerEvent("pointerdown"));
+    expect(fake.calls.filter((c) => c.startsWith("start"))).toHaveLength(1);
   });
 
   it("takes a press while the engine loads as play, with the press's own audio context", async () => {

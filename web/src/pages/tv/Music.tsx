@@ -46,6 +46,8 @@ export function MusicToggle(props: {
   let on = remembered();
   const [wanted, setWanted] = createSignal(on);
   const [sound, setSound] = createSignal<Sound>("off");
+  /** Why the last try stood the button off, for its tooltip; undefined while nothing failed. */
+  const [trouble, setTrouble] = createSignal<string | undefined>();
   /** A press already asked held music to play; the next press while it still waits turns it off. */
   let asked = false;
   const want = (v: boolean) => {
@@ -65,10 +67,21 @@ export function MusicToggle(props: {
     const ctx = early;
     early = undefined;
     m.start(ctx);
+    // No audio context to be had (none in this browser, or none left): stand off, so neither a
+    // press nor every key on the view keeps asking. The choice is kept for the next load.
+    if (m.state() === "off") {
+      want(false);
+      setTrouble("This browser could not play the music");
+    } else setTrouble(undefined);
   };
   /** Safari lets a page sound only from a context resumed in the press itself, not after a fetch. */
   const unlock = () => {
-    if (early || typeof AudioContext === "undefined") return;
+    // A touch's pointerdown made it before the gesture counted; its pointerup must ask again.
+    if (early) {
+      if (early.state !== "running") void early.resume().catch(() => undefined);
+      return;
+    }
+    if (typeof AudioContext === "undefined") return;
     try {
       early = new AudioContext({ latencyHint: "playback" });
       void early.resume().catch(() => undefined);
@@ -87,6 +100,7 @@ export function MusicToggle(props: {
     }
     load().then(
       ({ createMusic }) => {
+        if (gone) return;
         if (!music) {
           music = createMusic();
           unsubscribe = music.subscribe((s) => {
@@ -98,8 +112,12 @@ export function MusicToggle(props: {
       },
       () => {
         // No engine to be had: the button stands off; the choice is kept for the next load.
+        // WebKit answers every later import of a failed script with the same failure, so only
+        // a reload asks again there (docs/FRONTEND.md "When a page's files fail to load").
         dropEarly();
-        if (!gone) want(false);
+        if (gone) return;
+        want(false);
+        setTrouble("The music could not be downloaded: reload the page to try again");
       },
     );
   };
@@ -172,7 +190,7 @@ export function MusicToggle(props: {
       class="btn tv-controls__btn"
       aria-pressed={state() === "off" ? "false" : "true"}
       data-music={state()}
-      title={state() === "waiting" ? "Plays after a press: a key or a tap" : undefined}
+      title={state() === "waiting" ? "Plays after a press: a key or a tap" : trouble()}
       onClick={press}
       ref={(el) => {
         button = el;

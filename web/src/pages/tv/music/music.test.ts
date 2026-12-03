@@ -133,8 +133,9 @@ describe("the TV view's music engine", () => {
 
     FakeContext.allowed = true;
     music.start();
-    // A while on, past the moment the held block counted as, with its bars written.
-    ctx.currentTime = 30;
+    // A second on, well inside the bell's merge window of the held block: that one rang
+    // nothing, so it must not swallow this bell. Its bars written first.
+    ctx.currentTime = 1;
     music.setVolume(0.8);
     const written = ctx.sources.length;
     music.block();
