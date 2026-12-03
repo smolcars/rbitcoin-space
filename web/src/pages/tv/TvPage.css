@@ -21,7 +21,7 @@
   }
   /* On the raised surface, shown on input and gone 3 s after it; sized in rem so it grows with
      the stage, and never under a thumb's 44 px where the stage's rem is small (a landscape
-     tablet). A row that takes one more button as it is. */
+     tablet). */
   .tv-controls {
     position: fixed;
     z-index: var(--z-header);
