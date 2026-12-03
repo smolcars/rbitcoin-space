@@ -657,7 +657,7 @@ fn node_failures_are_logged_by_what_went_wrong() {
         // The node's own words never choose the label.
         message: "Method not found: request timed out, unavailable".into(),
     };
-    let cases: [(&dyn std::fmt::Display, &str); 17] = [
+    let cases: [(&dyn std::fmt::Display, &str); 19] = [
         (&rpc::Error::Timeout, "timeout"),
         (&esplora::Error::Timeout, "timeout"),
         (
@@ -679,6 +679,8 @@ fn node_failures_are_logged_by_what_went_wrong() {
         (&esplora::Error::TooLarge, "too_big"),
         (&esplora::Error::AddressIndexDisabled, "config"),
         (&esplora::Error::InternalUnavailable, "config"),
+        (&rpc::Error::Config("no host"), "config"),
+        (&esplora::Error::Config("no host"), "config"),
         (&mempool::UNSTAMPED_TIP, "unstamped_tip"),
         (&mempool::WRONG_BLOCK, "wrong_block"),
     ];
