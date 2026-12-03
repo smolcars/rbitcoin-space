@@ -144,21 +144,8 @@ export function createPlayer(ctx: BaseAudioContext, seed: number): Player {
   const bellWet = gain(0.5);
   bellBus.connect(bellWet).connect(bellVerb).connect(mix);
 
-  // Vinyl: two loops of different lengths, so the pops never fall into a pattern.
+  // The drums' noise. No vinyl crackle: on a TV's speakers it read as a fault, not a texture.
   const noise = noiseBuffer(2);
-  const crackleHp = filter("highpass", 900);
-  const crackleGain = gain(0.45);
-  crackleHp.connect(crackleGain).connect(mix);
-  for (const [sec, pops] of [
-    [7.3, 9],
-    [11.9, 3],
-  ] as const) {
-    const src = keep(ctx.createBufferSource());
-    src.buffer = crackleBuffer(sec, pops);
-    src.loop = true;
-    src.connect(crackleHp);
-    loops.push(src);
-  }
 
   let score: Score = begin(seed);
   let nextAt = 0;
@@ -186,23 +173,6 @@ export function createPlayer(ctx: BaseAudioContext, seed: number): Player {
     const b = ctx.createBuffer(1, Math.floor(sec * ctx.sampleRate), ctx.sampleRate);
     const d = b.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = rnd() * 2 - 1;
-    return b;
-  }
-
-  function crackleBuffer(sec: number, popsPerSecond: number) {
-    const b = ctx.createBuffer(2, Math.floor(sec * ctx.sampleRate), ctx.sampleRate);
-    for (let ch = 0; ch < 2; ch++) {
-      const d = b.getChannelData(ch);
-      for (let i = 0; i < d.length; i++) d[i] = (rnd() * 2 - 1) * 0.004;
-      const pops = Math.floor(sec * popsPerSecond);
-      for (let p = 0; p < pops; p++) {
-        const at = Math.floor(rnd() * (d.length - 200));
-        const amp = 0.04 + rnd() ** 3 * 0.3;
-        const len = 8 + Math.floor(rnd() * 60);
-        for (let k = 0; k < len; k++)
-          d[at + k] = (d[at + k] ?? 0) + amp * (rnd() * 2 - 1) * (1 - k / len) ** 2;
-      }
-    }
     return b;
   }
 
