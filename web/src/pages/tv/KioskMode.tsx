@@ -45,6 +45,10 @@ export function KioskMode(props: { network: Network; tip: () => string | undefin
   let palette: Opener = IDLE;
   /** Whether full screen is this page's doing, so leaving the page ends it. */
   let entered = false;
+  /** Whether the full screen ending now is the button's doing, not the browser's Escape. */
+  let ours = false;
+  /** Whether the page has been left, for a full screen the browser grants only after that. */
+  let gone = false;
   const open = () => paletteBusy(palette) || noteOpen();
   /** When the last block and the last input came, for the reload's calm moment. */
   let lastBlock = Number.NEGATIVE_INFINITY;
@@ -56,11 +60,25 @@ export function KioskMode(props: { network: Network; tip: () => string | undefin
   });
 
   const leave = () => navigate(onNetwork(props.network, paths.home()));
-  const toggleFull = () => {
-    const done = full() ? document.exitFullscreen() : root.requestFullscreen();
-    if (!full()) entered = true;
-    // Refused (no user gesture, a policy): the button stays as it was, quietly.
-    void done.catch(() => undefined);
+  // Refused (no user gesture, a policy): the button stays as it was, quietly.
+  const toggleFull = async () => {
+    if (full()) {
+      ours = true;
+      try {
+        await document.exitFullscreen();
+      } catch {
+        ours = false;
+      }
+      return;
+    }
+    entered = true;
+    try {
+      await root.requestFullscreen();
+      // Granted after a link led off: the next page is an ordinary one.
+      if (gone) await document.exitFullscreen();
+    } catch {
+      // Refused, or already ended.
+    }
   };
 
   onSettled(() => {
@@ -109,7 +127,9 @@ export function KioskMode(props: { network: Network; tip: () => string | undefin
     const onFull = () => {
       const on = document.fullscreenElement !== null;
       if (!on) {
-        fullEnded = Date.now();
+        // The browser's Escape ended it: that press is spent. The button's ending spends none.
+        if (!ours) fullEnded = Date.now();
+        ours = false;
         entered = false;
       }
       setFull(on);
@@ -158,6 +178,7 @@ export function KioskMode(props: { network: Network; tip: () => string | undefin
       bar?.removeEventListener("focusout", onFocusOut);
       awake();
       release();
+      gone = true;
       // Full screen this page entered ends with it: a link followed from here (the logo, a tile)
       // leads to an ordinary page.
       if (entered && document.fullscreenElement !== null) {
@@ -188,7 +209,7 @@ export function KioskMode(props: { network: Network; tip: () => string | undefin
             type="button"
             class="btn tv-controls__btn"
             aria-pressed={full() ? "true" : "false"}
-            onClick={toggleFull}
+            onClick={() => void toggleFull()}
           >
             <svg viewBox="0 0 20 20" aria-hidden="true">
               <path d="M3.5 8V3.5H8M12 3.5h4.5V8M16.5 12v4.5H12M8 16.5H3.5V12" />

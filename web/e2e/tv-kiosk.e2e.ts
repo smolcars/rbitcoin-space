@@ -11,6 +11,11 @@ const ready = (page: Page) =>
     page.getByRole("region", { name: "Since the last block" }).getByText(/^Block /),
   ).toBeVisible();
 const controls = (page: Page) => page.getByRole("group", { name: "TV view controls" });
+/** The palette's shortcut, ⌘K where the browser runs on Apple's systems. */
+const paletteKey = async (page: Page) => {
+  const apple = await page.evaluate(() => /Mac|iPhone|iPad|iPod/.test(navigator.userAgent));
+  await page.keyboard.press(apple ? "Meta+k" : "Control+k");
+};
 
 test.use({ viewport: { width: 1920, height: 1080 } });
 
@@ -69,8 +74,7 @@ test("Ctrl K opens the command palette, and its Escape closes it without leaving
 }) => {
   await page.goto("/regtest/tv");
   await ready(page);
-  const apple = await page.evaluate(() => /Mac|iPhone|iPad|iPod/.test(navigator.userAgent));
-  await page.keyboard.press(apple ? "Meta+k" : "Control+k");
+  await paletteKey(page);
   const palette = page.getByRole("dialog", { name: "Go to" });
   await expect(palette).toBeVisible();
   await page.keyboard.press("Escape");
@@ -81,7 +85,7 @@ test("Ctrl K opens the command palette, and its Escape closes it without leaving
 test("a held Escape that closed the palette does not go on to leave", async ({ page }) => {
   await page.goto("/regtest/tv");
   await ready(page);
-  await page.keyboard.press("Control+k");
+  await paletteKey(page);
   const palette = page.getByRole("dialog", { name: "Go to" });
   await expect(palette).toBeVisible();
   await page.keyboard.down("Escape");
@@ -115,7 +119,7 @@ test("Escape while the palette's code is still downloading closes it, and stays"
   });
   await page.goto("/regtest/tv");
   await ready(page);
-  await page.keyboard.press("Control+k");
+  await paletteKey(page);
   // The download is under way: the palette will open once it arrives.
   await asking;
   const went: string[] = [];
@@ -159,6 +163,40 @@ test("full screen ends when a link leads off the view", async ({ page }) => {
   await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(false);
 });
 
+test("full screen granted only after the view was left ends at once", async ({ page }) => {
+  // The browser takes its time to grant it, as when it asks the reader first.
+  await page.goto("/regtest/tv");
+  await ready(page);
+  await page.evaluate(() => {
+    const root = document.documentElement;
+    const grant = root.requestFullscreen.bind(root);
+    root.requestFullscreen = (options) =>
+      new Promise((resolve) => {
+        setTimeout(resolve, 400);
+      }).then(() => grant(options));
+  });
+  await page.mouse.move(600, 500);
+  await page.getByRole("button", { name: "Full screen" }).click();
+  await page.getByRole("button", { name: "Leave TV view" }).click();
+  await expect(page.getByRole("banner")).toBeVisible();
+  // Long enough for the grant to land, and the ending after it.
+  await page.waitForTimeout(1000);
+  expect(await page.evaluate(() => document.fullscreenElement !== null)).toBe(false);
+});
+
+test("Escape leaves straight after the button ended full screen", async ({ page }) => {
+  await page.goto("/regtest/tv");
+  await ready(page);
+  await page.mouse.move(600, 500);
+  const button = page.getByRole("button", { name: "Full screen" });
+  await button.click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
+  await button.click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(/\/regtest\/?$/);
+});
+
 test.describe("on a landscape tablet", () => {
   // The stage's rem is under 16 px here (1280 / 96): the bar's buttons still reach a thumb's 44.
   test.use({ viewport: { width: 1280, height: 800 }, hasTouch: true });
@@ -171,6 +209,50 @@ test.describe("on a landscape tablet", () => {
     // Faded all the way in: the check passes over what is still at no opacity.
     await expect(controls(page)).toHaveCSS("opacity", "1");
     expect(await smallTargets(page, ".tv-controls", false)).toStrictEqual([]);
+  });
+});
+
+test.describe("on a 720p screen", () => {
+  // The stage's own top bar is thinner than the controls here (720 / 54 px a rem).
+  test.use({ viewport: { width: 1280, height: 720 } });
+
+  test("the revealed bar and the focus ring on it are not cut at the top", async ({ page }) => {
+    await page.goto("/regtest/tv");
+    await ready(page);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    const button = controls(page).getByRole("button").first();
+    await expect(button).toBeFocused();
+    await expect(controls(page)).toHaveCSS("opacity", "1");
+    const boxes = await button.evaluate((b) => {
+      const ring = getComputedStyle(b);
+      const out = Number.parseFloat(ring.outlineOffset) + Number.parseFloat(ring.outlineWidth);
+      const bar = b.closest(".tv-controls")?.getBoundingClientRect();
+      // The stage cuts what reaches past it, so its box, not the window's, is the limit.
+      const clip = b.closest(".tv--stage")?.getBoundingClientRect();
+      const r = b.getBoundingClientRect();
+      return {
+        out,
+        bar: bar && { top: bar.top, bottom: bar.bottom, left: bar.left, right: bar.right },
+        ring: {
+          top: r.top - out,
+          bottom: r.bottom + out,
+          left: r.left - out,
+          right: r.right + out,
+        },
+        clip: clip && { top: clip.top, bottom: clip.bottom, left: clip.left, right: clip.right },
+        view: { width: innerWidth, height: innerHeight },
+      };
+    });
+    expect(boxes.out).toBeGreaterThan(0);
+    const { bar, ring, clip, view } = boxes;
+    if (bar === undefined || clip === undefined) throw new Error("no bar or stage");
+    for (const box of [bar, ring]) {
+      expect(box.top).toBeGreaterThanOrEqual(Math.max(clip.top, 0));
+      expect(box.left).toBeGreaterThanOrEqual(Math.max(clip.left, 0));
+      expect(box.right).toBeLessThanOrEqual(Math.min(clip.right, view.width));
+      expect(box.bottom).toBeLessThanOrEqual(Math.min(clip.bottom, view.height));
+    }
   });
 });
 

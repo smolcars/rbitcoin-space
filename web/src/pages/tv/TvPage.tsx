@@ -114,10 +114,12 @@ function Tv(props: { network: Network; stage: Accessor<boolean> }) {
   // Each block shifts the stage a pixel or two against burn-in: a jump, not a movement. It comes
   // once the new-block sequence is over, in a task of its own: moved in the strip's flush, between
   // its two measures of every tile, it would set each tile a pixel off and glide the still ones.
+  // Blocks that come together cross 3 staggers apart after the first's --dur-block: twice that
+  // holds for up to seven at once, and a tip that moves again starts the wait over.
   const [blocksSeen, setBlocksSeen] = createSignal(0);
   createEffect(tip, (at, before) => {
     if (before === undefined || at === undefined || at === before) return undefined;
-    const after = setTimeout(() => setBlocksSeen((n) => n + 1), motion().block);
+    const after = setTimeout(() => setBlocksSeen((n) => n + 1), motion().block * 2);
     return () => clearTimeout(after);
   });
   const offset = () => nudge(blocksSeen());
