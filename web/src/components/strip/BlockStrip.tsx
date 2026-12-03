@@ -447,6 +447,7 @@ export function BlockStrip(props: {
       interrupt();
       settleNew = !document.hidden;
       show();
+      queueMicrotask(keepFocusSeen);
       return;
     }
     // First: where everything is now, mid-animation included.
@@ -492,8 +493,34 @@ export function BlockStrip(props: {
     settleNew = !crossingNow;
     show();
     // Solid has updated the DOM by the time this runs, and the browser has not painted yet.
-    queueMicrotask(() => sequence(first, from, out, oldTip));
+    queueMicrotask(() => {
+      // Measured where the tiles end up, before the sequence plays them in from where they were.
+      keepFocusSeen();
+      sequence(first, from, out, oldTip);
+    });
   });
+
+  /**
+   * A fitted strip cannot scroll to its focused tile: when a new block pushes that tile past the
+   * edge, focus moves to the last tile still seen. Focus elsewhere on the page is left alone.
+   */
+  function keepFocusSeen() {
+    if (props.fit !== true || !lane || !scroller) return;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !lane.contains(active)) return;
+    const v = scroller.getBoundingClientRect();
+    const whole = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return r.left >= v.left - 1 && r.right <= v.right + 1;
+    };
+    if (whole(active)) return;
+    // Newest first: the last one whole is the oldest still in view.
+    let last: HTMLElement | undefined;
+    for (const el of lane.querySelectorAll<HTMLElement>(":scope > li[data-height] a")) {
+      if (whole(el)) last = el;
+    }
+    last?.focus({ preventScroll: true });
+  }
 
   function sequence(
     first: Map<string, DOMRect>,
