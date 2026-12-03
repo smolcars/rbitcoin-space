@@ -312,10 +312,18 @@ test.describe("after a deploy", () => {
     await ready(page);
 
     // The reloaded page is still told of the same release: it has reloaded for it once already.
-    await page.clock.fastForward(CHECK_MS);
-    await expect.poll(() => asks).toBe(2);
-    await page.clock.fastForward(CHECK_MS);
-    await expect.poll(() => asks).toBe(3);
+    // The next check is armed only once the page has read an answer, so the clock moves until the
+    // ask arrives rather than once.
+    const askedAgain = async (count: number) => {
+      await expect
+        .poll(async () => {
+          if (asks < count) await page.clock.fastForward(CHECK_MS);
+          return asks;
+        })
+        .toBeGreaterThanOrEqual(count);
+    };
+    await askedAgain(2);
+    await askedAgain(3);
     expect(loads).toBe(2);
     await expect(page.getByRole("heading", { level: 1, name: "TV view" })).toBeAttached();
   });
