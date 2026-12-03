@@ -700,7 +700,7 @@ fn latest(list: &[Seen]) -> Value {
 /// is all `SourceError::Failed` keeps: by the prefix our code writes, never by the node's words
 /// after it, so a node's message cannot pick the label.
 fn error_label(e: &SourceError) -> &'static str {
-    const PREFIXES: [(&str, &str); 16] = [
+    const PREFIXES: [(&str, &str); 19] = [
         ("rpc request timed out", "timeout"),
         ("esplora request timed out", "timeout"),
         ("rpc unavailable: ", "unavailable"),
@@ -713,6 +713,9 @@ fn error_label(e: &SourceError) -> &'static str {
         ("not found", "not_found"),
         ("rejected (", "refused"),
         ("chain view moved", "chain_moved"),
+        ("history too large for an unpaged answer", "too_big"),
+        ("address index disabled on the node", "config"),
+        ("internal routes need a unix-socket endpoint", "config"),
         ("invalid rpc endpoint: ", "config"),
         ("invalid esplora endpoint: ", "config"),
         (mempool::UNSTAMPED_TIP, "unstamped_tip"),
