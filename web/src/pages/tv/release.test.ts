@@ -24,7 +24,7 @@ function tab(opts: {
   const asks: AbortSignal[] = [];
   const load = () => {
     const w: ReleaseWatch = {
-      page: () => Promise.resolve(at(opts.page)),
+      page: () => at(opts.page),
       ask: (signal) => {
         asks.push(signal);
         const r = opts.serve();
@@ -134,7 +134,7 @@ describe("the reload after a deploy", () => {
     let asks = 0;
     const reloads: number[] = [];
     const stop = watchRelease({
-      page: () => Promise.resolve(at(A)),
+      page: () => at(A),
       ask: () => {
         asks++;
         return Promise.resolve(at(B));
@@ -147,6 +147,53 @@ describe("the reload after a deploy", () => {
     await vi.advanceTimersByTimeAsync(CHECK_MS * 2);
     expect(asks).toBe(2);
     expect(reloads).toStrictEqual([]);
+    stop();
+  });
+
+  it("does nothing more once stopped while an ask that ignores the abort is still out", async () => {
+    // An ask that answers late whatever the signal says, as a body already arriving may.
+    let kept = 0;
+    let reloads = 0;
+    let asks = 0;
+    const stop = watchRelease({
+      page: () => at(A),
+      ask: () => {
+        asks++;
+        return new Promise((resolve) => {
+          setTimeout(() => resolve(at(B)), 1000);
+        });
+      },
+      tried: () => [],
+      keep: () => {
+        kept++;
+        return true;
+      },
+      busy: () => false,
+      reload: () => reloads++,
+    });
+    await vi.advanceTimersByTimeAsync(CHECK_MS + 500);
+    stop();
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 3);
+    expect({ asks, kept, reloads }).toStrictEqual({ asks: 1, kept: 0, reloads: 0 });
+  });
+
+  it("asks on time with the page's commit alone, the version not yet known", async () => {
+    let asks = 0;
+    const reloads: number[] = [];
+    const stop = watchRelease({
+      page: () => ({ revision: A, version: "" }),
+      ask: () => {
+        asks++;
+        return Promise.resolve(at(B));
+      },
+      tried: () => [],
+      keep: () => true,
+      busy: () => false,
+      reload: () => reloads.push(1),
+    });
+    await vi.advanceTimersByTimeAsync(CHECK_MS);
+    expect(asks).toBe(1);
+    expect(reloads).toStrictEqual([1]);
     stop();
   });
 });

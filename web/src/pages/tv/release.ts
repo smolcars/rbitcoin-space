@@ -14,8 +14,11 @@ import {
 export const ASK_TIMEOUT_MS = 10_000;
 
 export interface ReleaseWatch {
-  /** This page's release. */
-  page: () => Promise<Release>;
+  /**
+   * This page's release, as known now: never waited on, so nothing but the ask itself (which has
+   * its deadline) stands between the timer and the answer.
+   */
+  page: () => Release;
   /** The server's, or undefined when it cannot be had; it gives up once `signal` aborts. */
   ask: (signal: AbortSignal) => Promise<Release | undefined>;
   /** The releases this tab reloaded for (session storage); undefined where it cannot be kept. */
@@ -56,7 +59,8 @@ export function watchRelease(w: ReleaseWatch): () => void {
     }
   };
   const check = async () => {
-    const page = await w.page();
+    if (!alive) return;
+    const page = w.page();
     // A reload that arrived ends what was tried before it.
     const before = w.tried();
     if (!settled && before !== undefined && settle(before, page) !== before) w.keep([]);

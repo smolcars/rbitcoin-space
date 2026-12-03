@@ -129,10 +129,16 @@ export function KioskMode(props: { network: Network; tip: () => string | undefin
     bar?.addEventListener("focusin", onFocusIn);
     bar?.addEventListener("focusout", onFocusOut);
     const awake = keepAwake();
+    // The version the tab first read, wanted only where a side has no commit: taken when it
+    // comes, never waited for, so a config that never answers holds nothing up.
+    let version = "";
+    void loadConfig().then((c) => {
+      version = c?.version ?? "";
+    });
     // Someone with keyboard focus in the bar is using it, however long they stay.
     const inBar = () => bar?.contains(document.activeElement) === true;
     const release = watchRelease({
-      page: async () => ({ revision, version: (await loadConfig())?.version ?? "" }),
+      page: () => ({ revision, version }),
       ask: servedRelease,
       tried: readTried,
       keep: keepTried,
