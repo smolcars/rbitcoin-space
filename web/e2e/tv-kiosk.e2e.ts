@@ -17,9 +17,16 @@ const paletteKey = async (page: Page) => {
   await page.keyboard.press(apple ? "Meta+k" : "Control+k");
 };
 
+/** One Tab. Safari's reaches only form fields unless the reader asks for more; Option-Tab all. */
+const tab = (page: Page, browserName: string) =>
+  page.keyboard.press(browserName === "webkit" ? "Alt+Tab" : "Tab");
+
 test.use({ viewport: { width: 1920, height: 1080 } });
 
-test("shows its controls on a key, and hides them 3 s after the last input", async ({ page }) => {
+test("shows its controls on a key, and hides them 3 s after the last input", async ({
+  page,
+  browserName,
+}) => {
   await page.clock.install();
   await page.goto("/regtest/tv");
   await ready(page);
@@ -36,8 +43,8 @@ test("shows its controls on a key, and hides them 3 s after the last input", asy
   await expect(controls(page)).toBeHidden();
 
   // Keyboard focus in the bar keeps it for as long as it stays there.
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
+  await tab(page, browserName);
+  await tab(page, browserName);
   await expect(controls(page).getByRole("button").first()).toBeFocused();
   await page.clock.runFor(IDLE_MS * 3);
   await expect(controls(page)).toBeVisible();
@@ -173,15 +180,19 @@ test("full screen granted only after the view was left ends at once", async ({ p
     root.requestFullscreen = (options) =>
       new Promise((resolve) => {
         setTimeout(resolve, 400);
-      }).then(() => grant(options));
+      })
+        .then(() => grant(options))
+        .then(() => {
+          // Granted, not refused: full screen did begin, after the view was left.
+          root.dataset["granted"] = "";
+        });
   });
   await page.mouse.move(600, 500);
   await page.getByRole("button", { name: "Full screen" }).click();
   await page.getByRole("button", { name: "Leave TV view" }).click();
   await expect(page.getByRole("banner")).toBeVisible();
-  // Long enough for the grant to land, and the ending after it.
-  await page.waitForTimeout(1000);
-  expect(await page.evaluate(() => document.fullscreenElement !== null)).toBe(false);
+  await expect(page.locator("html[data-granted]")).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(false);
 });
 
 test("Escape leaves straight after the button ended full screen", async ({ page }) => {
@@ -216,11 +227,14 @@ test.describe("on a 720p screen", () => {
   // The stage's own top bar is thinner than the controls here (720 / 54 px a rem).
   test.use({ viewport: { width: 1280, height: 720 } });
 
-  test("the revealed bar and the focus ring on it are not cut at the top", async ({ page }) => {
+  test("the revealed bar and the focus ring on it are not cut at the top", async ({
+    page,
+    browserName,
+  }) => {
     await page.goto("/regtest/tv");
     await ready(page);
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Tab");
+    await tab(page, browserName);
+    await tab(page, browserName);
     const button = controls(page).getByRole("button").first();
     await expect(button).toBeFocused();
     await expect(controls(page)).toHaveCSS("opacity", "1");
