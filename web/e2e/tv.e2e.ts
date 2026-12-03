@@ -126,6 +126,26 @@ test.describe("the TV view off the stage", () => {
     );
   });
 
+  test("stacks on a test network where its band would take the stage under three quarters of the text", async ({
+    page,
+  }) => {
+    // 1152 × 648 holds the stage on mainnet, but the band leaves 54 rem of 11.57 px: under 12.
+    await page.setViewportSize({ width: 1152, height: 648 });
+    await page.goto("/regtest/tv");
+    await expect(page.getByRole("heading", { name: "Since the last block" })).toBeVisible();
+    await expect(page.locator("html.tv-root")).toHaveCount(0);
+    // A pixel short of the edge, still stacked.
+    await page.setViewportSize({ width: 1152, height: 671 });
+    await expect(page.locator("html.tv-root")).toHaveCount(0);
+    // From 672 px the band leaves at least 12 px a rem: the stage.
+    await page.setViewportSize({ width: 1152, height: 672 });
+    await expect(page.locator("html.tv-root")).toHaveCount(1);
+    const rem = await page.evaluate(() =>
+      Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+    );
+    expect(rem).toBeGreaterThanOrEqual(12);
+  });
+
   test("stacks on a portrait screen, the strip scrolling as on the home page", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 2560 });
     await page.goto("/regtest/tv");

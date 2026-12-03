@@ -27,25 +27,37 @@ const ROOT_CLASS = "tv-root";
 /**
  * Where the view is a 16:9 stage: a landscape screen on which the stage's rem, the smaller of a
  * 96th of its width and a 54th of its height, is at least three quarters of the reader's own text
- * size (96 × 0.75 = 72em, 54 × 0.75 = 40.5em). Elsewhere it stacks in one column.
+ * size (96 × 0.75 = 72em, 54 × 0.75 = 40.5em). A test network's band takes 1.8125 rem and 2 px of
+ * the height first (TvPage.css), so there the height must be 55.8125 × 0.75em + 2px. Elsewhere it
+ * stacks in one column.
  */
-export const STAGE_QUERY =
-  "(orientation: landscape) and (min-width: 72em) and (min-height: 40.5em)";
+export function stageQuery(banded: boolean): string {
+  const height = banded ? "calc(41.859375em + 2px)" : "40.5em";
+  return `(orientation: landscape) and (min-width: 72em) and (min-height: ${height})`;
+}
 
-/** Whether the screen holds the stage now, following it as the window or the text size changes. */
-function createStage(): Accessor<boolean> {
-  const query = matchMedia(STAGE_QUERY);
-  const [on, setOn] = createSignal(query.matches);
-  const change = () => setOn(query.matches);
-  query.addEventListener("change", change);
-  onCleanup(() => query.removeEventListener("change", change));
+/** Whether `query` holds now, following it as the window or the text size changes. */
+function createMatch(query: string): Accessor<boolean> {
+  const list = matchMedia(query);
+  const [on, setOn] = createSignal(list.matches);
+  const change = () => setOn(list.matches);
+  list.addEventListener("change", change);
+  onCleanup(() => list.removeEventListener("change", change));
   return on;
+}
+
+/** Whether the screen holds the stage now, with the band when the network has one. */
+function createStage(banded: Accessor<boolean>): Accessor<boolean> {
+  const plain = createMatch(stageQuery(false));
+  const band = createMatch(stageQuery(true));
+  return () => (banded() ? band() : plain());
 }
 
 export default function TvPage() {
   usePageTitle(() => "TV view");
   const network = useNetwork();
-  const stage = createStage();
+  // A test network has its band above the stage (the root's `data-network`, as in TvPage.css).
+  const stage = createStage(() => network() !== "mainnet");
   // The stage is sized in rem: the root's size follows the screen only while it holds the stage.
   createEffect(stage, (on) => {
     if (!on) return undefined;

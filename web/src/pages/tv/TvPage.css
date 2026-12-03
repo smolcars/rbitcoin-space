@@ -404,7 +404,7 @@
   }
 
   /* ---------- The stage ---------- */
-  /* Where TvPage's STAGE_QUERY holds (a landscape screen on which the stage's rem is at least three
+  /* Where TvPage's stageQuery holds (a landscape screen on which the stage's rem is at least three
      quarters of the reader's text size), the page marks the root and the view; elsewhere it
      stacks, as on a phone. */
   :root.tv-root {
