@@ -171,26 +171,31 @@ test("full screen ends when a link leads off the view", async ({ page }) => {
 });
 
 test("full screen granted only after the view was left ends at once", async ({ page }) => {
-  // The browser takes its time to grant it, as when it asks the reader first.
+  // The browser takes its time to grant it, as when it asks the reader first: here until the
+  // test lets it, once the view is gone, so the grant can only land after the leaving.
   await page.goto("/regtest/tv");
   await ready(page);
   await page.evaluate(() => {
     const root = document.documentElement;
     const grant = root.requestFullscreen.bind(root);
-    root.requestFullscreen = (options) =>
-      new Promise((resolve) => {
-        setTimeout(resolve, 400);
+    root.requestFullscreen = (options) => {
+      root.dataset["asked"] = "";
+      return new Promise((resolve) => {
+        document.addEventListener("test-grant", resolve, { once: true });
       })
         .then(() => grant(options))
         .then(() => {
           // Granted, not refused: full screen did begin, after the view was left.
           root.dataset["granted"] = "";
         });
+    };
   });
   await page.mouse.move(600, 500);
   await page.getByRole("button", { name: "Full screen" }).click();
+  await expect(page.locator("html[data-asked]")).toHaveCount(1);
   await page.getByRole("button", { name: "Leave TV view" }).click();
   await expect(page.getByRole("banner")).toBeVisible();
+  await page.evaluate(() => document.dispatchEvent(new Event("test-grant")));
   await expect(page.locator("html[data-granted]")).toHaveCount(1);
   await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(false);
 });
