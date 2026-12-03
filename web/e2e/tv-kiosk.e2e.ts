@@ -227,6 +227,8 @@ test("Music plays on a press, stops on the next, and plays again after a reload"
   await page.mouse.move(600, 500);
   const music = controls(page).getByRole("button", { name: "Music" });
   await expect(music).toHaveAttribute("aria-pressed", "false");
+  // Fetched when the controls showed, ahead of the press, which would import it anyway.
+  await expect.poll(() => fetched.length).toBe(1);
   await music.click();
   await expect(music).toHaveAttribute("aria-pressed", "true");
   // `playing` is the engine's own audio context running.

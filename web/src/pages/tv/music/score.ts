@@ -4,7 +4,8 @@
 // The long form is a pure function of the seed and the bar index: a section is 16 bars (about 53 s
 // at 72 bpm), a movement eight sections (about 7 minutes), and each movement draws its own key,
 // tempo and arc of sparse, full and breakdown sections. The chain moves only what it should: the
-// arrival rate sets how busy the hats are, and a block found turns the chords at the next even bar.
+// arrival rate sets how busy the hats are, and a block found turns the chords at the next even bar
+// not yet written.
 
 export type Voice = "keys" | "bass" | "kick" | "snare" | "rim" | "hat" | "bell";
 export type Section = "sparse" | "full" | "breakdown";
@@ -218,7 +219,10 @@ export const withArrivals = (score: Score, vbps: number): Score => ({
   density: densityOf(vbps),
 });
 
-/** A block was found: new chords from the next even bar. */
+/**
+ * A block was found: new chords from the next even bar this score writes. A bar already written
+ * keeps its chords, so a block that lands just after an even bar was written turns two bars on.
+ */
 export const withBlock = (score: Score): Score => ({ ...score, turn: true });
 
 /** Whether a bell at `now` rings, given when the last one rang. */

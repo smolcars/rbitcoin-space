@@ -69,21 +69,24 @@ describe("the score", () => {
     expect(highest(bass)).toBeLessThan(55);
   });
 
-  it("turns the chords at the next even bar after a block", () => {
-    // Bar 5 is odd: it keeps the old chords, and bar 6 starts the new progression from its first.
-    const before = play(begin(11), 5).score;
-    const blocked = withBlock(before);
-    const odd = write(blocked);
-    expect(odd.bar.progression).toBe(before.progression);
+  it("turns the chords at the next even bar not yet written", () => {
+    // The clock writes a bar ahead: while bar 5 plays, bar 6 may already be written, and a block
+    // then turns the chords at bar 8, not 6.
+    const written = play(begin(11), 7).score;
+    expect(written.bar).toBe(7);
+    const odd = write(withBlock(written));
+    expect(odd.bar.progression).toBe(written.progression);
     expect(odd.next.turn).toBe(true);
     const even = write(odd.next);
-    expect(even.bar.progression).not.toBe(before.progression);
+    expect(even.bar.progression).not.toBe(written.progression);
     expect(even.bar.chord).toBe(0);
     expect(even.next.turn).toBe(false);
-    expect(even.next.since).toBe(6);
-    // On an even bar it turns at once.
-    const now = write(withBlock(play(begin(11), 6).score));
-    expect(now.bar.progression).not.toBe(before.progression);
+    expect(even.next.since).toBe(8);
+    // When the next bar to write is even, it turns there.
+    const ready = play(begin(11), 6).score;
+    const now = write(withBlock(ready));
+    expect(now.bar.progression).not.toBe(ready.progression);
+    expect(now.next.since).toBe(6);
   });
 
   it("turns once for a burst of blocks", () => {
