@@ -6,6 +6,7 @@ import {
   Errored,
   Loading as Pending,
   onCleanup,
+  onSettled,
   Show,
   untrack,
 } from "solid-js";
@@ -15,6 +16,7 @@ import { CHUNK_ATTEMPTS, chunkDelay, isChunkError, reloadOnce, retryFiles } from
 import { fetchConfig, readConfig } from "../lib/config";
 import { NETWORK_NAMES, type Network, onNetwork, stripNetwork } from "../lib/network";
 import { useNetwork } from "../lib/page";
+import { watchTheme } from "../lib/theme";
 import { Footer } from "./Footer";
 import { Header } from "./Header";
 import "./Shell.css";
@@ -41,6 +43,8 @@ export function Shell(props: { children?: JSX.Element }) {
     return enabled && enabled.length > 0 ? enabled : [network()];
   };
   let main: HTMLElement | undefined;
+  // The browser's chrome follows the theme on every page, those without a header too.
+  onSettled(watchTheme);
 
   createEffect(network, (n) => {
     document.documentElement.dataset["network"] = n;

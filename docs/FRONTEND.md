@@ -850,7 +850,7 @@ const TxGrid = lazy(() => import("../../components/txgrid/TxGrid"));
 
 ## Theme
 
-Light by default, dark when the OS asks, either one forced by the toggle. A forced choice is stored under `theme` in `localStorage`. Choosing the scheme the OS already shows clears the stored choice, so the page follows the OS again.
+Light by default, dark when the OS asks, either one forced by the toggle. A forced choice is stored under `theme` in `localStorage`. Choosing the scheme the OS already shows clears the stored choice, so the page follows the OS again. The shell, not the toggle, keeps the browser's `theme-color` and `color-scheme` on the scheme shown (`watchTheme`), so a route without the header, such as the TV view, follows it too.
 
 The stored theme must apply before first paint, and the Content-Security-Policy forbids inline script. So `index.html` loads `public/boot.js` as a small blocking same-origin script in the head: it sets `data-theme` and `data-network` on `<html>` before the body is drawn. It is fetched alongside the render-blocking stylesheet, so it adds no round trip.
 
