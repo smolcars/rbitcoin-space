@@ -213,6 +213,43 @@ test("Escape leaves straight after the button ended full screen", async ({ page 
   await expect(page).toHaveURL(/\/regtest\/?$/);
 });
 
+test("Music plays on a press, stops on the next, and plays again after a reload", async ({
+  page,
+}) => {
+  // The engine's code is fetched with the controls, never with the page.
+  const fetched: string[] = [];
+  page.on("request", (r) => {
+    if (/\/music-[^/]*\.js$/.test(r.url())) fetched.push(r.url());
+  });
+  await page.goto("/regtest/tv");
+  await ready(page);
+  expect(fetched).toStrictEqual([]);
+  await page.mouse.move(600, 500);
+  const music = controls(page).getByRole("button", { name: "Music" });
+  await expect(music).toHaveAttribute("aria-pressed", "false");
+  await music.click();
+  await expect(music).toHaveAttribute("aria-pressed", "true");
+  // `playing` is the engine's own audio context running.
+  await expect(music).toHaveAttribute("data-music", "playing");
+  expect(fetched).toHaveLength(1);
+  await music.click();
+  await expect(music).toHaveAttribute("aria-pressed", "false");
+  await expect(music).toHaveAttribute("data-music", "off");
+
+  // Wanted again, then the page reloads (a deploy): it waits for a press unless the browser lets
+  // it sound, and the first key anywhere on the view is that press.
+  await music.click();
+  await expect(music).toHaveAttribute("data-music", "playing");
+  await page.reload();
+  await ready(page);
+  // A movement shows the controls, and is no press: a browser sounds a page only after a press.
+  await page.mouse.move(620, 520);
+  await expect(music).toHaveAttribute("aria-pressed", "true");
+  await expect(music).toHaveAttribute("data-music", /^(waiting|playing)$/);
+  await page.keyboard.press("Shift");
+  await expect(music).toHaveAttribute("data-music", "playing");
+});
+
 test.describe("on a landscape tablet", () => {
   // The stage's rem is under 16 px here (1280 / 96): the bar's buttons still reach a thumb's 44.
   test.use({ viewport: { width: 1280, height: 800 }, hasTouch: true });
