@@ -43,7 +43,7 @@ test("the TV view keeps keyboard focus on a tile in view when a new block pushes
   await expect(lane.getByRole("link").first()).toHaveAttribute("href", `/regtest/block/${hash}`);
   // Once the new block has landed, focus is on a tile still seen, the strip not scrolled.
   await expect.poll(() => focusAt(page)).toBe("seen");
-  await page.waitForTimeout(2_000);
+  await settled(page);
   expect(await focusAt(page)).toBe("seen");
   expect(await page.locator(".block-strip__scroller").evaluate((e) => e.scrollLeft)).toBe(0);
 
@@ -52,6 +52,15 @@ test("the TV view keeps keyboard focus on a tile in view when a new block pushes
   await home.focus();
   const [next] = await mine(1);
   await expect(lane.getByRole("link").first()).toHaveAttribute("href", `/regtest/block/${next}`);
-  await page.waitForTimeout(2_000);
+  await settled(page);
   await expect(home).toBeFocused();
 });
+
+/** Waits for the strip's glides to end: the moment a new block's sequence could move focus. */
+async function settled(page: Page): Promise<void> {
+  await page
+    .locator(".block-strip")
+    .evaluate(async (strip) =>
+      Promise.all(strip.getAnimations({ subtree: true }).map(async (a) => a.finished)),
+    );
+}

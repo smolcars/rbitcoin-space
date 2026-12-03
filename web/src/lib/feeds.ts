@@ -208,7 +208,8 @@ export function createPoll<T>(
   /** An ask is out and has not settled. */
   let asking = false;
 
-  const refresh = () => {
+  /** `cached` only for the first ask and the timer's: a caller's refresh follows an event. */
+  const ask = (cached: boolean) => {
     controller?.abort();
     const c = new AbortController();
     controller = c;
@@ -216,7 +217,7 @@ export function createPoll<T>(
     asking = true;
     // An answer counts as of when it was asked: what reached the page meanwhile is newer.
     const at = receipt();
-    fetchApi<unknown>(network, path, { signal: c.signal, cached: true }).then(
+    fetchApi<unknown>(network, path, { signal: c.signal, cached }).then(
       (v) => {
         if (c.signal.aborted) return;
         asking = false;
@@ -235,16 +236,18 @@ export function createPoll<T>(
       },
     );
   };
+  // A copy from the browser's cache may predate the event (docs/FRONTEND.md "Following live data").
+  const refresh = () => ask(false);
 
   const due = () => {
     const never = lastAt === Number.NEGATIVE_INFINITY;
-    if (never || (!document.hidden && Date.now() - lastAt >= everyMs)) refresh();
+    if (never || (!document.hidden && Date.now() - lastAt >= everyMs)) ask(true);
   };
   createEffect(enabled, (on) => {
     if (!on) return undefined;
     due();
     const timer = setInterval(() => {
-      if (!document.hidden) refresh();
+      if (!document.hidden) ask(true);
     }, everyMs);
     document.addEventListener("visibilitychange", due);
     return () => {

@@ -195,7 +195,17 @@ export function MempoolChart(props: { feed: HistoryFeed; off: Accessor<boolean> 
   };
   const label = () => {
     const h = props.feed.history();
-    const parts = [title(), lateNote(late()), floorNote(floor()), h ? sizeSummary(h) : undefined];
+    // With a floor, the figure drawn is less than the whole mempool the summary gives.
+    const l = frame()?.latest;
+    const drawn =
+      l && floor().from !== undefined ? `Drawn ${l.label}: ${formatSize(l.total)}` : undefined;
+    const parts = [
+      title(),
+      lateNote(late()),
+      floorNote(floor()),
+      drawn,
+      h ? sizeSummary(h) : undefined,
+    ];
     return parts.filter(Boolean).join(". ");
   };
 
