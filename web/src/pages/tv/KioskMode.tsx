@@ -39,7 +39,8 @@ const noteOpen = () => document.querySelector(".note") !== null;
 export function KioskMode(props: {
   network: Network;
   tip: () => string | undefined;
-  /** The next block's median fee rate and the arrival rate, for the music. */
+  /** The tip's height, the next block's median fee rate and the arrival rate, for the music. */
+  height: () => number | undefined;
   fees: () => number | undefined;
   arrivals: () => number | undefined;
 }) {
@@ -225,7 +226,12 @@ export function KioskMode(props: {
             Full screen
           </button>
         </Show>
-        <MusicToggle controls={shown} tip={props.tip} fees={props.fees} arrivals={props.arrivals} />
+        <MusicToggle
+          controls={shown}
+          height={props.height}
+          fees={props.fees}
+          arrivals={props.arrivals}
+        />
         <ThemeToggle />
         <button type="button" class="btn tv-controls__btn" onClick={leave}>
           <svg viewBox="0 0 20 20" aria-hidden="true">

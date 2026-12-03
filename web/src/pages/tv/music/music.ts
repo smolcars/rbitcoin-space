@@ -3,6 +3,7 @@
 //
 //   const { createMusic } = await import("./music/music");
 //   const music = createMusic();
+//   music.subscribe(show); // "off", "held" until the browser lets it sound, or "sounding"
 //   music.start(); // from the press, so the browser lets it sound
 //
 // The next block's median fee rate sets how bright it sounds, the arrival rate how busy the hats
@@ -11,9 +12,19 @@
 
 import { createPlayer, type Player } from "./sound";
 
+/**
+ * Off: never started, or stopped. Held: started, but its audio context is not running: no press
+ * yet, or the browser suspended or interrupted it. Sounding: the context runs.
+ */
+export type Sound = "off" | "held" | "sounding";
+
 export interface Music {
-  /** Start, fading in. Call it from a user's press: browsers only let a page sound after one. */
-  start: () => void;
+  /**
+   * Start, fading in, or resume a held context. Call it from a user's press: browsers only let a
+   * page sound after one. `ctx` is a context made in a press that came before the engine loaded;
+   * it is closed if music is already playing.
+   */
+  start: (ctx?: AudioContext) => void;
   /** Fade out, then close the audio context and let everything go. */
   stop: () => void;
   /** 0 to 1. Kept across stops. */
@@ -22,10 +33,15 @@ export interface Music {
   setFees: (rate: number) => void;
   /** What arrives in the mempool, vB/s: busier hats when more arrives. */
   setArrivals: (vbps: number) => void;
-  /** A block was found: a bell now, new chords from the next even bar. */
+  /**
+   * A block was found: a bell now, if it sounds, and new chords from the next even bar not yet
+   * written (bars are written about a second ahead).
+   */
   block: () => void;
-  /** Whether it is sounding, or fading in. False once stop is called. */
-  playing: () => boolean;
+  /** Where it stands now; `subscribe` hears each change. */
+  state: () => Sound;
+  /** Call `listener` with the state whenever it changes. Returns the unsubscribe. */
+  subscribe: (listener: (s: Sound) => void) => () => void;
   /** For tests: notes holding nodes, bars started late, and the context's state. */
   stats: () => { voices: number; late: number; state: AudioContextState | "none" };
 }
@@ -35,7 +51,7 @@ export interface Music {
 // second, which this still covers.
 const LOOKAHEAD = 1.2;
 const TICK_MS = 250;
-const FADE_OUT_MS = 1500;
+export const FADE_OUT_MS = 1500;
 
 interface Session {
   readonly ctx: AudioContext;
@@ -51,6 +67,24 @@ export function createMusic(seed = randomSeed()): Music {
   let arrivals: number | undefined;
   let late = 0;
   let starts = 0;
+  const listeners = new Set<(s: Sound) => void>();
+  let told: Sound = "off";
+
+  const state = (): Sound => {
+    if (!session || session.closing !== undefined) return "off";
+    return session.ctx.state === "running" ? "sounding" : "held";
+  };
+  const notify = () => {
+    const now = state();
+    if (now === told) return;
+    told = now;
+    for (const l of listeners) l(now);
+  };
+  // Anything but running (suspended, or Safari's interrupted) needs a resume, which only a press
+  // can give.
+  const wake = (ctx: AudioContext) => {
+    if (ctx.state !== "running") void ctx.resume().catch(() => undefined);
+  };
 
   const pump = () => {
     if (!session || session.closing !== undefined) return;
@@ -74,29 +108,31 @@ export function createMusic(seed = randomSeed()): Music {
 
   function close(s: Session) {
     halt(s);
+    s.ctx.removeEventListener("statechange", notify);
     s.player.dispose();
     void s.ctx.close().catch(() => undefined);
     if (session === s) session = undefined;
+    notify();
   }
 
   return {
-    start() {
-      if (session?.closing !== undefined) {
-        // Pressed again while fading out: come back rather than start over.
-        clearTimeout(session.closing);
-        session.closing = undefined;
-        session.player.fadeIn(session.ctx.currentTime);
-        run(session);
-        return;
-      }
+    start(given) {
       if (session) {
-        // Started before any press (a reload with music on): this press lets it sound.
-        if (session.ctx.state === "suspended") void session.ctx.resume().catch(() => undefined);
+        if (given && given !== session.ctx) void given.close().catch(() => undefined);
+        wake(session.ctx);
+        if (session.closing !== undefined) {
+          // Pressed again while fading out: come back rather than start over.
+          clearTimeout(session.closing);
+          session.closing = undefined;
+          session.player.fadeIn(session.ctx.currentTime);
+          run(session);
+        }
+        notify();
         return;
       }
       let ctx: AudioContext;
       try {
-        ctx = new AudioContext({ latencyHint: "playback" });
+        ctx = given ?? new AudioContext({ latencyHint: "playback" });
       } catch {
         return;
       }
@@ -108,8 +144,10 @@ export function createMusic(seed = randomSeed()): Music {
       if (arrivals !== undefined) player.arrivals(arrivals);
       player.fadeIn(now);
       session = { ctx, player, stopClock: undefined, closing: undefined };
-      if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
+      ctx.addEventListener("statechange", notify);
+      wake(ctx);
       run(session);
+      notify();
     },
     stop() {
       const s = session;
@@ -117,6 +155,7 @@ export function createMusic(seed = randomSeed()): Music {
       halt(s);
       s.player.fadeOut(s.ctx.currentTime);
       s.closing = setTimeout(() => close(s), FADE_OUT_MS);
+      notify();
     },
     setVolume(v) {
       if (!Number.isFinite(v)) return;
@@ -136,10 +175,18 @@ export function createMusic(seed = randomSeed()): Music {
     },
     block() {
       if (!session || session.closing !== undefined) return;
-      session.player.block(session.ctx.currentTime + 0.02);
+      // A held context would ring the bell whenever it next runs, long after the block.
+      const ring = session.ctx.state === "running";
+      session.player.block(session.ctx.currentTime + 0.02, ring);
       pump();
     },
-    playing: () => session !== undefined && session.closing === undefined,
+    state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     stats: () => ({
       voices: session?.player.voices() ?? 0,
       late,
@@ -154,10 +201,14 @@ export function createMusic(seed = randomSeed()): Music {
  */
 function startClock(tick: () => void): () => void {
   let timer: ReturnType<typeof setInterval> | undefined;
+  let worker: Worker | undefined;
+  let stopped = false;
+  // A worker's error can come after the stop, when no one would clear the timer.
   const fallBack = () => {
+    worker?.terminate();
+    if (stopped) return;
     timer ??= setInterval(tick, TICK_MS);
   };
-  let worker: Worker | undefined;
   try {
     worker = new Worker(new URL("tick.ts", import.meta.url), { type: "module" });
     worker.addEventListener("message", tick);
@@ -166,6 +217,7 @@ function startClock(tick: () => void): () => void {
     fallBack();
   }
   return () => {
+    stopped = true;
     worker?.terminate();
     if (timer !== undefined) clearInterval(timer);
   };

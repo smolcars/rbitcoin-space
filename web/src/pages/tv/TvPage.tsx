@@ -92,6 +92,7 @@ function Tv(props: { network: Network; stage: Accessor<boolean> }) {
   const mempool = createTvMempool(props.network, status);
   const fees = createFees(props.network, status);
   const tip = () => blocks.data()?.[0]?.id;
+  const height = () => blocks.data()?.[0]?.height;
   const history = createHistory(props.network, tip, mempool.off);
   const now = useNow();
   const rate = createMemo(() => {
@@ -128,7 +129,13 @@ function Tv(props: { network: Network; stage: Accessor<boolean> }) {
 
   return (
     <div class={["tv", { "tv--stage": props.stage() }]}>
-      <KioskMode network={props.network} tip={tip} fees={nextRate} arrivals={rate} />
+      <KioskMode
+        network={props.network}
+        tip={tip}
+        height={height}
+        fees={nextRate}
+        arrivals={rate}
+      />
       <div
         class="tv__stage"
         style={{ "--tv-nudge-x": `${offset()[0]}px`, "--tv-nudge-y": `${offset()[1]}px` }}

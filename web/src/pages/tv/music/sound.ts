@@ -23,7 +23,8 @@ export interface Player {
   catchUp: (now: number) => boolean;
   fees: (rate: number, at: number) => void;
   arrivals: (vbps: number) => void;
-  block: (at: number) => void;
+  /** A bell at `at` when `ring`, and new chords from the next even bar not yet written. */
+  block: (at: number, ring?: boolean) => void;
   /** 0 to 1, on a curve that sounds even. */
   volume: (v: number, at: number) => void;
   fadeIn: (at: number) => void;
@@ -166,6 +167,8 @@ export function createPlayer(ctx: BaseAudioContext, seed: number): Player {
   let settleAt = Number.NEGATIVE_INFINITY;
   let live = 0;
   let started = false;
+  // Notes still ending after dispose find the shared nodes already disconnected.
+  let disposed = false;
   // 700 Hz at 0.1 sat/vB to 5 kHz at 10, even steps between.
   const cutoff = () => 700 * 10 ** (0.85 * bright);
 
@@ -282,7 +285,9 @@ export function createPlayer(ctx: BaseAudioContext, seed: number): Player {
       o.stop(end);
     }
     nodes.push(amp);
-    release(car, nodes, () => wowDepth.disconnect(car.detune));
+    release(car, nodes, () => {
+      if (!disposed) wowDepth.disconnect(car.detune);
+    });
   }
 
   function bass(t: number, midi: number, vel: number, dur: number) {
@@ -448,11 +453,12 @@ export function createPlayer(ctx: BaseAudioContext, seed: number): Player {
     arrivals(vbps) {
       score = withArrivals(score, vbps);
     },
-    block(at) {
+    block(at, ring = true) {
       // Blocks a few seconds apart are one moment: one bell, one turn of the chords.
       if (!rings(lastBell, at)) return;
       lastBell = at;
       score = withBlock(score);
+      if (!ring) return;
       for (const n of bell(keyAt(seed, score.bar))) play(n, at + n.at);
       // The music opens a little with it, and settles back.
       const top = Math.min(cutoff() * 2.2, 7000);
@@ -478,6 +484,7 @@ export function createPlayer(ctx: BaseAudioContext, seed: number): Player {
     },
     voices: () => live,
     dispose() {
+      disposed = true;
       for (const l of loops) {
         if (started) l.stop();
       }

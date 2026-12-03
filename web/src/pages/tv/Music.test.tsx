@@ -1,61 +1,99 @@
 import { createSignal, flush, type Setter, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, waitFor } from "../../components/test-utils";
-import { CHECK_MS, MusicToggle } from "./Music";
-import type { Music } from "./music/music";
+import { MusicToggle } from "./Music";
+import type { Music, Sound } from "./music/music";
 
 /** The fake engine: each call recorded, and whether the browser lets it sound. */
 const fake = vi.hoisted(() => {
   const calls: string[] = [];
-  const state = { allowed: true, ctx: "none" as AudioContextState | "none" };
-  return { calls, state, made: 0 };
+  const state = { allowed: true };
+  const listeners = new Set<(s: Sound) => void>();
+  let sound: Sound = "off";
+  const become = (s: Sound) => {
+    if (s === sound) return;
+    sound = s;
+    for (const l of listeners) l(s);
+  };
+  return {
+    calls,
+    state,
+    listeners,
+    made: 0,
+    become,
+    sound: () => sound,
+    reset: () => {
+      sound = "off";
+      listeners.clear();
+    },
+  };
 });
 
 vi.mock(import("./music/music"), () => ({
   createMusic: (): Music => {
     fake.made++;
-    let playing = false;
     return {
-      start: () => {
-        fake.calls.push("start");
-        playing = true;
-        fake.state.ctx = fake.state.allowed ? "running" : "suspended";
+      start: (ctx) => {
+        fake.calls.push(ctx ? "start with the press's context" : "start");
+        fake.become(fake.state.allowed ? "sounding" : "held");
       },
       stop: () => {
         fake.calls.push("stop");
-        playing = false;
-        fake.state.ctx = "none";
+        fake.become("off");
       },
       setVolume: () => undefined,
       setFees: (r) => fake.calls.push(`fees ${String(r)}`),
       setArrivals: (v) => fake.calls.push(`arrivals ${String(v)}`),
       block: () => fake.calls.push("block"),
-      playing: () => playing,
-      stats: () => ({ voices: 0, late: 0, state: fake.state.ctx }),
+      state: fake.sound,
+      subscribe: (l) => {
+        fake.listeners.add(l);
+        return () => {
+          fake.listeners.delete(l);
+        };
+      },
+      stats: () => ({ voices: 0, late: 0, state: "running" }),
     };
   },
 }));
 
-let setTip: Setter<string | undefined>;
+/** A browser's audio context, made in a press before the engine loads. */
+class PressContext {
+  static made: PressContext[] = [];
+  constructor() {
+    PressContext.made.push(this);
+  }
+  resumed = false;
+  readonly resume = () => {
+    this.resumed = true;
+    return Promise.resolve();
+  };
+  readonly close = () => {
+    this.resumed = false;
+    return Promise.resolve();
+  };
+}
+
+let setHeight: Setter<number | undefined>;
 let setFees: Setter<number | undefined>;
 let setArrivals: Setter<number | undefined>;
 let setShown: Setter<boolean>;
 let setOpen: Setter<boolean>;
 
 function Probe() {
-  const [tip, a] = createSignal<string | undefined>("t0");
+  const [height, a] = createSignal<number | undefined>(100);
   const [fees, b] = createSignal<number | undefined>(3);
   const [arrivals, c] = createSignal<number | undefined>(900);
   const [shown, d] = createSignal(false);
   const [open, e] = createSignal(true);
-  setTip = a;
+  setHeight = a;
   setFees = b;
   setArrivals = c;
   setShown = d;
   setOpen = e;
   return (
     <Show when={open()}>
-      <MusicToggle controls={shown} tip={tip} fees={fees} arrivals={arrivals} />
+      <MusicToggle controls={shown} height={height} fees={fees} arrivals={arrivals} />
     </Show>
   );
 }
@@ -70,7 +108,7 @@ const press = async () => {
   await vi.advanceTimersByTimeAsync(0);
   flush();
 };
-const settle = async (ms = CHECK_MS) => {
+const settle = async (ms = 0) => {
   await vi.advanceTimersByTimeAsync(ms);
   flush();
 };
@@ -79,8 +117,9 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   fake.calls.length = 0;
   fake.state.allowed = true;
-  fake.state.ctx = "none";
+  fake.reset();
   fake.made = 0;
+  PressContext.made = [];
   localStorage.clear();
 });
 afterEach(() => {
@@ -112,17 +151,17 @@ describe("the TV view's music toggle", () => {
     expect(button().dataset["music"]).toBe("off");
   });
 
-  it("feeds changes and new tips only while on, never the tip it opened on", async () => {
+  it("feeds changes and new blocks only while on, never the tip it opened on", async () => {
     mount(() => <Probe />, "/regtest/tv");
     setFees(5);
-    setTip("t1");
+    setHeight(101);
     flush();
     await press();
     await waitFor(() => expect(fake.calls).toContain("start"));
     fake.calls.length = 0;
     setFees(8);
     setArrivals(1200);
-    setTip("t2");
+    setHeight(102);
     flush();
     // A value gone (the projection off) is not fed as a number.
     setFees(undefined);
@@ -132,25 +171,47 @@ describe("the TV view's music toggle", () => {
     await press();
     fake.calls.length = 0;
     setFees(9);
-    setTip("t3");
+    setHeight(103);
     flush();
     expect(fake.calls).toStrictEqual([]);
   });
 
   it("does not ring for the first tip that arrives after it opened", async () => {
-    const [tip, set] = createSignal<string | undefined>(undefined);
+    const [height, set] = createSignal<number | undefined>(undefined);
     mount(
-      () => <MusicToggle controls={() => false} tip={tip} fees={() => 1} arrivals={() => 1} />,
+      () => (
+        <MusicToggle controls={() => false} height={height} fees={() => 1} arrivals={() => 1} />
+      ),
       "/regtest/tv",
     );
     await press();
     await waitFor(() => expect(fake.calls).toContain("start"));
-    set("first");
+    set(50);
     flush();
     expect(fake.calls).not.toContain("block");
-    set("second");
+    set(51);
     flush();
     expect(fake.calls).toContain("block");
+  });
+
+  it("rings for a block above the highest seen, never for a reorg's lower tip", async () => {
+    mount(() => <Probe />, "/regtest/tv");
+    await press();
+    await waitFor(() => expect(fake.calls).toContain("start"));
+    fake.calls.length = 0;
+    const blocks = () => fake.calls.filter((c) => c === "block").length;
+    setHeight(101);
+    flush();
+    expect(blocks()).toBe(1);
+    // The reorg: the feed shows the fork point, then the new chain's block at the same height.
+    setHeight(100);
+    flush();
+    setHeight(101);
+    flush();
+    expect(blocks()).toBe(1);
+    setHeight(102);
+    flush();
+    expect(blocks()).toBe(2);
   });
 
   it("fetches the engine when the controls show, ahead of a press", async () => {
@@ -240,5 +301,95 @@ describe("the TV view's music toggle", () => {
     flush();
     await settle();
     expect(fake.calls).not.toContain("start");
+  });
+
+  it("takes a press while the engine loads as play, with the press's own audio context", async () => {
+    vi.stubGlobal("AudioContext", PressContext);
+    localStorage.setItem("tv-music", "on");
+    mount(() => <Probe />, "/regtest/tv");
+    expect(button().dataset["music"]).toBe("starting");
+    // Pressed before the engine's code arrived.
+    button().click();
+    flush();
+    expect(button().getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("tv-music")).toBe("on");
+    // Made and resumed in the press itself, as Safari asks.
+    expect(PressContext.made).toHaveLength(1);
+    expect(PressContext.made[0]?.resumed).toBe(true);
+    await waitFor(() => expect(fake.calls).toContain("start with the press's context"));
+    flush();
+    expect(button().dataset["music"]).toBe("playing");
+    expect(fake.calls).not.toContain("stop");
+  });
+
+  it("takes a press while it waits as play, and shows waiting when the audio is interrupted", async () => {
+    mount(() => <Probe />, "/regtest/tv");
+    await press();
+    await waitFor(() => expect(fake.calls).toContain("start"));
+    flush();
+    expect(button().dataset["music"]).toBe("playing");
+    // The browser suspends the audio (Chromium), or interrupts it (Safari).
+    fake.become("held");
+    flush();
+    expect(button().dataset["music"]).toBe("waiting");
+    expect(button().getAttribute("aria-pressed")).toBe("true");
+    await press();
+    expect(fake.calls).not.toContain("stop");
+    expect(button().dataset["music"]).toBe("playing");
+    // And any key resumes it as well.
+    fake.become("held");
+    flush();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    flush();
+    expect(button().dataset["music"]).toBe("playing");
+  });
+
+  it("turns off, on, off and on with each press at once", async () => {
+    mount(() => <Probe />, "/regtest/tv");
+    await press();
+    await waitFor(() => expect(fake.calls).toContain("start"));
+    for (const [pressed, music] of [
+      ["false", "off"],
+      ["true", "playing"],
+      ["false", "off"],
+      ["true", "playing"],
+    ] as const) {
+      button().click();
+      flush();
+      expect(button().getAttribute("aria-pressed")).toBe(pressed);
+      expect(button().dataset["music"]).toBe(music);
+    }
+    expect(fake.calls.filter((c) => c === "start")).toHaveLength(3);
+  });
+
+  it("lets the button's own press decide while it waits, however long it is held", async () => {
+    localStorage.setItem("tv-music", "on");
+    fake.state.allowed = false;
+    mount(() => <Probe />, "/regtest/tv");
+    await waitFor(() => expect(fake.calls).toContain("start"));
+    flush();
+    expect(button().dataset["music"]).toBe("waiting");
+    fake.state.allowed = true;
+    // Its pointer down wakes nothing, so the click after a long hold still plays.
+    button().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    button().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    flush();
+    expect(fake.calls.filter((c) => c === "start")).toHaveLength(1);
+    await press();
+    expect(button().dataset["music"]).toBe("playing");
+    expect(fake.calls).not.toContain("stop");
+  });
+
+  it("stops on a press straight after a key let it sound", async () => {
+    localStorage.setItem("tv-music", "on");
+    fake.state.allowed = false;
+    mount(() => <Probe />, "/regtest/tv");
+    await waitFor(() => expect(fake.calls).toContain("start"));
+    fake.state.allowed = true;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    button().click();
+    flush();
+    expect(fake.calls.at(-1)).toBe("stop");
+    expect(button().dataset["music"]).toBe("off");
   });
 });

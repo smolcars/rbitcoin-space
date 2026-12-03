@@ -2,16 +2,14 @@
 // engine only when wanted, feeds it the chain while it is on, and remembers the choice, so a
 // screen that reloads after a deploy plays again.
 import { type Accessor, createEffect, createSignal, onCleanup } from "solid-js";
-import type { createMusic, Music } from "./music/music";
+import type { createMusic, Music, Sound } from "./music/music";
 
 /** Local storage: "on" while music is wanted, across reloads. */
 const KEY = "tv-music";
-/** How soon after a start, and then how often, it looks whether the browser lets it sound. */
-export const CHECK_MS = 500;
 
 /**
  * The button's `data-music`: off; on and starting; on but held until a press, since the browser
- * sounds a page only after one; or sounding.
+ * sounds a page only after one (or it suspended or interrupted the audio); or sounding.
  */
 export type MusicState = "off" | "starting" | "waiting" | "playing";
 
@@ -31,38 +29,53 @@ function load(): Promise<Engine> {
 export function MusicToggle(props: {
   /** Whether the controls show: the engine is fetched then, ahead of a press. */
   controls: Accessor<boolean>;
-  tip: Accessor<string | undefined>;
+  /** The tip's height: a new highest is a block found, and a reorg's lower tip is not. */
+  height: Accessor<number | undefined>;
   /** The next block's median fee rate, sat/vB. */
   fees: Accessor<number | undefined>;
   /** What arrives in the mempool, vB/s. */
   arrivals: Accessor<number | undefined>;
 }) {
   let music: Music | undefined;
-  let on = remembered();
+  let unsubscribe: (() => void) | undefined;
   let gone = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const [state, setState] = createSignal<MusicState>(on ? "starting" : "off");
+  /** A context made in a press before the engine loaded, so the press lets it sound. */
+  let early: AudioContext | undefined;
+  // Decisions read `on` and the engine itself: a signal written in a handler reads its old value
+  // until the batch flushes. The signals are for the button.
+  let on = remembered();
+  const [wanted, setWanted] = createSignal(on);
+  const [sound, setSound] = createSignal<Sound>("off");
+  const want = (v: boolean) => {
+    on = v;
+    setWanted(v);
+  };
+  const state = () => stateOf(wanted(), sound());
+  const now = () => stateOf(on, music?.state() ?? "off");
 
-  const later = () => {
-    clearTimeout(timer);
-    timer = setTimeout(check, CHECK_MS);
-  };
-  /** Whether it sounds yet, looked at until it does. */
-  const check = () => {
-    timer = undefined;
-    if (!on || !music) return;
-    const running = music.stats().state === "running";
-    setState(running ? "playing" : "waiting");
-    if (!running) later();
-  };
   const begin = (m: Music) => {
     if (!on || gone) return;
     const fees = props.fees();
     const arrivals = props.arrivals();
     if (fees !== undefined) m.setFees(fees);
     if (arrivals !== undefined) m.setArrivals(arrivals);
-    m.start();
-    later();
+    const ctx = early;
+    early = undefined;
+    m.start(ctx);
+  };
+  /** Safari lets a page sound only from a context resumed in the press itself, not after a fetch. */
+  const unlock = () => {
+    if (early || typeof AudioContext === "undefined") return;
+    try {
+      early = new AudioContext({ latencyHint: "playback" });
+      void early.resume().catch(() => undefined);
+    } catch {
+      early = undefined;
+    }
+  };
+  const dropEarly = () => {
+    void early?.close().catch(() => undefined);
+    early = undefined;
   };
   const play = () => {
     if (music) {
@@ -71,40 +84,44 @@ export function MusicToggle(props: {
     }
     load().then(
       ({ createMusic }) => {
-        music ??= createMusic();
+        if (!music) {
+          music = createMusic();
+          unsubscribe = music.subscribe(setSound);
+        }
         begin(music);
       },
       () => {
         // No engine to be had: the button stands off; the choice is kept for the next load.
-        if (gone) return;
-        on = false;
-        setState("off");
+        dropEarly();
+        if (!gone) want(false);
       },
     );
   };
   const press = () => {
-    // A press while it waits for one is the one it waited for.
-    if (on && state() !== "waiting") {
-      on = false;
+    // Only a press on music that sounds stops it: while it starts or waits, a press is for playing.
+    if (now() === "playing") {
+      want(false);
       remember(false);
-      clearTimeout(timer);
       music?.stop();
-      setState("off");
       return;
     }
-    on = true;
+    want(true);
     remember(true);
-    if (!music) setState("starting");
+    if (!music) unlock();
     play();
   };
 
   // A reload with music on starts it at once: a browser that allows it sounds, any other waits
   // for the first press, a key or a pointer, anywhere on the view.
   if (on) play();
-  const wake = () => {
-    if (!on || !music || state() === "playing") return;
-    music.start();
-    later();
+  let button: HTMLButtonElement | undefined;
+  const wake = (e: Event) => {
+    if (!on || now() === "playing") return;
+    // The button's own press decides there, from the state before this gesture resumed anything.
+    const own = e.target instanceof Node && button?.contains(e.target);
+    if (own && (!(e instanceof KeyboardEvent) || e.key === "Enter" || e.key === " ")) return;
+    if (music) music.start();
+    else unlock();
   };
   window.addEventListener("keydown", wake, true);
   window.addEventListener("pointerdown", wake, true);
@@ -120,18 +137,23 @@ export function MusicToggle(props: {
   createEffect(props.arrivals, (vbps) => {
     if (on && vbps !== undefined) music?.setArrivals(vbps);
   });
-  // The first tip is the page arriving, not a block.
-  createEffect(props.tip, (now, before) => {
-    if (on && before !== undefined && now !== undefined && now !== before) music?.block();
+  // The first height is the page arriving, not a block; a reorg's fork point is lower, not new.
+  let highest: number | undefined;
+  createEffect(props.height, (h) => {
+    if (h === undefined) return;
+    const found = highest !== undefined && h > highest;
+    if (highest === undefined || h > highest) highest = h;
+    if (found && on) music?.block();
   });
 
   onCleanup(() => {
     gone = true;
-    clearTimeout(timer);
     window.removeEventListener("keydown", wake, true);
     window.removeEventListener("pointerdown", wake, true);
     window.removeEventListener("pointerup", wake, true);
+    unsubscribe?.();
     music?.stop();
+    dropEarly();
   });
 
   return (
@@ -142,6 +164,9 @@ export function MusicToggle(props: {
       data-music={state()}
       title={state() === "waiting" ? "Plays after a press: a key or a tap" : undefined}
       onClick={press}
+      ref={(el) => {
+        button = el;
+      }}
     >
       <svg viewBox="0 0 20 20" aria-hidden="true">
         <path d="M7.5 14.5V5.5l9-2V13" />
@@ -151,6 +176,12 @@ export function MusicToggle(props: {
       Music
     </button>
   );
+}
+
+function stateOf(on: boolean, sound: Sound): MusicState {
+  if (!on) return "off";
+  if (sound === "sounding") return "playing";
+  return sound === "held" ? "waiting" : "starting";
 }
 
 function remembered(): boolean {
