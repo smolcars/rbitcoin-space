@@ -89,7 +89,11 @@ export function createMusic(seed = randomSeed()): Music {
         run(session);
         return;
       }
-      if (session) return;
+      if (session) {
+        // Started before any press (a reload with music on): this press lets it sound.
+        if (session.ctx.state === "suspended") void session.ctx.resume().catch(() => undefined);
+        return;
+      }
       let ctx: AudioContext;
       try {
         ctx = new AudioContext({ latencyHint: "playback" });
