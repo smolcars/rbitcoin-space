@@ -64,6 +64,14 @@
     stroke: currentColor;
     stroke-width: 1.6;
   }
+  /* Music wanted but held until a press (Music.tsx): pressed, quietly, its dot an empty ring. */
+  .tv-controls .btn[data-music="waiting"] {
+    background: var(--color-surface);
+  }
+  .tv-controls .btn[data-music="waiting"]::before {
+    background: none;
+    box-shadow: inset 0 0 0 1.5px var(--color-accent);
+  }
   /* The site's theme toggle, drawn as big as the buttons beside it. */
   .tv-controls .icon-btn {
     width: max(2.75rem, var(--touch));

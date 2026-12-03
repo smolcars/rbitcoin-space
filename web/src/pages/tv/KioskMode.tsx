@@ -1,6 +1,7 @@
 // What lets the TV view run unattended on a wall screen (docs/DESIGN.md "TV view"): controls that
 // show on input, a cursor that hides, Escape to leave, the palette's shortcut, the screen kept
-// awake, and a reload once the server runs a new release. All of it ends when the page is left.
+// awake, music on request, and a reload once the server runs a new release. All of it ends when
+// the page is left.
 import { useNavigate } from "@solidjs/router";
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { loadConfig } from "../../lib/config";
@@ -19,6 +20,7 @@ import {
   type Release,
   readRelease,
 } from "./kiosk";
+import { MusicToggle } from "./Music";
 import { watchRelease } from "./release";
 
 /** The root's class while the cursor is hidden (TvPage.css). */
@@ -34,7 +36,13 @@ const FULL_ESCAPE_MS = 1000;
  */
 const noteOpen = () => document.querySelector(".note") !== null;
 
-export function KioskMode(props: { network: Network; tip: () => string | undefined }) {
+export function KioskMode(props: {
+  network: Network;
+  tip: () => string | undefined;
+  /** The next block's median fee rate and the arrival rate, for the music. */
+  fees: () => number | undefined;
+  arrivals: () => number | undefined;
+}) {
   const navigate = useNavigate();
   const root = document.documentElement;
   const canFull = document.fullscreenEnabled && typeof root.requestFullscreen === "function";
@@ -217,6 +225,7 @@ export function KioskMode(props: { network: Network; tip: () => string | undefin
             Full screen
           </button>
         </Show>
+        <MusicToggle controls={shown} tip={props.tip} fees={props.fees} arrivals={props.arrivals} />
         <ThemeToggle />
         <button type="button" class="btn tv-controls__btn" onClick={leave}>
           <svg viewBox="0 0 20 20" aria-hidden="true">

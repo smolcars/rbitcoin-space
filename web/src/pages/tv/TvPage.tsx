@@ -98,6 +98,8 @@ function Tv(props: { network: Network; stage: Accessor<boolean> }) {
     const h = history.history();
     return h ? arriving(h, now()) : undefined;
   });
+  // The next block's median fee rate as the server projects it, for the music.
+  const nextRate = createMemo(() => mempool.projection().entries.at(-1)?.p.blocks[0]?.medianRate);
   const stale = () => mempool.stale() || nodeSilent(blocks.error()) || nodeSilent(mempool.error());
 
   // A new tip changes a polled mempool: ask at once rather than at the next tick. Only on a change
@@ -126,7 +128,7 @@ function Tv(props: { network: Network; stage: Accessor<boolean> }) {
 
   return (
     <div class={["tv", { "tv--stage": props.stage() }]}>
-      <KioskMode network={props.network} tip={tip} />
+      <KioskMode network={props.network} tip={tip} fees={nextRate} arrivals={rate} />
       <div
         class="tv__stage"
         style={{ "--tv-nudge-x": `${offset()[0]}px`, "--tv-nudge-y": `${offset()[1]}px` }}
