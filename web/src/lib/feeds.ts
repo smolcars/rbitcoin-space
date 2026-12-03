@@ -251,11 +251,11 @@ export function createPoll<T>(
       clearInterval(timer);
       document.removeEventListener("visibilitychange", due);
       // Switched off, an ask still out (or waiting out a refusal) is not wanted either; dropped,
-      // it never answered, so switched on again the poll asks at once rather than a period later.
+      // it never answered, so switched on again the poll is due at once (once the tab is shown).
       if (asking) {
         controller?.abort();
         asking = false;
-        lastAt = Number.NEGATIVE_INFINITY;
+        lastAt = 0;
       }
     };
   });
