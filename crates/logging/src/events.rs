@@ -1034,7 +1034,7 @@ event!(MempoolSummary, "mempool_summary", Info, keep);
 #[derive(Debug, Serialize)]
 pub struct MempoolPollFailed {
     pub network: &'static str,
-    /// `busy`, `timeout`, `unavailable`, `response_too_big`, `decode`, `auth` or `failed`.
+    /// A fixed label: the list is in `docs/LOGGING.md`.
     pub error: &'static str,
     pub failures: u32,
     pub retry_in_ms: u64,
