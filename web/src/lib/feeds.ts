@@ -36,8 +36,9 @@ const isAbort = (e: unknown) => e instanceof DOMException && e.name === "AbortEr
 
 let receipts = 0;
 /**
- * The next number in the order answers reached the page, across every feed: of two readings of one
- * thing from different transports, the one with the larger number is the newer.
+ * The next number in the order readings were taken, across every feed: a socket message when it
+ * arrives, an HTTP answer when it was asked. Of two readings of one thing from different
+ * transports, the one with the larger number is the newer.
  */
 export const receipt = (): number => ++receipts;
 
@@ -200,7 +201,7 @@ export function createPoll<T>(
 ): Feed<T> & { received: Accessor<number> } {
   const [data, setData] = createSignal<T>();
   const [error, setError] = createSignal<unknown>();
-  /** When `data` came, as a {@link receipt}; 0 before it has. */
+  /** When `data` was asked for, as a {@link receipt}; 0 before any has come. */
   const [received, setReceived] = createSignal(0);
   let controller: AbortController | undefined;
   let lastAt = Number.NEGATIVE_INFINITY;
@@ -210,12 +211,14 @@ export function createPoll<T>(
     const c = new AbortController();
     controller = c;
     lastAt = Date.now();
+    // An answer counts as of when it was asked: what reached the page meanwhile is newer.
+    const at = receipt();
     fetchApi<unknown>(network, path, { signal: c.signal, cached: true }).then(
       (v) => {
         if (c.signal.aborted) return;
         if (valid(v)) {
           setData(() => v);
-          setReceived(receipt());
+          setReceived(at);
           setError(undefined);
         } else {
           setError(new Error("unexpected reply"));
@@ -241,6 +244,8 @@ export function createPoll<T>(
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", due);
+      // Switched off, an ask still out (or waiting out a refusal) is not wanted either.
+      controller?.abort();
     };
   });
   onCleanup(() => controller?.abort());

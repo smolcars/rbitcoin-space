@@ -240,6 +240,29 @@ describe("the TV view's mempool", () => {
     expect(feed.figures()?.count).toBe(300);
   });
 
+  it("ranks an HTTP answer as of when it was asked, under a snapshot that came meanwhile", async () => {
+    // Every ask made while the socket is down answers only when the test says.
+    const answers: ((r: Response) => void)[] = [];
+    replies["/api/mempool"] = () =>
+      new Promise<Response>((resolve) => {
+        answers.push(resolve);
+      });
+    mount(() => <Probe />, "/regtest/tv");
+    FakeSocket.last().hello();
+    snapshot(100);
+    FakeSocket.last().drop(1006);
+    await reconnect();
+    expect(answers.length).toBeGreaterThan(0);
+    snapshot(300);
+    expect(feed.polling()).toBe(false);
+    // The answer asked for before the snapshot lands after it: it is the older reading.
+    for (const answer of answers) answer(summary(200)());
+    await vi.advanceTimersByTimeAsync(10);
+    FakeSocket.last().drop(1006);
+    await waitFor(() => expect(status()).not.toBe("live"));
+    expect(feed.figures()?.count).toBe(300);
+  });
+
   it("says nothing failed once the server says the mempool is not tracked", async () => {
     replies["/api/mempool"] = () => new Response("down", { status: 500 });
     mount(() => <Probe />, "/regtest/tv");
