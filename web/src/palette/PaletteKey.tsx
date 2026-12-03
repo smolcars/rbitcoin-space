@@ -61,6 +61,8 @@ export function PaletteKey(props: {
   query: () => string;
   /** The shortcut alone, without the header's two buttons: for a page with no header (the TV view). */
   keyOnly?: boolean;
+  /** Hears each state of the opener, for a page whose own keys must wait on it (the TV view's Escape). */
+  onState?: (state: Opener) => void;
 }) {
   const onApple = apple();
   const [state, setState] = createSignal<Opener>(IDLE);
@@ -71,6 +73,7 @@ export function PaletteKey(props: {
   let was: Opener["kind"] = "idle";
   const { send } = createOpener(load, (after, code) => {
     setState(after);
+    props.onState?.(after);
     if (after.kind === "open" && was !== "open" && code) setSession({ C: code, initial });
     if (after.kind === "idle") setSession(undefined);
     was = after.kind;

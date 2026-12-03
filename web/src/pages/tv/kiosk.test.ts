@@ -5,14 +5,16 @@ import {
   changed,
   IDLE_MS,
   idleTimer,
-  mayReload,
   moved,
   NUDGES,
+  nextStep,
   nudge,
+  paletteBusy,
   QUIET_MS,
   readRelease,
   releaseKey,
   retryDelay,
+  settle,
 } from "./kiosk";
 
 describe("the idle timer", () => {
@@ -83,8 +85,8 @@ describe("a pointer's movement", () => {
     expect(moved({ x: 10, y: 10 }, { x: 10, y: 9 })).toBe(true);
     expect(moved({ x: 10, y: 10 }, { x: 10, y: 10 })).toBe(false);
   });
-  it("takes the first event as where the pointer is, not as a move", () => {
-    expect(moved(undefined, { x: 10, y: 10 })).toBe(false);
+  it("counts the first event as a move: a keyboard-only start still shows the cursor", () => {
+    expect(moved(undefined, { x: 10, y: 10 })).toBe(true);
   });
 });
 
@@ -108,6 +110,16 @@ describe("the burn-in nudge", () => {
   });
   it("visits each offset once a round", () => {
     expect(new Set(NUDGES.map(([x, y]) => `${x},${y}`)).size).toBe(NUDGES.length);
+  });
+});
+
+describe("the palette's hold on Escape", () => {
+  it("holds while it is open, closing, or downloading to open", () => {
+    expect(paletteBusy({ kind: "idle" })).toBe(false);
+    expect(paletteBusy({ kind: "loading", want: false })).toBe(false);
+    expect(paletteBusy({ kind: "loading", want: true })).toBe(true);
+    expect(paletteBusy({ kind: "open" })).toBe(true);
+    expect(paletteBusy({ kind: "closing", reopen: false })).toBe(true);
   });
 });
 
@@ -142,13 +154,24 @@ describe("the release check", () => {
     expect(changed(unknown("0.6.0"), { revision: "", version: "" })).toBe(false);
   });
 
-  it("reloads once for a release, never again for the same one", () => {
-    expect(releaseKey({ revision: B, version: "0.6.0" })).toBe(B);
+  it("reloads for a new release it has not tried, and asks again soon only when it would", () => {
+    const page = { revision: A, version: "0.6.0" };
+    const b = { revision: B, version: "0.6.0" };
+    expect(releaseKey(b)).toBe(B);
     expect(releaseKey({ revision: "unknown", version: "0.7.0" })).toBe("0.7.0");
-    expect(mayReload(null, B)).toBe(true);
-    expect(mayReload(A, B)).toBe(true);
-    expect(mayReload(B, B)).toBe(false);
-    expect(mayReload(null, "")).toBe(false);
+    expect(nextStep(page, b, [], false)).toBe("reload");
+    expect(nextStep(page, b, [], true)).toBe("busy");
+    expect(nextStep(page, page, [], false)).toBe("wait");
+    // Tried already, so no reload, and no quicker asking while busy either.
+    expect(nextStep(page, b, [B], true)).toBe("wait");
+    // No session storage: a loop could not be told, so never.
+    expect(nextStep(page, b, undefined, false)).toBe("wait");
+  });
+
+  it("forgets what it tried once the page runs one of those releases", () => {
+    expect(settle([A, B], { revision: B, version: "" })).toStrictEqual([]);
+    const tried = [B];
+    expect(settle(tried, { revision: A, version: "" })).toBe(tried);
   });
 
   it("backs off from 15 s while the server does not answer, up to the usual wait", () => {

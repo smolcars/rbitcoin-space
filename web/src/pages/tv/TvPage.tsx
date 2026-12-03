@@ -5,6 +5,7 @@ import { type Accessor, createEffect, createMemo, createSignal, onCleanup, Show 
 import { Link } from "../../components/Link";
 import { BlockStrip } from "../../components/strip/BlockStrip";
 import { LiveIndicator } from "../../components/strip/LiveIndicator";
+import { motion } from "../../components/strip/motion";
 import { nodeSilent } from "../../components/strip/PageStrip";
 import { useNow } from "../../lib/clock";
 import { createBlockFeed } from "../../lib/feeds";
@@ -110,10 +111,14 @@ function Tv(props: { network: Network; stage: Accessor<boolean> }) {
     },
   );
 
-  // Each block shifts the stage a pixel or two against burn-in: a jump, not a movement.
+  // Each block shifts the stage a pixel or two against burn-in: a jump, not a movement. It comes
+  // once the new-block sequence is over, in a task of its own: moved in the strip's flush, between
+  // its two measures of every tile, it would set each tile a pixel off and glide the still ones.
   const [blocksSeen, setBlocksSeen] = createSignal(0);
   createEffect(tip, (at, before) => {
-    if (before !== undefined && at !== undefined && at !== before) setBlocksSeen((n) => n + 1);
+    if (before === undefined || at === undefined || at === before) return undefined;
+    const after = setTimeout(() => setBlocksSeen((n) => n + 1), motion().block);
+    return () => clearTimeout(after);
   });
   const offset = () => nudge(blocksSeen());
 

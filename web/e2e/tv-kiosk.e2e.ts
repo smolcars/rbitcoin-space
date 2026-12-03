@@ -3,6 +3,7 @@
 import type { Page } from "@playwright/test";
 import { CHECK_MS, IDLE_MS } from "../src/pages/tv/kiosk";
 import { expect, test } from "./fixtures";
+import { smallTargets } from "./targets";
 
 /** The view has its data: the rail names the newest block. */
 const ready = (page: Page) =>
@@ -75,6 +76,115 @@ test("Ctrl K opens the command palette, and its Escape closes it without leaving
   await page.keyboard.press("Escape");
   await expect(palette).toBeHidden();
   await expect(page).toHaveURL(/\/regtest\/tv$/);
+});
+
+test("a held Escape that closed the palette does not go on to leave", async ({ page }) => {
+  await page.goto("/regtest/tv");
+  await ready(page);
+  await page.keyboard.press("Control+k");
+  const palette = page.getByRole("dialog", { name: "Go to" });
+  await expect(palette).toBeVisible();
+  await page.keyboard.down("Escape");
+  await expect(palette).toBeHidden();
+  // The key's repeats, as a held key sends them once the palette has gone.
+  await page.evaluate(() => {
+    for (let i = 0; i < 3; i++) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", repeat: true }));
+    }
+  });
+  await page.keyboard.up("Escape");
+  await expect(page).toHaveURL(/\/regtest\/tv$/);
+});
+
+test("Escape while the palette's code is still downloading closes it, and stays", async ({
+  page,
+}) => {
+  // The palette's code is held back, as on a slow connection, until the test lets it go.
+  let release: (() => void) | undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let asked: (() => void) | undefined;
+  const asking = new Promise<void>((resolve) => {
+    asked = resolve;
+  });
+  await page.route(/\/Palette-[^/]*\.js$/, async (route) => {
+    asked?.();
+    await held;
+    await route.continue();
+  });
+  await page.goto("/regtest/tv");
+  await ready(page);
+  await page.keyboard.press("Control+k");
+  // The download is under way: the palette will open once it arrives.
+  await asking;
+  const went: string[] = [];
+  page.on("framenavigated", (f) => went.push(f.url()));
+  await page.keyboard.press("Escape");
+  release?.();
+  // Nothing to wait on proves that nothing navigated: a leave would land within this.
+  await page.waitForTimeout(500);
+  expect(went).toStrictEqual([]);
+  await expect(page).toHaveURL(/\/regtest\/tv$/);
+  await expect(page.getByRole("dialog", { name: "Go to" })).toBeHidden();
+  // Once it has nothing left to close, Escape leaves.
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(/\/regtest\/?$/);
+});
+
+test("a mouse's first movement after a keyboard-only start shows the cursor and the bar", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/regtest/tv");
+  await ready(page);
+  await page.clock.runFor(IDLE_MS + 100);
+  await expect(page.locator("html.tv-cursorless")).toHaveCount(1);
+  await page.mouse.move(600, 500);
+  await expect(page.locator("html.tv-cursorless")).toHaveCount(0);
+  await expect(controls(page)).toBeVisible();
+});
+
+test("full screen ends when a link leads off the view", async ({ page }) => {
+  await page.goto("/regtest/tv");
+  await ready(page);
+  await page.mouse.move(600, 500);
+  await page.getByRole("button", { name: "Full screen" }).click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
+  await page
+    .getByRole("link", { name: /rbitcoin/i })
+    .first()
+    .click();
+  await expect(page.getByRole("banner")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(false);
+});
+
+test.describe("on a landscape tablet", () => {
+  // The stage's rem is under 16 px here (1280 / 96): the bar's buttons still reach a thumb's 44.
+  test.use({ viewport: { width: 1280, height: 800 }, hasTouch: true });
+
+  test("the revealed bar's buttons are each a thumb's target", async ({ page }) => {
+    await page.goto("/regtest/tv");
+    await ready(page);
+    await expect(page.locator(".tv--stage")).toHaveCount(1);
+    await page.touchscreen.tap(640, 600);
+    // Faded all the way in: the check passes over what is still at no opacity.
+    await expect(controls(page)).toHaveCSS("opacity", "1");
+    expect(await smallTargets(page, ".tv-controls", false)).toStrictEqual([]);
+  });
+});
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("the stacked view is never nudged", async ({ page }) => {
+    await page.goto("/regtest/tv");
+    await ready(page);
+    const transform = await page
+      .locator(".tv__stage")
+      .evaluate((e) => getComputedStyle(e).transform);
+    expect(transform).toBe("none");
+  });
 });
 
 test.describe("after a deploy", () => {

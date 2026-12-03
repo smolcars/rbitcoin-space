@@ -1,5 +1,6 @@
 // The TV view's kiosk behaviour, as small pure parts (docs/DESIGN.md "TV view"): when the controls
 // and the cursor go, how the stage shifts against burn-in, and when a new release reloads it.
+import type { Opener } from "../../palette/opener";
 
 /** How long the controls and the cursor stay after the last input, in ms. */
 export const IDLE_MS = 3000;
@@ -54,10 +55,19 @@ export interface Point {
 /**
  * Whether a pointer event moved the pointer. Browsers send a move at the same place when the page
  * changes under a still mouse (a tile sliding in), and that must not wake the controls. The first
- * event after load has nothing to compare with, so it only sets where the pointer is.
+ * event has nothing to compare with: it is the mouse's first move since the page loaded, so it
+ * counts, or a keyboard-only start would never show the cursor again.
  */
 export function moved(before: Point | undefined, after: Point): boolean {
-  return before !== undefined && (before.x !== after.x || before.y !== after.y);
+  return before === undefined || before.x !== after.x || before.y !== after.y;
+}
+
+/**
+ * Whether the palette is open, closing, or downloading to open after a press: Escape is then
+ * the palette's. A download for a hover's warm-up alone is not.
+ */
+export function paletteBusy(state: Opener): boolean {
+  return state.kind === "loading" ? state.want : state.kind !== "idle";
 }
 
 /**
@@ -118,12 +128,29 @@ export function releaseKey(r: Release): string {
 }
 
 /**
- * Whether to reload for `served`: never twice for one release in a tab. A page that reloaded and
- * still runs the old release is being served it by something in between (a cache), and asking
- * again would loop.
+ * What the release check does with an answer: wait for the next ask, ask again soon because the
+ * page is busy, or reload. `tried` is every release this tab reloaded for that did not arrive;
+ * one of them answered again means something in between (a cache) still serves the old page, and
+ * reloading again would loop, however the releases alternate. Without the list (no session
+ * storage) it cannot tell a loop, so it never reloads. The guard comes before `busy`, so a release
+ * it will not reload for is asked about at the usual pace, not every few seconds.
  */
-export function mayReload(last: string | null, served: string): boolean {
-  return served !== "" && last !== served;
+export function nextStep(
+  page: Release,
+  served: Release,
+  tried: readonly string[] | undefined,
+  busy: boolean,
+): "wait" | "busy" | "reload" {
+  const key = releaseKey(served);
+  if (!changed(page, served) || tried === undefined || key === "" || tried.includes(key)) {
+    return "wait";
+  }
+  return busy ? "busy" : "reload";
+}
+
+/** The tried list once the page runs one of them: that reload arrived, so none of it holds now. */
+export function settle(tried: readonly string[], page: Release): readonly string[] {
+  return tried.includes(releaseKey(page)) ? [] : tried;
 }
 
 /** How often the server's release is asked for, in ms: a deploy shows within five minutes. */

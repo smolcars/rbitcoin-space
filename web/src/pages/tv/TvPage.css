@@ -9,8 +9,6 @@
   .tv__stage {
     display: flex;
     flex-direction: column;
-    /* The burn-in nudge (KioskMode): a jump of a pixel or two at each block, never animated. */
-    transform: translate(var(--tv-nudge-x, 0), var(--tv-nudge-y, 0));
   }
   .tv__now {
     display: none;
@@ -22,7 +20,8 @@
     cursor: none;
   }
   /* On the raised surface, shown on input and gone 3 s after it; sized in rem so it grows with
-     the stage, 44 px at a phone's 16 px. A row that takes one more button as it is. */
+     the stage, and never under a thumb's 44 px where the stage's rem is small (a landscape
+     tablet). A row that takes one more button as it is. */
   .tv-controls {
     position: fixed;
     z-index: var(--z-header);
@@ -52,7 +51,7 @@
     transition: opacity var(--dur-fade) var(--ease-out);
   }
   .tv-controls .btn {
-    min-height: 2.75rem;
+    min-height: max(2.75rem, var(--touch));
     white-space: nowrap;
     padding-inline: var(--space-3) var(--space-4);
   }
@@ -67,8 +66,8 @@
   }
   /* The site's theme toggle, drawn as big as the buttons beside it. */
   .tv-controls .icon-btn {
-    width: 2.75rem;
-    height: 2.75rem;
+    width: max(2.75rem, var(--touch));
+    height: max(2.75rem, var(--touch));
   }
   .tv-controls .icon-btn::before {
     inset: 0;
@@ -491,6 +490,13 @@
      centred in the view, so its top is half its height above the view's middle. */
   .tv--stage {
     position: relative;
+    /* The nudged stage reaches a pixel or two past the view: cut, never a page that scrolls. */
+    overflow: clip;
+  }
+  /* The burn-in nudge (TvPage): a jump of a pixel or two after each block, never animated. The
+     column that scrolls moves under the reader anyway, so it stays put. */
+  .tv--stage .tv__stage {
+    transform: translate(var(--tv-nudge-x, 0), var(--tv-nudge-y, 0));
   }
   .tv--stage .tv-controls {
     position: absolute;
