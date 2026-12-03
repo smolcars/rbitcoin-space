@@ -56,11 +56,21 @@ test("the TV view keeps keyboard focus on a tile in view when a new block pushes
   await expect(home).toBeFocused();
 });
 
-/** Waits for the strip's glides to end: the moment a new block's sequence could move focus. */
+/**
+ * Waits for the strip's glides to end: the moment a new block's sequence could move focus. Only
+ * finite animations count (a loading placeholder pulses for ever), a cancelled glide is as good
+ * as ended, and a glide that starts meanwhile is waited for too.
+ */
 async function settled(page: Page): Promise<void> {
-  await page
-    .locator(".block-strip")
-    .evaluate(async (strip) =>
-      Promise.all(strip.getAnimations({ subtree: true }).map(async (a) => a.finished)),
-    );
+  await page.locator(".block-strip").evaluate(async (strip) => {
+    const seen = new Set<Animation>();
+    for (let round = 0; round < 20; round++) {
+      const glides = strip
+        .getAnimations({ subtree: true })
+        .filter((a) => !seen.has(a) && a.effect?.getComputedTiming().endTime !== Infinity);
+      if (glides.length === 0) return;
+      for (const a of glides) seen.add(a);
+      await Promise.allSettled(glides.map(async (a) => a.finished));
+    }
+  });
 }
