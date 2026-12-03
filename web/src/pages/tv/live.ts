@@ -37,22 +37,34 @@ export function createTvMempool(network: Network, status: Accessor<LiveStatus>):
   const [topicOff, setTopicOff] = createSignal(false);
   const [state, setState] = createSignal<MempoolState>();
   const [silent, setSilent] = createSignal(false);
+  /**
+   * This connection has sent its snapshot. A socket is live at its greeting, before the snapshot:
+   * until it comes, the state kept from before a reconnect is older than what `/mempool` says.
+   */
+  const [current, setCurrent] = createSignal(false);
   const grace = setTimeout(() => setSilent(true), TOPIC_GRACE_MS);
   onCleanup(() => clearTimeout(grace));
   useTopic(mempoolTopic, {
     message: (m) => {
       setTopicOff(m.type === "off");
-      if (m.type === "mempool") setState(m);
+      if (m.type === "mempool") {
+        setState(m);
+        setCurrent(true);
+      }
     },
     resync: () => {
       // Each message is the whole state: the snapshot after a reconnect replaces what was missed.
+      setCurrent(false);
     },
   });
   const { projection, off: projectionOff } = createProjection();
   const off = () => topicOff() || projectionOff();
-  const live = () => status() === "live" && !off();
+  const live = () => status() === "live" && current() && !off();
   const polling = () =>
-    !off() && (status() === "reconnecting" || status() === "offline" || (!state() && silent()));
+    !off() &&
+    (status() === "reconnecting" ||
+      status() === "offline" ||
+      (!current() && (state() !== undefined || silent())));
   const polled = createPoll<MempoolSummary>(
     network,
     "/mempool",
@@ -69,7 +81,8 @@ export function createTvMempool(network: Network, status: Accessor<LiveStatus>):
       if (s && (live() || !p)) return figuresFromTopic(s);
       return p ? figuresFromSummary(p) : undefined;
     }),
-    error: () => (live() && state() ? undefined : polled.error()),
+    // An `off` says why there are no figures; a failed ask from before it is not the reason.
+    error: () => (off() || live() ? undefined : polled.error()),
     off,
     projection,
     stale: () =>

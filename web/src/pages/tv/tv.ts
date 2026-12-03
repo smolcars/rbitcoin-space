@@ -29,6 +29,24 @@ export const MIN_POINTS = 2;
 export const ARRIVING_WINDOW = 600;
 /** The time axis is marked every half hour back from now. */
 const TICK_EVERY = 1800;
+/**
+ * A record whose newest minute is older than this is not current: the sampler stalled or the
+ * last asks failed. A minute is stored a second after it ends and asked for 3 s later, so a
+ * current record's newest minute is at most about two minutes old.
+ */
+export const STALE_AFTER = 180;
+
+/** How old the record's newest minute is, in whole minutes, when it is not current; else 0. */
+export function lateness(h: History, now: number): number {
+  const last = h.points.at(-1)?.time ?? h.to;
+  const age = now - last;
+  return age > STALE_AFTER ? Math.floor(age / 60) * 60 : 0;
+}
+
+/** What the chart's head says of a record that is not current: `Last recorded 14 min ago.` */
+export function lateNote(late: number): string | undefined {
+  return late > 0 ? `Last recorded ${formatRelative(0, late)}, not current.` : undefined;
+}
 
 /**
  * Time on the mirrored axis: `to` (now) at `left`, `from` (the oldest moment) at `right`, so the
@@ -80,10 +98,13 @@ export function agoLabel(seconds: number): string {
   return seconds <= 0 ? "now" : formatRelative(0, seconds);
 }
 
-/** The vB a second that entered the mempool over its last ten recorded minutes, or undefined. */
-export function arriving(h: History, window = ARRIVING_WINDOW): number | undefined {
+/**
+ * The vB a second that entered the mempool over its last ten recorded minutes, or undefined, also
+ * when the record is not current: an old rate is never shown as what is arriving.
+ */
+export function arriving(h: History, now: number, window = ARRIVING_WINDOW): number | undefined {
   const last = h.points.at(-1);
-  if (!last) return undefined;
+  if (!last || lateness(h, now) > 0) return undefined;
   let n = 0;
   let sum = 0;
   for (const p of h.points) {
@@ -158,8 +179,8 @@ export interface ChartFrame {
   times: { x: number; label: string; anchor: "start" | "middle" | "end" }[];
   /** Where a block took transactions out, x in the viewBox. */
   blocks: number[];
-  /** The newest point's drawn total and the top of the stack there. */
-  latest: { total: number; y: number } | undefined;
+  /** The newest point's drawn total, the top of the stack there, and when: `now` or its age. */
+  latest: { total: number; y: number; label: string } | undefined;
   /** The stretch before recording began, x from and to in the viewBox; undefined when none. */
   unrecorded: { x0: number; x1: number } | undefined;
 }
@@ -167,9 +188,11 @@ export interface ChartFrame {
 /**
  * The chart in its viewBox: the layers from the floor up, stacked cheapest at the bottom, on the
  * mirrored time axis; the value and time ticks; a tick for each minute a block took transactions;
- * and the newest total, which is labelled at the "now" edge.
+ * and the newest total, which is labelled at the "now" edge. A record that is not current (`late`,
+ * from {@link lateness}) is labelled with its age instead, the axis too, so old data never reads
+ * as now.
  */
-export function chartFrame(h: History, s: Series, floor: number): ChartFrame {
+export function chartFrame(h: History, s: Series, floor: number, late = 0): ChartFrame {
   // A ten-band point from before the lowest band was split joins the twelve without the history
   // page's vertical edges: two hours back, that is a server older than the split, if any.
   const { layers } = layersFrom(s, floor);
@@ -191,7 +214,7 @@ export function chartFrame(h: History, s: Series, floor: number): ChartFrame {
   for (let back = 0; back <= span + h.step; back += TICK_EVERY) {
     const last = back + TICK_EVERY > span + h.step;
     const anchor = back === 0 ? "start" : last ? "end" : "middle";
-    times.push({ x: sx(Math.max(h.from, h.to - back)), label: agoLabel(back), anchor });
+    times.push({ x: sx(Math.max(h.from, h.to - back)), label: agoLabel(back + late), anchor });
   }
   const start = h.first === null ? undefined : Math.floor(h.first / h.step) * h.step;
   return {
@@ -202,7 +225,7 @@ export function chartFrame(h: History, s: Series, floor: number): ChartFrame {
     values: axis.ticks.map((t) => ({ y: sy(t), label: t === 0 ? "0" : formatSi(t, "vB") })),
     times,
     blocks: h.points.filter((p) => p.mined_count > 0).map((p) => sx(p.time)),
-    latest: typeof total === "number" ? { total, y: sy(total) } : undefined,
+    latest: typeof total === "number" ? { total, y: sy(total), label: agoLabel(late) } : undefined,
     unrecorded:
       start !== undefined && start > h.from ? { x0: sx(start), x1: sx(h.from) } : undefined,
   };

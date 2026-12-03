@@ -3,17 +3,7 @@ import { Link } from "../../components/Link";
 import { SectionHeader } from "../../components/SectionHeader";
 import { FEE_BANDS, feeBand, formatFeeRateUp } from "../../lib/format";
 import { paths } from "../../lib/network";
-import { type FeeAnswer, type FeeGroup, groupLevels } from "./fees";
-
-/**
- * Where an answer sits on a phone's two rows of two: one cell, a whole row, or both rows. A lone
- * answer beside a group of three takes its row too, so there are always exactly two rows. Wider,
- * the answers are one row of four, each as wide as the levels it stands for (`--span`).
- */
-function placement(span: number, groups: readonly FeeGroup[]): "cell" | "row" | "all" {
-  if (span === 4) return "all";
-  return span > 1 || groups.some((g) => g.span === 3) ? "row" : "cell";
-}
+import { type FeeAnswer, groupLevels, placement } from "./fees";
 
 /** The twelve bands, for the small ramp under each answer. */
 const BANDS = Array.from({ length: FEE_BANDS }, (_, i) => i + 1);

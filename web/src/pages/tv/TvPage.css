@@ -63,10 +63,11 @@
     gap: var(--space-3);
     margin-top: var(--space-3);
   }
+  /* A container, so its figure can step down to its width rather than be cut (below). */
   .tv-fees__item {
     grid-column: span var(--span);
     position: relative;
-    overflow: hidden;
+    container-type: inline-size;
     padding: var(--space-3) var(--space-3) var(--space-2);
     background: var(--color-surface);
     border: 1px solid var(--color-line);
@@ -77,6 +78,7 @@
     position: absolute;
     inset: 0 0 auto;
     height: 0.22rem;
+    border-radius: calc(var(--radius-m) - 1px) calc(var(--radius-m) - 1px) 0 0;
     background: var(--band, var(--color-line));
   }
   .tv-fees__when {
@@ -93,6 +95,34 @@
     font-size: var(--text-2xl);
     font-weight: var(--weight-bold);
     letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+  /* As large as its card allows: a long rate (`1 250`) in a wide face steps down to fit, at about
+     two thirds of an em a character, never past the page's largest size. */
+  .tv-fees__rate .num {
+    font-size: min(var(--rate-max, var(--text-2xl)), calc(100cqi / (var(--chars, 4) * 0.66)));
+  }
+  /* Two answers to a row on a phone, as on the home page; one where two do not fit. */
+  @media (max-width: 40em) {
+    .tv-fees__list {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .tv-fees__item {
+      grid-column: auto;
+    }
+    .tv-fees__item--row,
+    .tv-fees__item--all {
+      grid-column: span 2;
+    }
+  }
+  @media (max-width: 18.75em) {
+    .tv-fees__list {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .tv-fees__item--row,
+    .tv-fees__item--all {
+      grid-column: auto;
+    }
   }
   .tv-fees__unit {
     font-size: var(--text-xs);
@@ -170,6 +200,10 @@
     align-items: baseline;
     gap: var(--space-1) var(--space-4);
   }
+  .tv-history__late {
+    font-weight: var(--weight-medium);
+    color: var(--color-text);
+  }
   .tv-history__note {
     display: flex;
     flex-wrap: wrap;
@@ -246,21 +280,32 @@
     width: calc((var(--x1) - var(--x0)) * 100%);
     background: repeating-linear-gradient(-45deg, var(--color-line) 0 1px, transparent 1px 0.5rem);
   }
+  /* From the plot's top down to the line, the label at its foot: taller than the room above the
+     line (an old record's age wrapping on a narrow chart), it grows down rather than out the top. */
   .tv-chart__latest {
     position: absolute;
+    top: 0;
     left: var(--space-3);
-    top: max(calc(var(--y) * 100%), 1.6rem);
-    translate: 0 -120%;
+    height: calc(var(--y) * 100%);
+    min-height: fit-content;
+    max-width: calc(100% - 2 * var(--space-3));
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-end;
+  }
+  .tv-chart__latest p {
+    margin-bottom: 0.3rem;
     padding: 0.1rem var(--space-2);
     border-radius: var(--radius-s);
     background: var(--color-bg);
     font-size: var(--text-sm);
     color: var(--color-text-muted);
-    white-space: nowrap;
   }
   .tv-chart__latest b {
     font-size: var(--text-md);
     color: var(--color-text);
+    white-space: nowrap;
   }
   .tv-chart__axis {
     position: relative;
@@ -351,102 +396,95 @@
   }
 
   /* ---------- One column: a phone, a portrait screen, or a reader's larger text ---------- */
-  @media not ((min-width: 75em) and (min-aspect-ratio: 1/1)) {
-    .tv-rail__cell + .tv-rail__cell {
-      border-top: 1px solid var(--color-line);
-    }
-    .tv-history__note {
-      font-size: var(--text-xs);
-    }
+  .tv:not(.tv--stage) .tv-rail__cell + .tv-rail__cell {
+    border-top: 1px solid var(--color-line);
+  }
+  .tv:not(.tv--stage) .tv-history__note {
+    font-size: var(--text-xs);
   }
 
   /* ---------- The stage ---------- */
-  /* A reader's larger text makes 75em wider than the screen: the view then stacks, as on a phone,
-     rather than shrinking their text to fit a stage. */
-  @media (min-width: 75em) and (min-aspect-ratio: 1/1) {
-    :root.tv-root {
-      font-size: min(calc(100vw / 96), calc(100dvh / 54));
-    }
-    /* A test network's band stays above the stage: 2 × space-1 of padding, a line of text-sm at
-       the body's leading (1.8125 rem in all) and its 2 px border. */
-    :root.tv-root:not([data-network="mainnet"]) {
-      font-size: min(calc(100vw / 96), calc((100dvh - 2px) / 55.8125));
-    }
-    .tv {
-      --tile-w: 7.5rem;
-      --tile-h: 9.5rem;
-      --tile-gap: 1.6rem;
-      --gutter: 1.6rem;
-      flex: 1;
-      display: grid;
-      place-items: center;
-      /* Round a stage on a screen of another shape. */
-      background: var(--color-surface-sunken);
-    }
-    .tv__stage {
-      width: 96rem;
-      height: 54rem;
-      overflow: hidden;
-      display: grid;
-      grid-template-rows: auto auto minmax(0, 1fr) auto;
-      background: var(--color-bg);
-      outline: 1px solid var(--color-line);
-    }
-    .tv__lower {
-      position: relative;
-      display: grid;
-      grid-template-columns: var(--tv-now-x) minmax(0, 1fr);
-      min-height: 0;
-    }
-    /* The strip's "now" line, carried on down to the rail. */
-    .tv__now {
-      display: block;
-      position: absolute;
-      inset-block: 0;
-      left: var(--tv-now-x);
-      width: 2px;
-      background: repeating-linear-gradient(
-        to bottom,
-        var(--color-text) 0 4px,
-        transparent 4px 8px
-      );
-      pointer-events: none;
-    }
-    .tv-rail {
-      grid-template-columns: var(--tv-now-x) minmax(0, 1fr) minmax(0, 1fr);
-    }
-    .tv-rail__cell + .tv-rail__cell {
-      border-left: 1px solid var(--color-line);
-    }
-    .tv__waiting {
-      justify-content: space-between;
-      padding: var(--space-5) var(--space-7) var(--space-4) var(--gutter);
-    }
-    .tv-history {
-      padding: var(--space-5) var(--gutter) var(--space-4) 0;
-    }
-    /* Off the line, which the chart itself starts on. */
-    .tv-history__head,
-    .tv-history__empty {
-      margin-left: var(--space-5);
-    }
-    .tv-fees__rate .num {
-      font-size: 3rem;
-    }
-    /* Drawn in px elsewhere: on the stage they grow with it, so a 4K screen shows them too. */
-    .tv .live-state {
-      font-size: var(--text-md);
-    }
-    .tv .live-state__icon {
-      width: 0.75rem;
-      height: 0.75rem;
-    }
-    .tv .block-strip__key::before {
-      width: 0.875rem;
-      height: 0.625rem;
-    }
-    .tv-chart__plot {
-      min-height: 0;
-    }
+  /* Where TvPage's STAGE_QUERY holds (a landscape screen on which the stage's rem is at least three
+     quarters of the reader's text size), the page marks the root and the view; elsewhere it
+     stacks, as on a phone. */
+  :root.tv-root {
+    font-size: min(calc(100vw / 96), calc(100dvh / 54));
+  }
+  /* A test network's band stays above the stage: 2 × space-1 of padding, a line of text-sm at
+     the body's leading (1.8125 rem in all) and its 2 px border. */
+  :root.tv-root:not([data-network="mainnet"]) {
+    font-size: min(calc(100vw / 96), calc((100dvh - 2px) / 55.8125));
+  }
+  .tv--stage {
+    --tile-w: 7.5rem;
+    --tile-h: 9.5rem;
+    --tile-gap: 1.6rem;
+    --gutter: 1.6rem;
+    flex: 1;
+    display: grid;
+    place-items: center;
+    /* Round a stage on a screen of another shape. */
+    background: var(--color-surface-sunken);
+  }
+  .tv--stage .tv__stage {
+    width: 96rem;
+    height: 54rem;
+    overflow: hidden;
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    background: var(--color-bg);
+    outline: 1px solid var(--color-line);
+  }
+  .tv--stage .tv__lower {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--tv-now-x) minmax(0, 1fr);
+    min-height: 0;
+  }
+  /* The strip's "now" line, carried on down to the rail. */
+  .tv--stage .tv__now {
+    display: block;
+    position: absolute;
+    inset-block: 0;
+    left: var(--tv-now-x);
+    width: 2px;
+    background: repeating-linear-gradient(to bottom, var(--color-text) 0 4px, transparent 4px 8px);
+    pointer-events: none;
+  }
+  .tv--stage .tv-rail {
+    grid-template-columns: var(--tv-now-x) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .tv--stage .tv-rail__cell + .tv-rail__cell {
+    border-left: 1px solid var(--color-line);
+  }
+  .tv--stage .tv__waiting {
+    justify-content: space-between;
+    padding: var(--space-5) var(--space-7) var(--space-4) var(--gutter);
+  }
+  .tv--stage .tv-history {
+    padding: var(--space-5) var(--gutter) var(--space-4) 0;
+  }
+  /* Off the line, which the chart itself starts on. */
+  .tv--stage .tv-history__head,
+  .tv--stage .tv-history__empty {
+    margin-left: var(--space-5);
+  }
+  .tv--stage .tv-fees__item {
+    --rate-max: 3rem;
+  }
+  /* Drawn in px elsewhere: on the stage they grow with it, so a 4K screen shows them too. */
+  .tv--stage .live-state {
+    font-size: var(--text-md);
+  }
+  .tv--stage .live-state__icon {
+    width: 0.75rem;
+    height: 0.75rem;
+  }
+  .tv--stage .block-strip__key::before {
+    width: 0.875rem;
+    height: 0.625rem;
+  }
+  .tv--stage .tv-chart__plot {
+    min-height: 0;
   }
 }

@@ -17,19 +17,21 @@ const MIN_SPEED = 0.02;
  * it. While the mouse is over a box that can scroll, it is marked `data-grab`; while dragging,
  * `data-dragging`. Its `stop` ends the glide: call it before scrolling the box from code, since a
  * smooth scroll may not have moved the box by the glide's next frame, which would then carry on
- * over it.
+ * over it. While `still` says so, the box stands still: a press is a click and nothing is marked.
  */
-export function dragScroll(): ((el: HTMLElement) => void) & { stop: () => void } {
+export function dragScroll(
+  still: () => boolean = () => false,
+): ((el: HTMLElement) => void) & { stop: () => void } {
   let stop: (() => void) | undefined;
   const ref = owned<HTMLElement>((el) => {
-    const drag = attach(el);
+    const drag = attach(el, still);
     stop = drag.stop;
     return drag.detach;
   });
   return Object.assign(ref, { stop: () => stop?.() });
 }
 
-function attach(el: HTMLElement): { stop: () => void; detach: () => void } {
+function attach(el: HTMLElement, still: () => boolean): { stop: () => void; detach: () => void } {
   let pointer: number | undefined;
   let lastX = 0;
   let dragging = false;
@@ -48,7 +50,7 @@ function attach(el: HTMLElement): { stop: () => void; detach: () => void } {
   };
   const onEnter = (e: PointerEvent) => {
     if (e.pointerType === "mouse") {
-      el.toggleAttribute("data-grab", el.scrollWidth - el.clientWidth > 1);
+      el.toggleAttribute("data-grab", !still() && el.scrollWidth - el.clientWidth > 1);
     }
   };
   const onDown = (e: PointerEvent) => {
@@ -56,7 +58,7 @@ function attach(el: HTMLElement): { stop: () => void; detach: () => void } {
     if (e.pointerType !== "mouse" || e.button !== 0) return;
     // A modified click opens a link elsewhere or selects: it stays a click.
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-    if (el.scrollWidth - el.clientWidth <= 1) return;
+    if (still() || el.scrollWidth - el.clientWidth <= 1) return;
     pointer = e.pointerId;
     lastX = e.clientX;
     dragging = false;

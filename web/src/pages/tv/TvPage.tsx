@@ -1,7 +1,7 @@
 // The TV view (docs/DESIGN.md "TV view"): one network's blocks, mempool and fees on a 16:9 stage
 // for a wall screen, without the site's header or footer. Left of the "now" line what waits,
 // right of it what happened.
-import { createEffect, createMemo, onSettled, Show } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { Link } from "../../components/Link";
 import { BlockStrip } from "../../components/strip/BlockStrip";
 import { LiveIndicator } from "../../components/strip/LiveIndicator";
@@ -24,11 +24,31 @@ import "./TvPage.css";
 /** The class that scales the root to the stage while the view is open (TvPage.css). */
 const ROOT_CLASS = "tv-root";
 
+/**
+ * Where the view is a 16:9 stage: a landscape screen on which the stage's rem, the smaller of a
+ * 96th of its width and a 54th of its height, is at least three quarters of the reader's own text
+ * size (96 × 0.75 = 72em, 54 × 0.75 = 40.5em). Elsewhere it stacks in one column.
+ */
+export const STAGE_QUERY =
+  "(orientation: landscape) and (min-width: 72em) and (min-height: 40.5em)";
+
+/** Whether the screen holds the stage now, following it as the window or the text size changes. */
+function createStage(): Accessor<boolean> {
+  const query = matchMedia(STAGE_QUERY);
+  const [on, setOn] = createSignal(query.matches);
+  const change = () => setOn(query.matches);
+  query.addEventListener("change", change);
+  onCleanup(() => query.removeEventListener("change", change));
+  return on;
+}
+
 export default function TvPage() {
   usePageTitle(() => "TV view");
   const network = useNetwork();
-  // The stage is sized in rem: the root's size follows the screen only while this page is open.
-  onSettled(() => {
+  const stage = createStage();
+  // The stage is sized in rem: the root's size follows the screen only while it holds the stage.
+  createEffect(stage, (on) => {
+    if (!on) return undefined;
     const root = document.documentElement;
     root.classList.add(ROOT_CLASS);
     return () => root.classList.remove(ROOT_CLASS);
@@ -36,7 +56,7 @@ export default function TvPage() {
   // Everything on the page belongs to one network: switching networks starts it afresh.
   return (
     <Show when={network()} keyed>
-      {(n) => <Tv network={n} />}
+      {(n) => <Tv network={n} stage={stage} />}
     </Show>
   );
 }
@@ -51,16 +71,17 @@ function Clock() {
   );
 }
 
-function Tv(props: { network: Network }) {
+function Tv(props: { network: Network; stage: Accessor<boolean> }) {
   const status = useLiveStatus();
   const blocks = createBlockFeed(props.network, status);
   const mempool = createTvMempool(props.network, status);
   const fees = createFees(props.network, status);
   const tip = () => blocks.data()?.[0]?.id;
-  const history = createHistory(props.network, tip);
+  const history = createHistory(props.network, tip, mempool.off);
+  const now = useNow();
   const rate = createMemo(() => {
     const h = history.history();
-    return h ? arriving(h) : undefined;
+    return h ? arriving(h, now()) : undefined;
   });
   const stale = () => mempool.stale() || nodeSilent(blocks.error()) || nodeSilent(mempool.error());
 
@@ -68,15 +89,15 @@ function Tv(props: { network: Network }) {
   // of tip, not when the first list arrives.
   createEffect(
     () => [tip(), mempool.polling()] as const,
-    ([now, polling], prev) => {
+    ([at, polling], prev) => {
       const before = prev?.[0];
-      if (before === undefined || now === undefined || now === before) return;
+      if (before === undefined || at === undefined || at === before) return;
       if (polling) mempool.refresh();
     },
   );
 
   return (
-    <div class="tv">
+    <div class={["tv", { "tv--stage": props.stage() }]}>
       <div class="tv__stage">
         <div class="tv-bar">
           <h1 class="visually-hidden">TV view</h1>
@@ -99,7 +120,7 @@ function Tv(props: { network: Network }) {
           projection={mempool.projection}
           network={props.network}
           heading="h2"
-          fit
+          fit={props.stage()}
           indicator={false}
         />
         <div class="tv__lower">

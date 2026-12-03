@@ -66,6 +66,79 @@ test.describe("the TV view on a 1080p screen", () => {
   });
 });
 
+test.describe("the TV view's strip on the stage", () => {
+  test.use({ viewport: { width: 1920, height: 1080 } });
+
+  test("keeps the keys to the tiles in view, loads no past, and offers no drag", async ({
+    page,
+  }) => {
+    const pages: string[] = [];
+    page.on("request", (r) => {
+      if (/\/api\/v1\/blocks\/\d+$/.test(r.url())) pages.push(r.url());
+    });
+    await page.goto("/regtest/tv");
+    const newest = page
+      .getByRole("list", { name: "Mined blocks, newest first" })
+      .getByRole("link")
+      .first();
+    await expect(newest).toBeVisible();
+    await newest.focus();
+    for (let i = 0; i < 10; i++) {
+      await page.keyboard.press("ArrowRight");
+    }
+    const seen = await page.evaluate(() => {
+      const focused = document.activeElement?.getBoundingClientRect();
+      const view = document.querySelector(".block-strip__scroller")?.getBoundingClientRect();
+      return focused && view ? focused.right <= view.right + 1 : false;
+    });
+    expect(seen).toBe(true);
+    await page.locator(".block-strip__scroller").hover();
+    await expect(page.locator(".block-strip__scroller[data-grab]")).toHaveCount(0);
+    expect(pages).toStrictEqual([]);
+  });
+
+  test("syncs the browser's theme colour without a header", async ({ page }) => {
+    await page.goto("/regtest/tv");
+    await expect(page.getByRole("heading", { level: 1, name: "TV view" })).toBeAttached();
+    await expect(page.locator('meta[name="theme-color"]')).toHaveCount(1);
+    await expect(page.locator('meta[name="color-scheme"]')).toHaveAttribute(
+      "content",
+      /^(light|dark)$/,
+    );
+  });
+});
+
+test.describe("the TV view off the stage", () => {
+  test("stacks for a reader's larger text, the strip scrolling as on the home page", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "the text size is set through Chromium's DevTools");
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32, fixed: 26 } });
+    await page.goto("/regtest/tv");
+    await expect(page.getByRole("heading", { name: "Since the last block" })).toBeVisible();
+    await expect(page.locator("html.tv-root")).toHaveCount(0);
+    await expect(page.locator(".block-strip--fit")).toHaveCount(0);
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe(
+      "32px",
+    );
+  });
+
+  test("stacks on a portrait screen, the strip scrolling as on the home page", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 2560 });
+    await page.goto("/regtest/tv");
+    await expect(page.getByRole("heading", { name: "Since the last block" })).toBeVisible();
+    await expect(page.locator("html.tv-root")).toHaveCount(0);
+    await expect(page.locator(".block-strip--fit")).toHaveCount(0);
+    const scrolls = await page
+      .locator(".block-strip__scroller")
+      .evaluate((e) => getComputedStyle(e).overflowX);
+    expect(scrolls).toBe("auto");
+  });
+});
+
 test.describe("the TV view on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 

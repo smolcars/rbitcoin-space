@@ -1,9 +1,8 @@
 // What waits, left of the "now" line: the fee to pay now and the mempool (docs/DESIGN.md "TV view").
 import { type Accessor, createMemo, For, Show } from "solid-js";
 import { feeBand, formatFeeRateUp, formatSize, groupDigits } from "../../lib/format";
-import { type FeeAnswer, groupLevels, PRIORITIES } from "../home/fees";
-import type { MempoolFigures } from "../home/mempool";
-import { largestBand, rangeLabel, waitingLabel } from "../home/MempoolPanel";
+import { type FeeAnswer, groupLevels, placement, PRIORITIES } from "../home/fees";
+import { largestBand, type MempoolFigures, rangeLabel, waitingLabel } from "../home/mempool";
 import { rateText, share } from "../mempool/history";
 import { blocksWorth } from "./tv";
 
@@ -39,9 +38,13 @@ export function TvFees(props: { answer: Accessor<FeeAnswer | null | undefined> }
           <For each={groups()} keyed={(g) => g.name}>
             {(g) => (
               <div
-                class="tv-fees__item"
+                class={["tv-fees__item", `tv-fees__item--${placement(g().span, groups())}`]}
                 style={{
                   "--span": String(g().span),
+                  // The figure's length: it steps down to fit its card (TvPage.css).
+                  "--chars": String(
+                    g().rate === undefined ? 1 : formatFeeRateUp(g().rate ?? 0).length,
+                  ),
                   "--band":
                     band(g().rate) === undefined ? undefined : `var(--fee-${band(g().rate)})`,
                 }}

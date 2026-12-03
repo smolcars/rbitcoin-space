@@ -14,7 +14,17 @@ import { ApiError, fetchApp } from "../../lib/api";
 import { formatSize } from "../../lib/format";
 import type { Network } from "../../lib/network";
 import { type History, isHistory, recentMoment, seriesOf, sizeSummary } from "../mempool/history";
-import { chartFloor, chartFrame, chartNote, chartTitle, floorNote, VIEW } from "./tv";
+import { useNow } from "../../lib/clock";
+import {
+  chartFloor,
+  chartFrame,
+  chartNote,
+  chartTitle,
+  floorNote,
+  lateness,
+  lateNote,
+  VIEW,
+} from "./tv";
 
 /** A new minute lands about a second after each minute turns (docs/FRONTEND.md); ask just after. */
 const REFRESH_OFFSET_MS = 3000;
@@ -31,33 +41,62 @@ export interface HistoryFeed {
 
 /**
  * The last two hours of the mempool's record, asked again just after each minute is stored and
- * whenever a block lands. The last good answer stays through a failure.
+ * whenever the tip changes. One ask at a time: one made while another is out (and perhaps waiting
+ * out a busy refusal) waits for it to settle, then asks once. Nothing is asked while the mempool
+ * is not tracked or the tab is hidden, and nothing more once the server says it keeps no history.
+ * The last good answer stays through a failure.
  */
-export function createHistory(network: Network, tip: Accessor<string | undefined>): HistoryFeed {
+export function createHistory(
+  network: Network,
+  tip: Accessor<string | undefined>,
+  off: Accessor<boolean>,
+): HistoryFeed {
   const [history, setHistory] = createSignal<History>();
   const [failed, setFailed] = createSignal(false);
   const [noStore, setNoStore] = createSignal(false);
-  let controller: AbortController | undefined;
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let asked = false;
+  let asking = false;
+  /** Asked for while an ask was out: asked again once it settles. */
+  let again = false;
+  /** The server keeps no history: no later ask changes that. */
+  let stopped = false;
   const load = () => {
-    controller?.abort();
-    const c = new AbortController();
-    controller = c;
+    if (stopped || untrack(off) || document.hidden) return;
+    if (asking) {
+      again = true;
+      return;
+    }
+    asking = true;
     // Later asks follow the record, which an answer from the page's cache would predate.
     const fresh = asked;
     asked = true;
-    fetchApp<unknown>(network, "/mempool/history/2h", { signal: c.signal, cached: !fresh }).then(
+    const signal = controller.signal;
+    const settled = () => {
+      asking = false;
+      if (again && !signal.aborted) {
+        again = false;
+        load();
+      }
+    };
+    fetchApp<unknown>(network, "/mempool/history/2h", { signal, cached: !fresh }).then(
       (v) => {
-        if (c.signal.aborted) return;
+        if (signal.aborted) return;
         if (isHistory(v)) setHistory(v);
         setFailed(!isHistory(v));
         setNoStore(false);
+        settled();
       },
       (e: unknown) => {
-        if (c.signal.aborted) return;
+        if (signal.aborted) return;
         setFailed(true);
-        setNoStore(isNoStore(e));
+        if (isNoStore(e)) {
+          stopped = true;
+          clearTimeout(timer);
+          setNoStore(true);
+        }
+        settled();
       },
     );
   };
@@ -65,18 +104,28 @@ export function createHistory(network: Network, tip: Accessor<string | undefined
     timer = setTimeout(
       () => {
         load();
-        schedule();
+        if (!stopped) schedule();
       },
       60_000 - (Date.now() % 60_000) + REFRESH_OFFSET_MS,
     );
   };
+  // Back in view, a tab that skipped its asks catches up at once.
+  const shown = () => {
+    if (!document.hidden) load();
+  };
   untrack(load);
   schedule();
-  // A block takes transactions out: the record shows it with the next minute, asked at once.
-  createEffect(tip, () => load(), { defer: true });
+  document.addEventListener("visibilitychange", shown);
+  // A block takes transactions out: the record shows it with the next minute, asked at once. The
+  // first tip only arrives with the strip, after the ask above.
+  createEffect(tip, (now, before) => {
+    if (before === undefined || now === undefined || now === before) return;
+    load();
+  });
   onCleanup(() => {
-    controller?.abort();
+    controller.abort();
     clearTimeout(timer);
+    document.removeEventListener("visibilitychange", shown);
   });
   return { history, failed, noStore };
 }
@@ -103,11 +152,19 @@ export function MempoolChart(props: { feed: HistoryFeed; off: Accessor<boolean> 
       failed: props.feed.failed(),
       history: props.feed.history(),
     });
+  const now = useNow();
+  /** The record's age when it is not current, in whole minutes: it changes once a minute. */
+  const late = createMemo(() => {
+    const h = props.feed.history();
+    return h ? lateness(h, now()) : 0;
+  });
   const frame = createMemo(() => {
     const h = props.feed.history();
     const s = series();
-    return h && s && note() === undefined ? chartFrame(h, s, floor().band) : undefined;
+    return h && s && note() === undefined ? chartFrame(h, s, floor().band, late()) : undefined;
   });
+  /** What is drawn: from the floor up only when there is a drawing to start there. */
+  const title = () => chartTitle(frame() ? floor() : { band: 0, from: undefined, hidden: 0 });
   /** Since when the record runs, when it began inside the two hours. */
   const since = () => {
     const h = props.feed.history();
@@ -117,7 +174,7 @@ export function MempoolChart(props: { feed: HistoryFeed; off: Accessor<boolean> 
   };
   const label = () => {
     const h = props.feed.history();
-    const parts = [chartTitle(floor()), floorNote(floor()), h ? sizeSummary(h) : undefined];
+    const parts = [title(), lateNote(late()), floorNote(floor()), h ? sizeSummary(h) : undefined];
     return parts.filter(Boolean).join(". ");
   };
 
@@ -125,12 +182,15 @@ export function MempoolChart(props: { feed: HistoryFeed; off: Accessor<boolean> 
     <section class="tv-history" aria-labelledby="tv-history-title">
       <div class="tv-history__head">
         <h2 id="tv-history-title" class="tv-label">
-          {chartTitle(floor())}
+          {title()}
         </h2>
-        <p class="tv-history__note num">
+        <p class="tv-history__note">
           <Show when={frame()}>
-            <span>{floorNote(floor())}</span>
-            <span>{since()}</span>
+            <Show when={lateNote(late())}>
+              {(text) => <span class="tv-history__late">{text()}</span>}
+            </Show>
+            <span class="num">{floorNote(floor())}</span>
+            <span class="num">{since()}</span>
           </Show>
         </p>
       </div>
@@ -170,13 +230,15 @@ export function MempoolChart(props: { feed: HistoryFeed; off: Accessor<boolean> 
                 </svg>
                 <Show when={f().latest}>
                   {(l) => (
-                    <p
-                      class="tv-chart__latest num"
+                    <div
+                      class="tv-chart__latest"
                       style={{ "--y": share(l().y) }}
                       aria-hidden="true"
                     >
-                      <b>{formatSize(l().total)}</b> now
-                    </p>
+                      <p>
+                        <b class="num">{formatSize(l().total)}</b> {l().label}
+                      </p>
+                    </div>
                   )}
                 </Show>
               </div>

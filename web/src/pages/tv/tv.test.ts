@@ -10,6 +10,9 @@ import {
   chartNote,
   chartTitle,
   clockText,
+  lateness,
+  lateNote,
+  STALE_AFTER,
   floorNote,
   mirrored,
   sinceText,
@@ -136,6 +139,18 @@ describe("the chart's frame", () => {
     expect(g.times.at(-1)).toStrictEqual({ x: VIEW, label: "2 h ago", anchor: "end" });
     expect(g.times.at(-2)?.anchor).toBe("middle");
   });
+  it("says a record that is not current is old, never now", () => {
+    expect(lateness(h, T0 + 7200 + 119)).toBe(0);
+    expect(lateness(h, T0 + 7200 + STALE_AFTER)).toBe(0);
+    expect(lateness(h, T0 + 7200 + 14 * 60 + 20)).toBe(14 * 60);
+    expect(lateNote(0)).toBeUndefined();
+    expect(lateNote(14 * 60)).toBe("Last recorded 14 min ago, not current.");
+    const old = chartFrame(h, s, chartFloor(s).band, 14 * 60);
+    expect(old.latest?.label).toBe("14 min ago");
+    expect(old.times[0]?.label).toBe("14 min ago");
+    expect(old.times[1]?.label).toBe("44 min ago");
+    expect(f.latest?.label).toBe("now");
+  });
   it("labels the newest total and hatches the stretch before the record began", () => {
     expect(f.latest?.total).toBe(2_500_000);
     expect(f.unrecorded).toStrictEqual({ x0: VIEW / 2, x1: VIEW });
@@ -152,8 +167,10 @@ describe("the figures", () => {
       ],
     });
     // (60 000 × 1 + 120 000 × 3) / 4 a minute.
-    expect(arriving(h)).toBe(1750);
-    expect(arriving(history({ points: [] }))).toBeUndefined();
+    expect(arriving(h, T0 + 7260)).toBe(1750);
+    expect(arriving(history({ points: [] }), T0)).toBeUndefined();
+    // The sampler stalled: an old rate is not what is arriving now.
+    expect(arriving(h, T0 + 7200 + STALE_AFTER + 1)).toBeUndefined();
   });
   it("counts blocks' worth up", () => {
     expect(blocksWorth(0)).toBe("nothing waiting");
