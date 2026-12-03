@@ -240,7 +240,7 @@ describe("the TV view's mempool", () => {
     expect(feed.figures()?.count).toBe(300);
   });
 
-  it("ranks an HTTP answer as of when it was asked, under a snapshot that came meanwhile", async () => {
+  it("drops an HTTP answer asked for before a snapshot that came meanwhile", async () => {
     // Every ask made while the socket is down answers only when the test says.
     const answers: ((r: Response) => void)[] = [];
     replies["/api/mempool"] = () =>
@@ -255,6 +255,10 @@ describe("the TV view's mempool", () => {
     expect(answers.length).toBeGreaterThan(0);
     snapshot(300);
     expect(feed.polling()).toBe(false);
+    // The snapshot switches polling off, which aborts the asks still in flight.
+    const pending = signals.filter((_, i) => asks[i] === "/api/mempool");
+    expect(pending).toHaveLength(answers.length);
+    expect(pending.every((x) => x?.aborted === true)).toBe(true);
     // The answer asked for before the snapshot lands after it: it is the older reading.
     for (const answer of answers) answer(summary(200)());
     await vi.advanceTimersByTimeAsync(10);
