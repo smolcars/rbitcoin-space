@@ -16,6 +16,7 @@ import type { Network } from "../../lib/network";
 import { type History, isHistory, recentMoment, seriesOf, sizeSummary } from "../mempool/history";
 import { useNow } from "../../lib/clock";
 import {
+  ageOf,
   chartFloor,
   chartFrame,
   chartNote,
@@ -158,10 +159,17 @@ export function MempoolChart(props: { feed: HistoryFeed; off: Accessor<boolean> 
     const h = props.feed.history();
     return h ? lateness(h, now()) : 0;
   });
+  /** How old the answer itself is, likewise: the axis runs back from when the server answered. */
+  const behind = createMemo(() => {
+    const h = props.feed.history();
+    return h ? ageOf(h.to, now()) : 0;
+  });
   const frame = createMemo(() => {
     const h = props.feed.history();
     const s = series();
-    return h && s && note() === undefined ? chartFrame(h, s, floor().band, late()) : undefined;
+    return h && s && note() === undefined
+      ? chartFrame(h, s, floor().band, late(), behind())
+      : undefined;
   });
   /** What is drawn: from the floor up only when there is a drawing to start there. */
   const title = () => chartTitle(frame() ? floor() : { band: 0, from: undefined, hidden: 0 });

@@ -36,11 +36,15 @@ const TICK_EVERY = 1800;
  */
 export const STALE_AFTER = 180;
 
+/** How long ago `at` was, in whole minutes, when that is past {@link STALE_AFTER}; else 0. */
+export function ageOf(at: number, now: number): number {
+  const age = now - at;
+  return age > STALE_AFTER ? Math.floor(age / 60) * 60 : 0;
+}
+
 /** How old the record's newest minute is, in whole minutes, when it is not current; else 0. */
 export function lateness(h: History, now: number): number {
-  const last = h.points.at(-1)?.time ?? h.to;
-  const age = now - last;
-  return age > STALE_AFTER ? Math.floor(age / 60) * 60 : 0;
+  return ageOf(h.points.at(-1)?.time ?? h.to, now);
 }
 
 /** What the chart's head says of a record that is not current: `Last recorded 14 min ago.` */
@@ -189,10 +193,11 @@ export interface ChartFrame {
  * The chart in its viewBox: the layers from the floor up, stacked cheapest at the bottom, on the
  * mirrored time axis; the value and time ticks; a tick for each minute a block took transactions;
  * and the newest total, which is labelled at the "now" edge. A record that is not current (`late`,
- * from {@link lateness}) is labelled with its age instead, the axis too, so old data never reads
- * as now.
+ * from {@link lateness}) is labelled with its age instead; the axis runs back from when the server
+ * answered, so it counts from now by that answer's own age (`behind`, {@link ageOf} its `to`).
+ * Old data never reads as now.
  */
-export function chartFrame(h: History, s: Series, floor: number, late = 0): ChartFrame {
+export function chartFrame(h: History, s: Series, floor: number, late = 0, behind = 0): ChartFrame {
   // A ten-band point from before the lowest band was split joins the twelve without the history
   // page's vertical edges: two hours back, that is a server older than the split, if any.
   const { layers } = layersFrom(s, floor);
@@ -214,7 +219,7 @@ export function chartFrame(h: History, s: Series, floor: number, late = 0): Char
   for (let back = 0; back <= span + h.step; back += TICK_EVERY) {
     const last = back + TICK_EVERY > span + h.step;
     const anchor = back === 0 ? "start" : last ? "end" : "middle";
-    times.push({ x: sx(Math.max(h.from, h.to - back)), label: agoLabel(back + late), anchor });
+    times.push({ x: sx(Math.max(h.from, h.to - back)), label: agoLabel(back + behind), anchor });
   }
   const start = h.first === null ? undefined : Math.floor(h.first / h.step) * h.step;
   return {

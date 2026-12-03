@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { seriesOf } from "../mempool/history";
 import { history, point, T0 } from "../mempool/testdata";
 import {
+  ageOf,
   agoLabel,
   arriving,
   blocksWorth,
@@ -145,10 +146,20 @@ describe("the chart's frame", () => {
     expect(lateness(h, T0 + 7200 + 14 * 60 + 20)).toBe(14 * 60);
     expect(lateNote(0)).toBeUndefined();
     expect(lateNote(14 * 60)).toBe("Last recorded 14 min ago, not current.");
-    const old = chartFrame(h, s, chartFloor(s).band, 14 * 60);
+    // An answer kept through failures: the record and the axis are both 14 minutes behind.
+    const at = T0 + 7200 + 14 * 60 + 20;
+    const old = chartFrame(h, s, chartFloor(s).band, lateness(h, at), ageOf(h.to, at));
     expect(old.latest?.label).toBe("14 min ago");
     expect(old.times[0]?.label).toBe("14 min ago");
     expect(old.times[1]?.label).toBe("44 min ago");
+    // A fresh answer from a server that stopped recording: the axis is now, the newest total old.
+    const late = 29 * 60;
+    const stopped = history({ from: T0 + late, to: T0 + 7200 + late, first: T0 + 3600, points });
+    const g = chartFrame(stopped, seriesOf(stopped), 0, lateness(stopped, stopped.to + 10), 0);
+    expect(ageOf(stopped.to, stopped.to + 10)).toBe(0);
+    expect(g.latest?.label).toBe("29 min ago");
+    expect(g.times[0]?.label).toBe("now");
+    expect(g.times[1]?.label).toBe("30 min ago");
     expect(f.latest?.label).toBe("now");
   });
   it("labels the newest total and hatches the stretch before the record began", () => {
