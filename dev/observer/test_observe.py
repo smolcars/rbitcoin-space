@@ -181,13 +181,13 @@ class Window(unittest.TestCase):
 
 class Lab(unittest.TestCase):
     def test_interruption_during_creation_cleans_up_by_id(self):
-        for stage in ("network", "create", "start"):
+        for stage in (("network", "create"), ("create",), ("start",)):
             calls = []
 
             def docker(*args):
-                calls.append(args)
-                if args[0] == stage:
+                if args[:len(stage)] == stage:
                     signal.raise_signal(signal.SIGINT)
+                calls.append(args)
                 return args[0] + "-id"
 
             with self.subTest(stage=stage), patch.object(regtest, "docker", docker):
@@ -195,7 +195,7 @@ class Lab(unittest.TestCase):
                     with self.assertRaises(KeyboardInterrupt), regtest.lab_resources() as cleanup:
                         regtest.run(cleanup, False)
                 self.assertEqual(calls[-1], ("network", "rm", "network-id"))
-                if stage != "network":
+                if stage != ("network", "create"):
                     self.assertEqual(calls[-2], ("rm", "--force", "--volumes", "create-id"))
 
     def test_interruption_during_removal_waits_for_all_cleanup(self):
