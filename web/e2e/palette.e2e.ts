@@ -289,13 +289,15 @@ test("a phone opens it from beside its search as a sheet, with what was typed", 
   await go.click();
   await expect(field(page)).toHaveValue("foundry");
   await expect(field(page)).toBeFocused();
-  const box = await palette(page).locator(".palette__panel").boundingBox();
+  const panel = palette(page).locator(".palette__panel");
+  await expect(panel).toHaveCSS("transform", "none");
+  const box = await panel.boundingBox();
   expect(box?.width ?? 0).toBeGreaterThan(340);
   expect(box?.y ?? 99).toBeLessThan(20);
   await expect(palette(page).getByRole("option", { name: /Foundry USA/ })).toBeVisible();
   // As if the on-screen keyboard took half the screen: the sheet stays above it.
   await page.setViewportSize({ width: 360, height: 320 });
-  const shrunk = await palette(page).locator(".palette__panel").boundingBox();
+  const shrunk = await panel.boundingBox();
   expect((shrunk?.y ?? 0) + (shrunk?.height ?? 999)).toBeLessThanOrEqual(320);
 });
 
