@@ -20,7 +20,21 @@ import observe
 
 
 def docker(*args):
-    return subprocess.check_output(["docker", *args], text=True, stderr=subprocess.DEVNULL).strip()
+    # Ctrl-C belongs to the lab. Let Docker finish returning any new resource ID.
+    return subprocess.check_output(
+        ["docker", *args], text=True, stderr=subprocess.DEVNULL, start_new_session=True
+    ).strip()
+
+
+def create(cleanup, remove, *args):
+    # Defer termination until we can clean up the exact resource Docker created.
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+    try:
+        resource = docker(*args)
+        cleanup.callback(docker, *remove, resource)
+        return resource
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def address(container):
@@ -57,17 +71,14 @@ def run(cleanup, day):
     cookie = Path(cleanup.enter_context(tempfile.TemporaryDirectory())) / "cookie"
     cookie.write_text("observer:" + secrets.token_hex(24))
     cookie.chmod(0o444)
-    net = docker("network", "create", "--internal", name)
-    cleanup.callback(docker, "network", "rm", net)
+    net = create(cleanup, ("network", "rm"), "network", "create", "--internal", name)
 
     def start(role, network, flags, *options):
-        container = docker(
-            "run", "--rm", "-d", "--name", name + "-" + role, "--log-driver=none",
+        return create(
+            cleanup, ("stop",), "run", "--rm", "-d", "--name", name + "-" + role, "--log-driver=none",
             "--network", network, *options, image, "--network=regtest", "--no-seeds",
             "--no-discover", "--max-tip-age=1000000000", *flags,
         )
-        cleanup.callback(docker, "stop", container)
-        return container
 
     # Two listeners share a private IP so the port matters. No ports are published.
     peer = start("peer", net, [f"--listen=0.0.0.0:{steady}"])

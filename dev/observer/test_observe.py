@@ -1,7 +1,9 @@
 """Run with python3 -I dev/observer/test_observe.py."""
 
+from contextlib import ExitStack
 import json
 from pathlib import Path
+import signal
 import socket
 import sys
 import unittest
@@ -9,6 +11,7 @@ from unittest.mock import mock_open, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import observe
+import regtest
 
 
 def session(**kw):
@@ -115,11 +118,22 @@ class Window(unittest.TestCase):
         self.assertIsNone(report["distinct_outbound_ip_endpoints"])
         self.assertNotIn("private", json.dumps(report))
 
-    def test_reply_after_the_slot_is_missing(self):
-        def late():
-            self.now += 60
+    def test_suspend_during_request_within_one_slot(self):
+        def suspended():
+            self.now += 42
             return set()
 
+        self.sample = suspended
+        report = self.measure([[]])
+        self.assertEqual(report["failed_samples"], 1)
+        self.assertIsNone(report["distinct_outbound_ip_endpoints"])
+
+    def test_reply_after_the_slot_is_missing(self):
+        def late():
+            self.now += 2
+            return set()
+
+        self.sleep = lambda seconds: setattr(self, "now", max(59, self.now + seconds))
         self.sample = late
         report = self.measure([[]])
         self.assertEqual(report["failed_samples"], 1)
@@ -139,6 +153,26 @@ class Window(unittest.TestCase):
             report = self.measure([[one], [one], [other]])
         self.assertEqual(report["failed_samples"], 1)
         self.assertIsNone(report["distinct_outbound_ip_endpoints"])
+
+
+class Lab(unittest.TestCase):
+    def test_interruption_during_creation_cleans_up_by_id(self):
+        for stage in ("network", "run"):
+            calls = []
+
+            def docker(*args):
+                calls.append(args)
+                if args[0] == stage:
+                    signal.raise_signal(signal.SIGINT)
+                return args[0] + "-id"
+
+            with self.subTest(stage=stage), patch.object(regtest, "docker", docker):
+                with patch.object(regtest.subprocess, "check_output", return_value="image"):
+                    with self.assertRaises(KeyboardInterrupt), ExitStack() as cleanup:
+                        regtest.run(cleanup, False)
+                self.assertEqual(calls[-1], ("network", "rm", "network-id"))
+                if stage == "run":
+                    self.assertEqual(calls[-2], ("stop", "run-id"))
 
 
 if __name__ == "__main__":

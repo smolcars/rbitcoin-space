@@ -13,6 +13,7 @@ import signal
 import time
 
 MINUTE = 60
+DEADLINE = 10
 MAX_BODY = 4 << 20
 MAX_ROWS = 1024
 MAX_ENDPOINTS = 65536
@@ -97,7 +98,7 @@ class Node:
         # A socket timeout alone restarts on every read of a trickling response.
         previous = signal.signal(signal.SIGALRM, timeout)
         try:
-            signal.alarm(10)
+            signal.alarm(DEADLINE)
             return self._sample()
         finally:
             signal.alarm(0)
@@ -143,12 +144,16 @@ def measure(node, minutes, clock=boottime, sleep=time.sleep):
         for slot in range(minutes):
             due = start + slot * MINUTE
             sleep(max(0, due - clock()))
-            if clock() >= due + MINUTE:
+            requested = clock()
+            if requested >= due + MINUTE:
                 skipped += 1
                 continue
             try:
                 current = node.sample()
-                if clock() >= due + MINUTE or len(seen) + len(current - seen) > MAX_ENDPOINTS:
+                # SIGALRM stops during suspend. Boot time also counts that interval.
+                if clock() >= min(requested + DEADLINE, due + MINUTE):
+                    raise InvalidSample
+                if len(seen) + len(current - seen) > MAX_ENDPOINTS:
                     raise InvalidSample
             except (OSError, HTTPException, ValueError, RecursionError, InvalidSample):
                 failed += 1
