@@ -253,6 +253,15 @@
   .nodes__coverage {
     min-width: 0;
   }
+  .nodes__hourly {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+    gap: var(--space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-variant-numeric: tabular-nums;
+  }
   .nodes__hours {
     display: grid;
     grid-template-columns: repeat(24, minmax(0, 1fr));

@@ -338,6 +338,9 @@ function Breakdown(props: {
 const DAY = 86_400;
 const total = (point: Endpoints) => point.ipv4 + point.ipv6;
 
+const hourly = (hour: number, n: number) =>
+  `${String(hour).padStart(2, "0")}:00 UTC · ${n} of 60 minutes`;
+
 function NetworkView(props: { report: Observation; time: number }) {
   const count = () => total(props.report);
   const minutes = () => props.report.hours.reduce((sum, n) => sum + n, 0);
@@ -355,7 +358,7 @@ function NetworkView(props: { report: Observation; time: number }) {
           <div class="nodes__hours" aria-hidden="true">
             <For each={props.report.hours}>
               {(n, i) => (
-                <span title={`${String(i()).padStart(2, "0")}:00 UTC · ${n} of 60 minutes`}>
+                <span title={hourly(i(), n)}>
                   <Show when={n > 0}>
                     <span style={{ "--share": `${(100 * n) / 60}%` }} />
                   </Show>
@@ -374,6 +377,13 @@ function NetworkView(props: { report: Observation; time: number }) {
             {groupDigits(minutes())} of {groupDigits(1440)} minutes sampled.{" "}
             {missing() > 0 ? "Partial day. Excluded from daily comparisons." : "No gaps so far."}
           </p>
+          <More label="Minutes sampled by hour">
+            <ul class="nodes__hourly">
+              <For each={props.report.hours.slice(0, Math.floor((props.time % DAY) / 3600) + 1)}>
+                {(n, i) => <li>{hourly(i(), n)}</li>}
+              </For>
+            </ul>
+          </More>
         </div>
       </div>
       <Show when={count() > 0} fallback={<Empty title="No outbound IP endpoints sampled yet" />}>
@@ -455,37 +465,36 @@ function DailyHistory(props: { days: Day[] }) {
                 )}
               </For>
             </dl>
-            <Show
-              when={points().length > 1}
-              fallback={<p>One complete day in this period. The trend needs two.</p>}
-            >
-              <Pending fallback={<Loading label="Loading the chart" />}>
-                <Chart
-                  label="Sampled outbound endpoints"
-                  height={220}
-                  x={points().map((p) => p.start)}
-                  left={
-                    Math.max(...totals()) < 4
-                      ? { format: groupDigits, domain: [0, 4] }
-                      : { format: groupDigits, zero: true }
-                  }
-                  gap={DAY}
-                  series={[
-                    {
-                      name: "Endpoints",
-                      values: totals(),
-                      draw: "line",
-                      marks: true,
-                      format: groupDigits,
-                    },
-                  ]}
-                  notes={[
-                    { name: "IPv4", values: points().map((p) => p.ipv4), format: groupDigits },
-                    { name: "IPv6", values: points().map((p) => p.ipv6), format: groupDigits },
-                  ]}
-                />
-              </Pending>
+            <Show when={points().length === 1}>
+              <p>One complete day in this period. The trend needs two.</p>
             </Show>
+            <Pending fallback={<Loading label="Loading the chart" />}>
+              <Chart
+                label="Sampled outbound endpoints"
+                height={220}
+                domain={[day().start - (range() - 1) * DAY, day().start]}
+                x={points().map((p) => p.start)}
+                left={
+                  Math.max(...totals()) < 4
+                    ? { format: groupDigits, domain: [0, 4] }
+                    : { format: groupDigits, zero: true }
+                }
+                gap={DAY}
+                series={[
+                  {
+                    name: "Endpoints",
+                    values: totals(),
+                    draw: "line",
+                    marks: true,
+                    format: groupDigits,
+                  },
+                ]}
+                notes={[
+                  { name: "IPv4", values: points().map((p) => p.ipv4), format: groupDigits },
+                  { name: "IPv6", values: points().map((p) => p.ipv6), format: groupDigits },
+                ]}
+              />
+            </Pending>
             <Show when={props.days.length > 1}>
               <div
                 class="nodes__range"

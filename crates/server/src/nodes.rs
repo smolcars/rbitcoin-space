@@ -19,6 +19,7 @@ use crate::{NetworkContext, error::ApiError};
 
 const PAGE: usize = 25;
 const MAX_SESSIONS: usize = 1024;
+const DEADLINE: u64 = 10;
 
 #[derive(Default)]
 pub(super) struct Snapshots(Mutex<Vec<Bytes>>);
@@ -234,7 +235,7 @@ async fn sample(
             return Err("too_many_sessions");
         }
         let time = unix_now();
-        if time / MINUTE != started / MINUTE || time < started || time - started >= 10 {
+        if time / MINUTE != started / MINUTE || time < started || time - started >= DEADLINE {
             return Err("peer_late");
         }
         let completed = day.add(generation, time, &samples)?;
@@ -262,11 +263,28 @@ async fn sample(
         inbound: inbound as i64,
         outbound: (peers.len() - inbound) as i64,
     };
-    let history = peers::observe(store, generation, point, window.is_some(), completed)
-        .await
-        .map_err(|e| e.label())?;
+    let history = save(store, generation, point, window.is_some(), completed).await?;
     let observation = window.as_ref().map(|day| day.report(history.days));
     encode(time, &peers, history.counts, observation).map_err(|_| "encode")
+}
+
+async fn save(
+    store: &store::Store,
+    generation: u64,
+    point: Count,
+    daily: bool,
+    completed: Option<peers::Day>,
+) -> Result<peers::History, &'static str> {
+    let write = peers::observe(store, generation, point, daily, completed);
+    // A store hold can otherwise keep yesterday's addresses in memory indefinitely.
+    let result = if daily {
+        tokio::time::timeout(Duration::from_secs(DEADLINE), write)
+            .await
+            .map_err(|_| "peer_late")?
+    } else {
+        write.await
+    };
+    result.map_err(|e| e.label())
 }
 
 pub(super) async fn run(ctx: Arc<NetworkContext>) {
@@ -317,6 +335,27 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use serde_json::{Value, json};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_store_hold_cannot_block_daily_expiration() {
+        let dir = std::env::temp_dir().join(format!("peer-hold-{}", std::process::id()));
+        let store = store::Store::open(&dir, "regtest", store::Options::default()).unwrap();
+        let generation = store.generation();
+        store.set_gate(Gate::Held);
+        let point = Count {
+            time: 0,
+            inbound: 0,
+            outbound: 0,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(MINUTE),
+            save(&store, generation, point, true, None),
+        )
+        .await;
+        store.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(matches!(result, Ok(Err("peer_late"))));
+    }
 
     #[test]
     fn only_known_labels_and_numeric_releases_reach_the_directory() {

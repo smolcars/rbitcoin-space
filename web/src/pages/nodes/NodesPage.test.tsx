@@ -176,3 +176,23 @@ test("the first valid zero sample is distinct from missing daily history", async
   expect(el.textContent).toContain("first full UTC day");
   expect(el.querySelector(".nodes__changes")).toBeNull();
 });
+
+test("offers figures and CSV with one complete day and lists elapsed hours", async () => {
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      ...sample,
+      summary: {
+        ...sample.summary,
+        time: today + 3600,
+        observation: { ...observation, days: observation.days.slice(-1) },
+      },
+    }),
+  );
+  const el = mount(() => <NodesPage />, "/nodes?view=network");
+  await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+  expect(el.querySelector(".chart__figures")).not.toBeNull();
+  const hours = el.querySelectorAll(".nodes__hourly li");
+  expect(hours).toHaveLength(2);
+  expect(hours[0]?.textContent).toContain("00:00 UTC · 5 of 60 minutes");
+  expect(hours[1]?.textContent).toContain("01:00 UTC · 0 of 60 minutes");
+});
