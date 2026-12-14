@@ -219,6 +219,7 @@ test("coverage distinguishes old records from a measured zero", async () => {
     points: [
       {
         ...point,
+        time: time - 900,
         connected: 0,
         coverage: {
           observers: 1,
@@ -230,6 +231,8 @@ test("coverage distinguishes old records from a measured zero", async () => {
           matched: 0,
         },
       },
+      // A clock rollback can put a pre-migration row after a measured snapshot.
+      point,
     ],
   });
   document.dispatchEvent(new Event("visibilitychange"));

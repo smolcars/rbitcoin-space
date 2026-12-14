@@ -397,6 +397,7 @@ event!(RpcReachable, "rpc_reachable", Info, keep);
 pub struct ObserverStatus {
     pub network: &'static str,
     pub observer: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<&'static str>,
     pub failures: u32,
 }
@@ -2787,6 +2788,17 @@ mod tests {
             assert_eq!(text.matches('\n').count(), 1, "{text}");
             assert!(text.contains(&format!(" {name}")), "{text}");
         }
+    }
+
+    #[test]
+    fn an_observer_recovery_omits_the_error() {
+        let event = ObserverStatus {
+            network: "signet",
+            observer: 1,
+            error: None,
+            failures: 3,
+        };
+        assert!(serde_json::to_value(event).unwrap().get("error").is_none());
     }
 
     #[test]

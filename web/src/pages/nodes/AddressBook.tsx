@@ -58,10 +58,10 @@ export function AddressBook(props: { network: Network; coverage: boolean }) {
   });
   // The last good report stays available only for the range it describes.
   const report = () => (request.latest?.id === period() ? request.latest.data : undefined);
-  const latest = () => {
-    const point = request.latest?.data.points.at(-1);
-    return props.coverage && !point?.coverage ? undefined : point;
-  };
+  const latest = createMemo(() => {
+    const points = request.latest?.data.points;
+    return (props.coverage ? points?.filter((p) => p.coverage) : points)?.at(-1);
+  });
   const name = () => (props.coverage ? "coverage" : "address book");
   const now = useNow();
   onSettled(() => {
@@ -401,7 +401,7 @@ function History(props: { report: Report; coverage: boolean }) {
           All observers reported in {groupDigits(points().length - partial())} of those.{" "}
         </Show>
         {points().length === 1
-          ? "The dot at the right marks the only reading in this period."
+          ? "The dot marks the only reading in this period."
           : "Missing readings leave gaps."}
       </p>
     </>
