@@ -2,7 +2,6 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
-use std::num::NonZeroU16;
 
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -36,7 +35,7 @@ impl Rpc {
 struct Entry {
     network: String,
     address: String,
-    port: NonZeroU16,
+    port: u16,
 }
 
 impl<'de> Deserialize<'de> for AddressBook {
@@ -60,11 +59,14 @@ impl<'de> Deserialize<'de> for AddressBook {
                     if matches!(row.network.as_str(), "onion" | "i2p" | "cjdns") {
                         continue;
                     }
+                    if row.port == 0 {
+                        return Err(A::Error::custom("invalid IP endpoint port"));
+                    }
                     let ip = match (row.network.as_str(), row.address.parse::<IpAddr>()) {
                         ("ipv4", Ok(ip @ IpAddr::V4(_))) | ("ipv6", Ok(ip @ IpAddr::V6(_))) => ip,
                         _ => return Err(A::Error::custom("invalid address book entry")),
                     };
-                    endpoints.insert(SocketAddr::new(ip, row.port.get()));
+                    endpoints.insert(SocketAddr::new(ip, row.port));
                 }
                 Ok(AddressBook(endpoints))
             }

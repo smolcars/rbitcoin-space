@@ -43,7 +43,7 @@ To add the Network view at `/nodes?view=network`, set `{NET}_NODES_HISTORY_ENABL
 
 Set `{NET}_OBSERVATORY_ENABLED=true` to record [address book counts](STORE.md#address_book_counts) for this network. It defaults to off and requires `DATA_DIR`. It runs independently of the mempool and both peer observation switches. Enabling it alone leaves the peer directory and its HTTP route off.
 
-At startup and each UTC quarter hour, the worker reads `getblockchaininfo`, `getnodeaddresses` and `getpeerinfo` from the configured node. It only reads a synced node on the expected chain. It never contacts the listed endpoints. Each worker uses one separate RPC slot, at most 4 MiB per reply and a ten-second deadline for the whole sample. Failures retry after 30 seconds, doubling up to 15 minutes. The worker skips held stores. A failure leaves the explorer running and the previous observations intact.
+At startup and each UTC quarter hour, the worker reads `getblockchaininfo`, `getnodeaddresses` and `getpeerinfo` from the configured node. It checks that the node reports the expected chain and that relay is not inhibited (`initialblockdownload=false`) before reading the book. It never contacts the listed endpoints. Each worker uses one separate RPC slot, at most 4 MiB per reply and a ten-second deadline for the three reads. Once it submits the counts, it waits for the store to acknowledge the write. Failures retry after 30 seconds, doubling up to 15 minutes. The worker skips held stores. A failure leaves the explorer running and the previous observations intact.
 
 ### Lightning
 

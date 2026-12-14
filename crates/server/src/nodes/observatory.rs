@@ -33,21 +33,29 @@ fn counts(book: &AddressBook, rows: &[PeerSample]) -> Result<BookCounts, &'stati
     })
 }
 
-async fn sample(rpc: &Rpc, network: Network, store: &Store) -> Result<u64, &'static str> {
+async fn read(rpc: &Rpc, network: Network) -> Result<BookCounts, &'static str> {
+    let status = rpc.blockchain_info().await.map_err(rpc_error)?;
+    if status.chain != network.rpc_chain() || status.initialblockdownload {
+        return Err("peer_syncing");
+    }
+    let book = rpc.address_book().await.map_err(rpc_error)?;
+    let sessions = rpc.peer_samples().await.map_err(rpc_error)?;
+    counts(&book, &sessions)
+}
+
+async fn sample(
+    store: &Store,
+    read: impl Future<Output = Result<BookCounts, &'static str>>,
+) -> Result<u64, &'static str> {
     let generation = store.generation();
     if store.gate() != Gate::Open {
         return Err("held");
     }
     let started = unix_now();
-    let status = rpc.blockchain_info().await.map_err(rpc_error)?;
-    if status.chain != network.rpc_chain() || status.initialblockdownload {
-        return Err("peer_syncing");
-    }
-    let totals = {
-        let book = rpc.address_book().await.map_err(rpc_error)?;
-        let sessions = rpc.peer_samples().await.map_err(rpc_error)?;
-        counts(&book, &sessions)?
-    };
+    // Dropping a queued write cannot cancel its commit. Only time out the reads.
+    let totals = timeout(Duration::from_secs(DEADLINE), read)
+        .await
+        .map_err(|_| "timeout")??;
     let now = unix_now();
     if now < started || now - started >= DEADLINE {
         return Err("clock");
@@ -94,12 +102,7 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
                 continue;
             }
         }
-        let result = timeout(
-            limits.timeout,
-            sample(&rpc, ctx.config.network, &table.store),
-        )
-        .await
-        .unwrap_or(Err("timeout"));
+        let result = sample(&table.store, read(&rpc, ctx.config.network)).await;
         match result {
             Ok(observed) => {
                 if first || failures > 0 {
@@ -131,6 +134,42 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use serde_json::json;
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_commit_still_acknowledges_a_timely_read() {
+        let dir = std::env::temp_dir().join(format!("book-slow-{}", std::process::id()));
+        let store = Store::open(&dir, "regtest", engine::store::Options::default()).unwrap();
+        let (started, busy) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let blocker = store.write(move |_| {
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+            Ok(())
+        });
+        let check = async {
+            busy.await.unwrap();
+            assert_eq!(sample(&store, std::future::pending()).await, Err("timeout"));
+            let write = sample(&store, async {
+                Ok(BookCounts {
+                    ipv4: 2,
+                    ipv6: 1,
+                    connected: 1,
+                })
+            });
+            tokio::pin!(write);
+            let waiting = timeout(Duration::from_secs(DEADLINE + 1), &mut write).await;
+            release.send(()).unwrap();
+            assert!(
+                waiting.is_err(),
+                "the read deadline cancelled a queued write"
+            );
+            write.await.unwrap();
+        };
+        let (done, ()) = tokio::join!(blocker, check);
+        done.unwrap();
+        store.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn overlap_counts_only_negotiated_outbound_endpoints_in_the_book() {

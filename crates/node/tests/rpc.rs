@@ -606,7 +606,8 @@ async fn address_book_counts_distinct_ip_sockets_and_ignores_metadata() {
             {"network":"ipv4","address":"192.0.2.1","port":other},
             {"network":"ipv6","address":"2001:db8::1","port":port,"time":0},
             {"network":"ipv6","address":"2001:db8:0:0::1","port":port,"time":100},
-            {"network":"onion","address":"hidden","port":port}
+            {"network":"onion","address":"hidden","port":port},
+            {"network":"i2p","address":"excluded","port":0}
         ]});
         Reply::new(200, body.to_string())
     })
