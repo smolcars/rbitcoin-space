@@ -1,4 +1,6 @@
 //! Observations of the configured node's connections. Only counts reach disk.
+mod daily;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -132,6 +134,8 @@ struct Summary {
     v2: usize,
     ages: [usize; 6],
     history: Vec<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observation: Option<daily::Report>,
 }
 
 #[derive(Serialize)]
@@ -142,7 +146,12 @@ struct Answer<'a> {
     peers: &'a [Peer],
 }
 
-fn encode(time: u64, peers: &[Peer], history: Vec<Count>) -> Result<Vec<Bytes>, serde_json::Error> {
+fn encode(
+    time: u64,
+    peers: &[Peer],
+    history: Vec<Count>,
+    observation: Option<daily::Report>,
+) -> Result<Vec<Bytes>, serde_json::Error> {
     let mut summary = Summary {
         time,
         total: peers.len(),
@@ -152,6 +161,7 @@ fn encode(time: u64, peers: &[Peer], history: Vec<Count>) -> Result<Vec<Bytes>, 
         v2: 0,
         ages: [0; 6],
         history,
+        observation,
     };
     let mut versions = BTreeMap::new();
     for p in peers {
@@ -195,12 +205,16 @@ fn encode(time: u64, peers: &[Peer], history: Vec<Count>) -> Result<Vec<Bytes>, 
         .collect()
 }
 
-async fn sample(ctx: &NetworkContext, store: &store::Store) -> Result<Vec<Bytes>, &'static str> {
+async fn sample(
+    ctx: &NetworkContext,
+    store: &store::Store,
+    window: &mut Option<daily::Window>,
+) -> Result<Vec<Bytes>, &'static str> {
     let generation = store.generation();
     if store.gate() != Gate::Open {
         return Err("held");
     }
-    let rows = ctx.rpc.peer_info().await.map_err(|error| match error {
+    let rpc_error = |error| match error {
         RpcError::Busy => "rpc_busy",
         RpcError::Timeout => "rpc_timeout",
         RpcError::Decode(_) => "rpc_decode",
@@ -208,11 +222,34 @@ async fn sample(ctx: &NetworkContext, store: &store::Store) -> Result<Vec<Bytes>
         RpcError::Auth => "rpc_auth",
         RpcError::Rpc { .. } => "rpc_error",
         _ => "rpc_unavailable",
-    })?;
-    if rows.len() > MAX_SESSIONS {
-        return Err("too_many_sessions");
-    }
-    let time = unix_now();
+    };
+    let (rows, time, completed) = if let Some(day) = window {
+        let started = unix_now();
+        let status = ctx.rpc.blockchain_info().await.map_err(rpc_error)?;
+        if status.chain != ctx.config.network.rpc_chain() || status.initialblockdownload {
+            return Err("peer_syncing");
+        }
+        let samples = ctx.rpc.peer_samples().await.map_err(rpc_error)?;
+        if samples.len() > MAX_SESSIONS {
+            return Err("too_many_sessions");
+        }
+        let time = unix_now();
+        if time / MINUTE != started / MINUTE || time < started || time - started >= 10 {
+            return Err("peer_late");
+        }
+        let completed = day.add(generation, time, &samples)?;
+        (
+            samples.into_iter().map(|row| row.peer).collect(),
+            time,
+            completed,
+        )
+    } else {
+        let rows = ctx.rpc.peer_info().await.map_err(rpc_error)?;
+        if rows.len() > MAX_SESSIONS {
+            return Err("too_many_sessions");
+        }
+        (rows, unix_now(), None)
+    };
     let mut peers: Vec<_> = rows
         .into_iter()
         .filter(|p| p.version != 0)
@@ -225,22 +262,27 @@ async fn sample(ctx: &NetworkContext, store: &store::Store) -> Result<Vec<Bytes>
         inbound: inbound as i64,
         outbound: (peers.len() - inbound) as i64,
     };
-    let history = peers::observe(store, generation, point)
+    let history = peers::observe(store, generation, point, window.is_some(), completed)
         .await
         .map_err(|e| e.label())?;
-    encode(time, &peers, history).map_err(|_| "encode")
+    let observation = window.as_ref().map(|day| day.report(history.days));
+    encode(time, &peers, history.counts, observation).map_err(|_| "encode")
 }
 
 pub(super) async fn run(ctx: Arc<NetworkContext>) {
     let Some(table) = &ctx.blocks else { return };
     let network = ctx.config.network.name();
     let mut failures = 0u32;
+    let mut window = ctx.config.node_history.then(daily::Window::default);
     loop {
+        if let Some(day) = &mut window {
+            day.expire(table.store.generation(), unix_now());
+        }
         if table.store.gate() != Gate::Open {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
-        match sample(&ctx, &table.store).await {
+        match sample(&ctx, &table.store, &mut window).await {
             Ok(pages) => {
                 *ctx.nodes.0.lock().unwrap_or_else(PoisonError::into_inner) = pages;
                 if failures > 0 {
@@ -259,7 +301,13 @@ pub(super) async fn run(ctx: Arc<NetworkContext>) {
                 }
             }
         }
-        tokio::time::sleep(Duration::from_secs(MINUTE)).await;
+        // Sleeping a full minute after every RPC would eventually skip a UTC slot.
+        let delay = if window.is_some() {
+            MINUTE - unix_now() % MINUTE
+        } else {
+            MINUTE
+        };
+        tokio::time::sleep(Duration::from_secs(delay)).await;
     }
 }
 
@@ -277,7 +325,7 @@ mod tests {
         let peers: Vec<_> = (0..26)
             .map(|_| session(serde_json::from_value(row.clone()).unwrap(), 300))
             .collect();
-        let pages = encode(300, &peers, vec![]).unwrap();
+        let pages = encode(300, &peers, vec![], None).unwrap();
         let last: Value = serde_json::from_slice(pages.last().unwrap()).unwrap();
         assert_eq!(last["summary"]["clients"]["Bitcoin Knots"], 26);
         assert_eq!(last["summary"]["networks"]["Tor"], 26);
@@ -295,6 +343,6 @@ mod tests {
             ("btcd", Some("0.24.2".into()))
         );
         assert_eq!(software("/btcwire:0.5.0/private:1.0/"), ("Other", None));
-        assert_eq!(encode(300, &[], vec![]).unwrap().len(), 1);
+        assert_eq!(encode(300, &[], vec![], None).unwrap().len(), 1);
     }
 }
