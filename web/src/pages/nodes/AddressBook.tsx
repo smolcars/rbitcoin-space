@@ -130,103 +130,105 @@ export function AddressBook(props: { network: Network; coverage: boolean }) {
       }
     >
       <Show
-        when={latest()}
+        when={request.latest}
         fallback={
-          <Show
-            when={request.loading}
-            fallback={
-              <Show when={request.state === "ready"} fallback={failure()}>
-                <div role="status">
-                  <Empty title="Waiting for the first coverage snapshot">
-                    This page checks again every minute.
-                  </Empty>
-                </div>
-              </Show>
-            }
-          >
+          <Show when={request.loading} fallback={failure()}>
             <div class="book__pending">
               <Loading label={`Loading ${name()} history`} />
             </div>
           </Show>
         }
       >
-        {(point) => (
-          <>
-            <Show when={now() - point().time > 1800}>
-              <p class="nodes__stale" role="status">
-                Updates delayed. Showing the last successful observation.
-              </p>
-            </Show>
-            <Summary
-              coverage={props.coverage ? point().coverage : undefined}
-              latest={point()}
-              day={request.latest?.data.day_ago}
-              week={request.latest?.data.week_ago}
+        <Show when={latest()}>
+          {(point) => (
+            <>
+              <Show when={now() - point().time > 1800}>
+                <p class="nodes__stale" role="status">
+                  Updates delayed. Showing the last successful observation.
+                </p>
+              </Show>
+              <Summary
+                coverage={props.coverage ? point().coverage : undefined}
+                latest={point()}
+                day={request.latest?.data.day_ago}
+                week={request.latest?.data.week_ago}
+              />
+            </>
+          )}
+        </Show>
+        <section class="book__history">
+          <SectionHeader title={props.coverage ? "Reachability history" : "Address book history"}>
+            <Periods
+              choices={periods}
+              current={period()}
+              fitted={false}
+              href={(id) =>
+                `/nodes?view=${props.coverage ? "coverage" : "address-book"}&period=${id}`
+              }
             />
-            <section class="book__history">
-              <SectionHeader
-                title={props.coverage ? "Reachability history" : "Address book history"}
-              >
-                <Periods
-                  choices={periods}
-                  current={period()}
-                  fitted={false}
-                  href={(id) =>
-                    `/nodes?view=${props.coverage ? "coverage" : "address-book"}&period=${id}`
-                  }
-                />
-              </SectionHeader>
-              {failure()}
+          </SectionHeader>
+          {failure()}
+          <Show
+            when={report()}
+            fallback={
+              <Show when={request.loading}>
+                <Loading label={`Loading ${name()} history`} />
+              </Show>
+            }
+          >
+            {(data) => (
               <Show
-                when={report()}
+                when={latest()}
                 fallback={
-                  <Show when={request.loading}>
-                    <Loading label={`Loading ${name()} history`} />
-                  </Show>
+                  <div role="status">
+                    <Empty title="No coverage snapshots in this period">
+                      Choose another period or check back later.
+                    </Empty>
+                  </div>
                 }
               >
-                {(data) => <History report={data()} coverage={props.coverage} />}
+                <History report={data()} coverage={props.coverage} />
               </Show>
-            </section>
-            <Show
-              when={props.coverage}
-              fallback={
-                <More>
-                  <p>
-                    This node counts each IPv4 or IPv6 address and port once. One node can have
-                    several endpoints. Entries can be stale, and the explorer never probes them.
-                  </p>
-                  <p>
-                    “Connected outbound” shows how many of those endpoints this node had connected
-                    to when it took the sample. The explorer publishes only counts.
-                  </p>
-                  <p>
-                    Changes compare the latest count with the same UTC quarter hour one day or one
-                    week earlier. A dash means that reading is missing. The chart and CSV use the
-                    start of each quarter hour.
-                  </p>
-                </More>
-              }
-            >
-              <More>
-                <p>
-                  Each observer is a Bitcoin node run by the operator. Every 15 minutes the explorer
-                  combines their address books and established outbound connections. It counts each
-                  IPv4 or IPv6 address and port once, including private addresses.
-                </p>
-                <p>
-                  One machine can have several endpoints. Some connections are absent from the
-                  address books. An entry without a connection has unknown reachability. The
-                  explorer never probes it.
-                </p>
-                <p>
-                  Fewer observers can lower the count. The chart and CSV show how many reported in
-                  each UTC quarter hour. Missing snapshots leave gaps.
-                </p>
-              </More>
-            </Show>
-          </>
-        )}
+            )}
+          </Show>
+        </section>
+        <Show
+          when={props.coverage}
+          fallback={
+            <More>
+              <p>
+                This node counts each IPv4 or IPv6 address and port once. One node can have several
+                endpoints. Entries can be stale, and the explorer never probes them.
+              </p>
+              <p>
+                “Connected outbound” shows how many of those endpoints this node had connected to
+                when it took the sample. The explorer publishes only counts.
+              </p>
+              <p>
+                Changes compare the latest count with the same UTC quarter hour one day or one week
+                earlier. A dash means that reading is missing. The chart and CSV use the start of
+                each quarter hour.
+              </p>
+            </More>
+          }
+        >
+          <More>
+            <p>
+              Each observer is a Bitcoin node run by the operator. Every 15 minutes the explorer
+              combines their address books and established outbound connections. It counts each IPv4
+              or IPv6 address and port once, including private addresses.
+            </p>
+            <p>
+              One machine can have several endpoints. Some connections are absent from the address
+              books. An entry without a connection has unknown reachability. The explorer never
+              probes it.
+            </p>
+            <p>
+              Fewer observers can lower the count. The chart and CSV show how many reported in each
+              UTC quarter hour. Missing snapshots leave gaps.
+            </p>
+          </More>
+        </Show>
       </Show>
     </Show>
   );

@@ -212,7 +212,7 @@ test("coverage distinguishes old records from a measured zero", async () => {
   let response = Response.json(report);
   serve(() => response);
   const el = mount(() => <NodesPage />, "/signet/nodes?view=coverage");
-  await waitFor(() => expect(el.textContent).toContain("Waiting for the first coverage snapshot"));
+  await waitFor(() => expect(el.textContent).toContain("No coverage snapshots in this period"));
   expect(el.querySelector(".chart__csv")).toBeNull();
   response = Response.json({
     ...report,
@@ -239,4 +239,45 @@ test("coverage distinguishes old records from a measured zero", async () => {
   await waitFor(() => expect(el.querySelector(".book strong")?.textContent).toBe("0"));
   expect(el.textContent).not.toContain("Partial coverage");
   await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+});
+
+test("a legacy-only day still offers longer periods with measured coverage", async () => {
+  const snapshot = {
+    ...point,
+    time: time - 25 * 3600,
+    coverage: {
+      observers: 1,
+      reporting: 1,
+      known: 10,
+      shared: 0,
+      reached_v4: 3,
+      reached_v6: 0,
+      matched: 3,
+    },
+  };
+  serve((url) =>
+    Response.json(
+      url.endsWith("7d")
+        ? {
+            ...report,
+            from: time - 671 * 900,
+            expected: 672,
+            points: [snapshot, ...report.points],
+          }
+        : report,
+    ),
+  );
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=coverage");
+  const empty = async () => {
+    await waitFor(() => expect(el.textContent).toContain("No coverage snapshots in this period"));
+    expect(el.querySelector(".book")).toBeNull();
+    expect(el.querySelector(".chart__csv")).toBeNull();
+    expect(el.querySelectorAll(".periods a")).toHaveLength(3);
+  };
+  await empty();
+  el.querySelector<HTMLAnchorElement>(".periods a[href$='7d']")?.click();
+  await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+  expect(el.querySelector(".book strong")?.textContent).toBe("3");
+  el.querySelector<HTMLAnchorElement>(".periods a[href$='24h']")?.click();
+  await empty();
 });
