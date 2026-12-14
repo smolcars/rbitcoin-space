@@ -238,6 +238,8 @@ async fn app_config_lists_enabled_networks_at_the_root_only() {
     // No network has an Ark implementation configured.
     assert_eq!(json["ark"], serde_json::json!({}));
     assert_eq!(json["lightning"], serde_json::json!([]));
+    assert_eq!(json["nodes"], serde_json::json!([]));
+    assert_json_error(&get_path(&addr, "/app/nodes").await, 404, "not found");
     assert_eq!(json["broadcast"], true);
     // MCP is off by default; the docs pages show its actions only where it is on.
     assert_eq!(json["mcp"], false);
