@@ -180,6 +180,29 @@ export const PAGES: SweptPage[] = [
     },
     ready: (p) => p.getByRole("slider"),
   },
+  {
+    path: "/regtest/nodes?view=address-book",
+    stub: async (page) => {
+      const time = Math.floor(Date.now() / 900_000) * 900;
+      const point = { time, ipv4: 10542, ipv6: 3200, connected: 16 };
+      await page.route("**/regtest/app/nodes?*", (route) =>
+        route.fulfill({ status: 503, json: { error: "peer observations unavailable" } }),
+      );
+      await page.route("**/regtest/app/nodes/address-book?*", (route) =>
+        route.fulfill({
+          json: {
+            from: time - 95 * 900,
+            expected: 96,
+            interval: 900,
+            points: [{ ...point, time: time - 900, ipv4: 10540 }, point],
+            day_ago: { ...point, time: time - 86400, ipv4: 10200 },
+            week_ago: null,
+          },
+        }),
+      );
+    },
+    ready: (p) => p.getByRole("slider"),
+  },
   // Regtest's own answer, then mainnet's recorded week: every level with its share and meter.
   { path: "/regtest/fees/score" },
   {

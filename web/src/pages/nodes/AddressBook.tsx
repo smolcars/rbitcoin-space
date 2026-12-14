@@ -54,7 +54,7 @@ export function AddressBook(props: { network: Network }) {
     const refresh = () => {
       if (document.hidden || request.loading || isNotFound(request.error)) return;
       const data = report();
-      if (data && now() < data.from + data.expected * data.interval) return;
+      if (data && Date.now() / 1000 < data.from + data.expected * data.interval) return;
       refetch();
     };
     const timer = setInterval(refresh, 60_000);
@@ -64,36 +64,46 @@ export function AddressBook(props: { network: Network }) {
       document.removeEventListener("visibilitychange", refresh);
     };
   });
+  const waiting = () => {
+    const error = request.error;
+    return isBusy(error) && error.status === 503 && /address book unavailable/i.test(error.message);
+  };
+  const failure = () => (
+    <Show when={request.state === "errored"}>
+      <Show
+        when={isBusy(request.error)}
+        fallback={
+          <ErrorState
+            title="Could not update the address book"
+            error={request.error}
+            retry={refetch}
+          />
+        }
+      >
+        <div role="status">
+          <Empty
+            title={
+              waiting() ? "Waiting for an address book report" : "The server is busy for a moment"
+            }
+          >
+            <p>This page checks again every minute.</p>
+            <button type="button" class="btn" onClick={refetch}>
+              Try again
+            </button>
+          </Empty>
+        </div>
+      </Show>
+    </Show>
+  );
   return (
     <Show
       when={!isNotFound(request.error)}
       fallback={<Empty title="Address book reports are off on this network" />}
     >
-      <Show when={request.state === "errored"}>
-        <Show
-          when={isBusy(request.error)}
-          fallback={
-            <ErrorState
-              title="Could not update the address book"
-              error={request.error}
-              retry={refetch}
-            />
-          }
-        >
-          <div role="status">
-            <Empty title="Waiting for an address book report">
-              <p>This page checks again every minute.</p>
-              <button type="button" class="btn" onClick={refetch}>
-                Try again
-              </button>
-            </Empty>
-          </div>
-        </Show>
-      </Show>
       <Show
         when={latest()}
         fallback={
-          <Show when={request.loading}>
+          <Show when={request.loading} fallback={failure()}>
             <div class="book__pending">
               <Loading label="Loading address book history" />
             </div>
@@ -121,6 +131,7 @@ export function AddressBook(props: { network: Network }) {
                   href={(id) => `/nodes?view=address-book&period=${id}`}
                 />
               </SectionHeader>
+              {failure()}
               <Show
                 when={report()}
                 fallback={

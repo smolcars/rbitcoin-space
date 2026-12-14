@@ -97,7 +97,7 @@ test("exports the first zero reading and omits the percentage against a zero bas
 
 test("distinguishes a disabled report from a retryable failure", async () => {
   let status = 503;
-  serve(() => Response.json({ error: "unavailable" }, { status }));
+  serve(() => Response.json({ error: "address book unavailable" }, { status }));
   const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book");
   await waitFor(() => expect(el.textContent).toContain("Waiting for an address book report"));
   expect(el.querySelector('[role="status"]')?.textContent).toContain(
@@ -131,3 +131,26 @@ test("keeps the period controls with the summary and pauses peer polling while r
   await waitFor(() => expect(el.textContent).toContain("Could not update peer observations"));
   expect(peers).toHaveBeenCalledTimes(2);
 });
+
+test("checks the actual time on tab return even before the shared clock ticks", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue((time + 300) * 1000);
+  const request = serve(() => Response.json(report));
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book");
+  await waitFor(() => expect(el.querySelector(".book strong")).not.toBeNull());
+  clock.mockReturnValue((time + 900) * 1000);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+});
+
+test.each([429, 503])(
+  "keeps a busy response (%i) distinct from a missing first report",
+  async (status) => {
+    serve(() => Response.json({ error: "server busy" }, { status }));
+    const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book");
+    await waitFor(() =>
+      expect(el.querySelector('[role="status"]')?.textContent).toContain("server is busy"),
+    );
+    expect(el.textContent).not.toContain("Waiting for an address book report");
+    expect(el.querySelector(".book__history")).toBeNull();
+  },
+);
