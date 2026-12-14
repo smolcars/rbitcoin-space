@@ -975,7 +975,10 @@ async function everySection(page: Page, ready?: Promise<void>) {
   });
 }
 
-test("all six navigation labels fit their targets without moving the page", async ({ page }) => {
+test("all six navigation labels fit their targets without moving the page", async ({
+  page,
+  browserName,
+}) => {
   const config = gate();
   await everySection(page, config.shut);
   await page.setViewportSize({ width: 360, height: 800 });
@@ -988,7 +991,7 @@ test("all six navigation labels fit their targets without moving the page", asyn
   config.open();
   await expect(links).toHaveCount(6);
   expect(await top()).toBe(before);
-  for (const width of [264, 265, 280, 319, 320, 360, 368, 369, 390, 641]) {
+  const check = async (width: number) => {
     await page.setViewportSize({ width, height: 800 });
     const clipped = await links.evaluateAll((all) =>
       all
@@ -1009,6 +1012,14 @@ test("all six navigation labels fit their targets without moving the page", asyn
         .map((link) => link.textContent),
     );
     expect(clipped, String(width)).toStrictEqual([]);
+  };
+  for (const width of [264, 265, 280, 319, 320, 360, 368, 369, 390, 641]) await check(width);
+  if (browserName === "chromium") {
+    // Six 44 px targets cannot fit in 20em when the browser's default text is small.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 13 } });
+    await check(260);
+    await check(1360);
   }
 });
 

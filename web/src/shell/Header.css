@@ -103,6 +103,8 @@
   .nav a {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
+    min-width: var(--touch);
     min-height: var(--touch);
     padding: 0 var(--space-3);
     color: var(--color-text-muted);
@@ -187,8 +189,6 @@
       padding-inline: var(--space-2);
     }
     .nav:has(> :nth-child(6)) a {
-      min-width: var(--touch);
-      justify-content: center;
       padding-inline: var(--space-1);
     }
   }
@@ -214,8 +214,6 @@
       display: none;
     }
     .nav a {
-      min-width: var(--touch);
-      justify-content: center;
       padding: 0 var(--space-2);
     }
   }
@@ -276,7 +274,7 @@
     }
   }
   /* Use the gutters for six full-size targets without adding a row when config arrives. */
-  @media (20em <= width <= 23em) {
+  @media (20em <= width <= 23em) and (min-width: 320px) {
     .nav:has(> :nth-child(6)) {
       margin-inline: calc(-1 * var(--space-2));
       grid-auto-columns: max-content;
@@ -285,8 +283,8 @@
       font-size: var(--text-xs);
     }
   }
-  /* At larger text sizes keep two rows both before and after the optional sections load. */
-  @media (width < 20em) {
+  /* Touch targets keep their pixel width even when the reader sets smaller text. */
+  @media (width < 20em), (width < 320px) {
     .nav {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
