@@ -108,15 +108,17 @@ function Observations(props: { network: Network }) {
   const offersBook = () => config.latest?.observatory?.includes(props.network) === true;
   const book = () => search["view"] === "address-book";
   const [page, setPage] = createSignal(1);
-  const [request, { refetch }] = createRequest(page, (n, signal) =>
-    fetchApp<Snapshot>(props.network, `/nodes?page=${n}`, { signal }),
+  // A direct address book visit needs one peer snapshot to discover the Network tab.
+  const [request, { refetch }] = createRequest(
+    () => [page(), book()] as const,
+    ([n, once], signal) => fetchApp<Snapshot>(props.network, `/nodes?page=${n}`, { signal, once }),
   );
   const now = useNow();
   const daily = () =>
     search["view"] === "network" ? request.latest?.summary.observation : undefined;
   onSettled(() => {
     const refresh = () => {
-      if (document.hidden || request.loading || isNotFound(request.error)) return;
+      if (book() || document.hidden || request.loading || isNotFound(request.error)) return;
       // The server may have clamped a page that disappeared between observations.
       const shown = request.latest?.page;
       if (request.state === "ready" && shown !== undefined && shown !== page()) setPage(shown);

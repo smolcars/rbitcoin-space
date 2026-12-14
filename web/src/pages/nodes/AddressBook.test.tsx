@@ -100,8 +100,34 @@ test("distinguishes a disabled report from a retryable failure", async () => {
   serve(() => Response.json({ error: "unavailable" }, { status }));
   const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book");
   await waitFor(() => expect(el.textContent).toContain("Waiting for an address book report"));
+  expect(el.querySelector('[role="status"]')?.textContent).toContain(
+    "Waiting for an address book report",
+  );
   status = 404;
   el.querySelector<HTMLButtonElement>(".state--empty button")?.click();
   await waitFor(() => expect(el.textContent).toContain("reports are off"));
   expect(el.querySelector(".book")).toBeNull();
+});
+
+test("keeps the period controls with the summary and pauses peer polling while reading the book", async () => {
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const peers = vi.fn<() => Response>(() => Response.json({ error: "offline" }, { status: 502 }));
+  vi.stubGlobal("fetch", async (url: string) =>
+    url.includes("address-book") ? pending.then(() => Response.json(report)) : peers(),
+  );
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book");
+  await waitFor(() => expect(el.textContent).toContain("Loading address book history"));
+  expect(el.querySelector(".periods")).toBeNull();
+  release();
+  await waitFor(() => expect(el.querySelector(".periods")).not.toBeNull());
+  expect(el.querySelector(".book strong")?.textContent).toBe("10");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+  expect(peers).toHaveBeenCalledOnce();
+  el.querySelector<HTMLAnchorElement>(".nodes__views a")?.click();
+  await waitFor(() => expect(el.textContent).toContain("Could not update peer observations"));
+  expect(peers).toHaveBeenCalledTimes(2);
 });

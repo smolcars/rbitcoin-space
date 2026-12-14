@@ -80,15 +80,26 @@ export function AddressBook(props: { network: Network }) {
             />
           }
         >
-          <Empty title="Waiting for an address book report">
-            <p>This page checks again every minute.</p>
-            <button type="button" class="btn" onClick={refetch}>
-              Try again
-            </button>
-          </Empty>
+          <div role="status">
+            <Empty title="Waiting for an address book report">
+              <p>This page checks again every minute.</p>
+              <button type="button" class="btn" onClick={refetch}>
+                Try again
+              </button>
+            </Empty>
+          </div>
         </Show>
       </Show>
-      <Show when={latest()}>
+      <Show
+        when={latest()}
+        fallback={
+          <Show when={request.loading}>
+            <div class="book__pending">
+              <Loading label="Loading address book history" />
+            </div>
+          </Show>
+        }
+      >
         {(point) => (
           <>
             <Show when={now() - point().time > 1800}>
@@ -101,44 +112,44 @@ export function AddressBook(props: { network: Network }) {
               day={request.latest?.data.day_ago}
               week={request.latest?.data.week_ago}
             />
+            <section class="book__history">
+              <SectionHeader title="Address book history">
+                <Periods
+                  choices={periods}
+                  current={period()}
+                  fitted={false}
+                  href={(id) => `/nodes?view=address-book&period=${id}`}
+                />
+              </SectionHeader>
+              <Show
+                when={report()}
+                fallback={
+                  <Show when={request.loading}>
+                    <Loading label="Loading address book history" />
+                  </Show>
+                }
+              >
+                {(data) => <History report={data()} />}
+              </Show>
+            </section>
+            <More>
+              <p>
+                This node counts each IPv4 or IPv6 address and port once. One node can have several
+                endpoints. Entries can be stale, and the explorer never probes them.
+              </p>
+              <p>
+                “Connected outbound” shows how many of those endpoints this node had connected to
+                when it took the sample. The explorer publishes only counts.
+              </p>
+              <p>
+                Changes compare the latest count with the same UTC quarter hour one day or one week
+                earlier. A dash means that reading is missing. The chart and CSV use the start of
+                each quarter hour.
+              </p>
+            </More>
           </>
         )}
       </Show>
-      <section class="book__history">
-        <SectionHeader title="Address book history">
-          <Periods
-            choices={periods}
-            current={period()}
-            fitted={false}
-            href={(id) => `/nodes?view=address-book&period=${id}`}
-          />
-        </SectionHeader>
-        <Show
-          when={report()}
-          fallback={
-            <Show when={request.loading}>
-              <Loading label="Loading address book history" />
-            </Show>
-          }
-        >
-          {(data) => <History report={data()} />}
-        </Show>
-      </section>
-      <More>
-        <p>
-          This node counts each IPv4 or IPv6 address and port once. One node can have several
-          endpoints. Entries can be stale, and the explorer never probes them.
-        </p>
-        <p>
-          “Connected outbound” shows how many of those endpoints this node had connected to when it
-          took the sample. The explorer publishes only counts.
-        </p>
-        <p>
-          Changes compare the latest count with the same UTC quarter hour one day or one week
-          earlier. A dash means that reading is missing. The chart and CSV use the start of each
-          quarter hour.
-        </p>
-      </More>
     </Show>
   );
 }
@@ -200,6 +211,15 @@ function History(props: { report: Report }) {
     ),
   );
   const totals = createMemo(() => props.report.points.map(total));
+  const notes = createMemo(() => [
+    { name: "IPv4", values: props.report.points.map((p) => p.ipv4), format: groupDigits },
+    { name: "IPv6", values: props.report.points.map((p) => p.ipv6), format: groupDigits },
+    {
+      name: "Outbound",
+      values: props.report.points.map((p) => p.connected),
+      format: groupDigits,
+    },
+  ]);
   const axis = createMemo(() => {
     const low = Math.min(...totals());
     const high = Math.max(...totals());
@@ -226,15 +246,7 @@ function History(props: { report: Report }) {
           series={[
             { name: "Known", values: totals(), draw: "line", marks: true, format: groupDigits },
           ]}
-          notes={[
-            { name: "IPv4", values: props.report.points.map((p) => p.ipv4), format: groupDigits },
-            { name: "IPv6", values: props.report.points.map((p) => p.ipv6), format: groupDigits },
-            {
-              name: "Outbound",
-              values: props.report.points.map((p) => p.connected),
-              format: groupDigits,
-            },
-          ]}
+          notes={notes()}
         />
       </Pending>
       <p>

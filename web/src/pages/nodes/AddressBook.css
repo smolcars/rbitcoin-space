@@ -1,4 +1,7 @@
 @layer pages {
+  .book__pending {
+    min-height: 36rem;
+  }
   .book__snapshot {
     display: grid;
     grid-template-columns: minmax(0, 3fr) minmax(18rem, 2fr);
