@@ -2,6 +2,7 @@
 // hint, loaded on first open, and every kind of result leading to its page.
 import type { Page } from "@playwright/test";
 import { chain, expect, test } from "./fixtures";
+import { gate } from "./regtest";
 import { withInvoice } from "./decode-answers";
 import { ACINQ, mainnet, serve } from "./lightning-answers";
 
@@ -381,17 +382,14 @@ for (const text of [20, 24]) {
 
 /** Holds the answers to `pattern` until `release` is called; returns how many were asked. */
 async function hold(page: Page, pattern: RegExp, answer?: unknown) {
-  let open: () => void = () => undefined;
-  const gate = new Promise<void>((resolve) => {
-    open = resolve;
-  });
+  const { open, shut } = gate();
   const seen = { count: 0 };
   await page.route(pattern, async (route) => {
     seen.count += 1;
-    await gate;
+    await shut;
     await (answer === undefined ? route.continue() : route.fulfill({ json: answer }));
   });
-  return { seen, release: () => open() };
+  return { seen, release: open };
 }
 
 test.describe("an explicit lookup", () => {
@@ -433,7 +431,8 @@ test.describe("an explicit lookup", () => {
       .getByRole("navigation", { name: "Main" })
       .getByRole("link", { name: "Blocks" })
       .click();
-    await expect(page).toHaveURL(/\/blocks$/);
+    await expect(page).toHaveURL("/regtest/blocks");
+    await expect(page.getByRole("heading", { level: 1, name: "Blocks" })).toBeVisible();
     await shortcut(page);
     await field(page).fill(chain.txs.payment);
     await page.keyboard.press("Enter");
@@ -964,8 +963,9 @@ const covered = (page: Page) =>
   });
 
 /** All optional sections on, so the header has every section it can have. */
-async function everySection(page: Page) {
+async function everySection(page: Page, ready?: Promise<void>) {
   await page.route(/\/app\/config$/, async (route) => {
+    await ready;
     const response = await route.fetch();
     const config = (await response.json()) as Record<string, unknown>;
     await route.fulfill({
@@ -975,12 +975,20 @@ async function everySection(page: Page) {
   });
 }
 
-test("all six navigation labels fit their targets on a phone", async ({ page }) => {
-  await everySection(page);
-  await page.goto("/regtest/blocks");
+test("all six navigation labels fit their targets without moving the page", async ({ page }) => {
+  const config = gate();
+  await everySection(page, config.shut);
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/regtest/blocks", { waitUntil: "domcontentloaded" });
   const links = page.getByRole("navigation", { name: "Main" }).getByRole("link");
+  await expect(links).toHaveCount(3);
+  const main = page.locator("#main");
+  const top = () => main.evaluate((el) => el.getBoundingClientRect().top);
+  const before = await top();
+  config.open();
   await expect(links).toHaveCount(6);
-  for (const width of [320, 360, 390]) {
+  expect(await top()).toBe(before);
+  for (const width of [264, 265, 280, 319, 320, 360, 368, 369, 390, 641]) {
     await page.setViewportSize({ width, height: 800 });
     const clipped = await links.evaluateAll((all) =>
       all
@@ -989,7 +997,14 @@ test("all six navigation labels fit their targets on a phone", async ({ page }) 
           range.selectNodeContents(link);
           const text = range.getBoundingClientRect();
           const box = link.getBoundingClientRect();
-          return text.left < box.left || text.right > box.right || box.right > innerWidth;
+          return (
+            box.width < 44 ||
+            box.height < 44 ||
+            text.left < box.left ||
+            text.right > box.right ||
+            box.left < 0 ||
+            box.right > innerWidth
+          );
         })
         .map((link) => link.textContent),
     );

@@ -273,7 +273,7 @@ function Breakdown(props: {
             <div class="nodes__rank">
               <span>{name}</span>
               <span class="nodes__bar" aria-hidden="true">
-                <span style={{ width: `${share()}%` }} />
+                <span style={{ "--share": `${share()}%` }} />
               </span>
               <span class="mono">{groupDigits(n)}</span>
               <span class="mono">{share().toFixed(1)}%</span>

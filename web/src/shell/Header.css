@@ -214,6 +214,8 @@
       display: none;
     }
     .nav a {
+      min-width: var(--touch);
+      justify-content: center;
       padding: 0 var(--space-2);
     }
   }
@@ -239,11 +241,7 @@
       grid-auto-columns: auto;
       justify-content: space-between;
     }
-    .nav:has(> :nth-child(5)) a {
-      min-width: var(--touch);
-    }
     .nav a {
-      justify-content: center;
       padding: 0 2px;
     }
     .network__button {
@@ -277,9 +275,22 @@
       display: none;
     }
   }
-  /* Keep six full-size targets in sight when their names no longer fit in one row. */
-  @media (max-width: 23em) {
+  /* Use the gutters for six full-size targets without adding a row when config arrives. */
+  @media (20em <= width <= 23em) {
     .nav:has(> :nth-child(6)) {
+      margin-inline: calc(-1 * var(--space-2));
+      grid-auto-columns: max-content;
+    }
+    .nav:has(> :nth-child(6)) a {
+      font-size: var(--text-xs);
+    }
+  }
+  /* At larger text sizes keep two rows both before and after the optional sections load. */
+  @media (width < 20em) {
+    .nav {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .nav:has(> :nth-child(5)) {
       grid-template-columns: repeat(3, minmax(0, 1fr));
       grid-auto-flow: row;
       justify-content: stretch;
@@ -310,15 +321,12 @@
       display: block;
     }
   }
-  /* A phone at a large text size (320 px at 20 px text and up): two names to a row, before four
-     would leave the wider Linux fonts less than a few pixels. A page zoomed to 150% (16.75em)
-     keeps one row. */
+  /* At the largest text sizes allow three rows, even before the sections load. */
   @media (max-width: 16.5em) {
     .nav,
     .nav:has(> :nth-child(5)) {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      grid-auto-flow: row;
-      justify-content: stretch;
+      min-height: calc(3 * var(--touch));
     }
   }
   /* A short screen (a phone on its side, a page zoomed in or in a large text size): the header
