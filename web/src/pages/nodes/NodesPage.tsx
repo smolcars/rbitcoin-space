@@ -90,7 +90,11 @@ function Observations(props: { network: Network }) {
   const now = useNow();
   onSettled(() => {
     const refresh = () => {
-      if (!document.hidden && !request.loading && !isNotFound(request.error)) refetch();
+      if (document.hidden || request.loading || isNotFound(request.error)) return;
+      // The server may have clamped a page that disappeared between observations.
+      const shown = request.latest?.page;
+      if (request.state === "ready" && shown !== undefined && shown !== page()) setPage(shown);
+      else refetch();
     };
     const timer = setInterval(refresh, 60_000);
     document.addEventListener("visibilitychange", refresh);
@@ -282,7 +286,7 @@ function Breakdown(props: {
 }
 
 function History(props: { points: Count[] }) {
-  const totals = () => props.points.map((p) => p.inbound + p.outbound);
+  const totals = createMemo(() => props.points.map((p) => p.inbound + p.outbound));
   return (
     <section>
       <SectionHeader title="Connections over time">
@@ -300,7 +304,11 @@ function History(props: { points: Count[] }) {
             label="Connected peers"
             height={190}
             x={props.points.map((p) => Math.floor(p.time / 300) * 300)}
-            left={{ format: groupDigits, zero: true }}
+            left={
+              Math.max(...totals()) < 3
+                ? { format: groupDigits, domain: [0, 3] }
+                : { format: groupDigits, zero: true }
+            }
             time={(t) => formatUtc(t, false)}
             gap={300}
             series={[

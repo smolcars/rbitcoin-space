@@ -313,11 +313,11 @@ const placeholderRoom = (page: Page) =>
   });
 
 // The hint shares the header search's cell: where there is no room for both, the hint gives way,
-// never the search's placeholder; it shows at some width on either side of the 65em break. Lightning and Ark on, so the sections take their most room.
+// never the search's placeholder; it shows at some width on either side of the 65em break. All optional sections on, so the sections take their most room.
 test("the hint never cuts the header search's placeholder", async ({ page }) => {
   await everySection(page);
   await page.goto("/regtest/blocks");
-  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(5);
+  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(6);
   const cut: string[] = [];
   for (let width = 641; width <= 1600; width += 23) {
     await page.setViewportSize({ width, height: 800 });
@@ -348,7 +348,7 @@ for (const text of [20, 24]) {
     });
     await everySection(page);
     await page.goto("/regtest/blocks");
-    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(5);
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(6);
     const cut: string[] = [];
     for (const em of [40, 49, 65, 79.5])
       for (const step of [-1, 1]) {
@@ -948,23 +948,45 @@ const covered = (page: Page) =>
     return [...hits];
   });
 
-/** Lightning and Ark on, so the header has every section it can have. */
+/** All optional sections on, so the header has every section it can have. */
 async function everySection(page: Page) {
   await page.route(/\/app\/config$/, async (route) => {
     const response = await route.fetch();
     const config = (await response.json()) as Record<string, unknown>;
     await route.fulfill({
       response,
-      json: { ...config, lightning: ["regtest"], ark: { regtest: ["bark"] } },
+      json: { ...config, nodes: ["regtest"], lightning: ["regtest"], ark: { regtest: ["bark"] } },
     });
   });
 }
+
+test("all six navigation labels fit their targets on a phone", async ({ page }) => {
+  await everySection(page);
+  await page.goto("/regtest/blocks");
+  const links = page.getByRole("navigation", { name: "Main" }).getByRole("link");
+  await expect(links).toHaveCount(6);
+  for (const width of [320, 360, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    const clipped = await links.evaluateAll((all) =>
+      all
+        .filter((link) => {
+          const range = document.createRange();
+          range.selectNodeContents(link);
+          const text = range.getBoundingClientRect();
+          const box = link.getBoundingClientRect();
+          return text.left < box.left || text.right > box.right || box.right > innerWidth;
+        })
+        .map((link) => link.textContent),
+    );
+    expect(clipped, String(width)).toStrictEqual([]);
+  }
+});
 
 test.describe("Go to under the search", () => {
   test("lies over no header control at any width from 320 to 1,600 px", async ({ page }) => {
     await everySection(page);
     await page.goto("/regtest/blocks");
-    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(5);
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(6);
     const hint = page.getByRole("button", { name: "Go to", exact: true });
     const search = page.getByRole("combobox", { name: "Search" });
     const faults: string[] = [];
@@ -1066,17 +1088,17 @@ test.describe("on a touch screen at 360 px", () => {
     await page.setViewportSize({ width: 360, height: 640 });
     await page.goto("/regtest/blocks");
     const links = page.getByRole("navigation", { name: "Main" }).getByRole("link");
-    await expect(links).toHaveCount(5);
+    await expect(links).toHaveCount(6);
     const hrefs = await links.evaluateAll((all) =>
       all.map((a) => new URL((a as HTMLAnchorElement).href).pathname),
     );
     const search = page.getByRole("banner").getByRole("combobox", { name: "Search" });
     const go = page.getByRole("button", { name: "Go to a page, pool or date" });
-    // Each round starts on the light not-found page: five loads of a list page would meet the
+    // Each round starts on the light not-found page: six loads of a list page would meet the
     // server's per-client limit.
     for (const [i, href] of hrefs.entries()) {
       await page.goto("/regtest/no/such/page");
-      await expect(links).toHaveCount(5);
+      await expect(links).toHaveCount(6);
       await search.tap();
       await expect(go).toBeVisible();
       const box = await links.nth(i).boundingBox();

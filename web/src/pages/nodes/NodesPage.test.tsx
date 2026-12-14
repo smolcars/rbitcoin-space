@@ -2,7 +2,10 @@ import { afterEach, expect, test, vi } from "vitest";
 import { mount, waitFor } from "../../components/test-utils";
 import NodesPage from "./NodesPage";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 const start = Math.floor(Date.now() / 1000) - 600;
 const sample = {
@@ -69,4 +72,37 @@ test("explains a disabled network without inventing an empty observation", async
   const el = mount(() => <NodesPage />, "/nodes");
   await waitFor(() => expect(el.textContent).toContain("observations are off"));
   expect(el.querySelector(".nodes__total")).toBeNull();
+});
+
+test.each([0, 1])("shows distinct whole-number ticks with a maximum of %i peer(s)", async (n) => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+  const history = [start - 300, start].map((time) => ({ time, inbound: n, outbound: 0 }));
+  vi.stubGlobal("fetch", async () =>
+    Response.json({ ...sample, summary: { ...sample.summary, total: n, history } }),
+  );
+  const el = mount(() => <NodesPage />, "/nodes");
+  await waitFor(() => expect(el.querySelector(".chart__tick")).not.toBeNull());
+  const ticks = Array.from(el.querySelectorAll(".chart__tick text"), (t) => Number(t.textContent));
+  expect(ticks.length).toBeGreaterThan(1);
+  expect(ticks.every((tick) => Number.isInteger(tick))).toBe(true);
+  expect(new Set(ticks).size).toBe(ticks.length);
+});
+
+test("refreshes the page still in view when a connection leaves during pagination", async () => {
+  const ask = vi
+    .fn<(url: string) => Promise<Response>>()
+    .mockResolvedValueOnce(Response.json({ ...sample, pages: 2 }))
+    .mockImplementation(async () => Response.json(sample));
+  vi.stubGlobal("fetch", ask);
+  const el = mount(() => <NodesPage />, "/nodes");
+  await waitFor(() => expect(el.querySelector(".pagination")).not.toBeNull());
+  el.querySelector<HTMLButtonElement>(".pagination button:last-child")?.click();
+  await waitFor(() => expect(el.querySelector(".pagination")).toBeNull());
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(ask).toHaveBeenCalledTimes(3));
+  expect(ask.mock.calls.map(([url]) => url)).toStrictEqual([
+    "/app/nodes?page=1",
+    "/app/nodes?page=2",
+    "/app/nodes?page=1",
+  ]);
 });
