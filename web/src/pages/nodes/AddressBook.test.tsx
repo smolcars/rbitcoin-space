@@ -154,3 +154,24 @@ test.each([429, 503])(
     expect(el.querySelector(".book__history")).toBeNull();
   },
 );
+
+test("shows a failed period beside the choices without offering the previous CSV", async () => {
+  serve((url) =>
+    url.endsWith("period=7d")
+      ? Response.json({ error: "unavailable" }, { status: 502 })
+      : Response.json(report),
+  );
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book");
+  await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+  el.querySelector<HTMLAnchorElement>(".periods a[href$='7d']")?.click();
+  await waitFor(() =>
+    expect(el.querySelector('.book__history [role="alert"]')?.textContent).toContain(
+      "Could not update the address book",
+    ),
+  );
+  expect(el.querySelector(".book strong")?.textContent).toBe("10");
+  expect(el.querySelector(".periods a[aria-current='page']")?.getAttribute("href")).toContain(
+    "period=7d",
+  );
+  expect(el.querySelector(".chart__csv")).toBeNull();
+});
