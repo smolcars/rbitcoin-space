@@ -65,6 +65,7 @@ Read [`AGENTS.md`](AGENTS.md) before opening a pull request.
 | [`MCP.md`](docs/MCP.md) | The MCP server at `/mcp`, for chat bots and coding agents |
 | [`CONFIG.md`](docs/CONFIG.md) | Every environment variable and its default |
 | [`CI.md`](docs/CI.md) | CI speed budget and test layers |
+| [`OBSERVATION.md`](docs/OBSERVATION.md) | Measuring coverage of outbound Bitcoin sessions on a dedicated node |
 | [`REGTEST.md`](docs/REGTEST.md) | The private regtest node and its known chain |
 | [`PERFORMANCE.md`](docs/PERFORMANCE.md) | Speed against the budgets, and how it was measured |
 | [`STORE.md`](docs/STORE.md) | The SQLite store: migrations, writes, reads, backup |
