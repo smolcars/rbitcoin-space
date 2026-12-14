@@ -434,9 +434,12 @@ function DailyHistory(props: { days: Day[] }) {
     const base = props.days.find((p) => p.start === day.start - interval * DAY);
     if (!base) return "—";
     const delta = total(day) - total(base);
-    const sign = delta > 0 ? "+" : "";
-    const percent = total(base) > 0 ? ` (${sign}${((100 * delta) / total(base)).toFixed(1)}%)` : "";
-    return `${sign}${groupDigits(delta)}${percent}`;
+    const sign = delta > 0 ? "+" : delta < 0 ? "−" : "";
+    const count = sign + groupDigits(Math.abs(delta));
+    if (total(base) === 0) return count;
+    const percent = (100 * Math.abs(delta)) / total(base);
+    if (percent > 0 && percent < 0.05) return `${count} (<0.1%)`;
+    return `${count} (${sign}${percent.toFixed(1)}%)`;
   };
   return (
     <section>
@@ -471,6 +474,7 @@ function DailyHistory(props: { days: Day[] }) {
             <Pending fallback={<Loading label="Loading the chart" />}>
               <Chart
                 label="Sampled outbound endpoints"
+                view={String(range())}
                 height={220}
                 domain={[day().start - (range() - 1) * DAY, day().start]}
                 x={points().map((p) => p.start)}

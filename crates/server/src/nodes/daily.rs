@@ -14,6 +14,7 @@ const CAPACITY: usize = 65_536;
 #[derive(Default)]
 pub(super) struct Window {
     generation: u64,
+    pub pending: Option<Day>,
     first: u64,
     last: Option<u64>,
     hours: [u8; 24],
@@ -34,8 +35,11 @@ impl Window {
     // Drop yesterday's sockets even if the node is now unreachable.
     pub fn expire(&mut self, generation: u64, time: u64) {
         if self.generation != generation || self.first / DAY != time / DAY {
+            // Only a completed aggregate can survive midnight for a failed write retry.
+            let pending = self.pending.filter(|_| self.generation == generation);
             *self = Self {
                 generation,
+                pending,
                 ..Self::default()
             };
         }
@@ -46,7 +50,7 @@ impl Window {
         generation: u64,
         time: u64,
         rows: &[PeerSample],
-    ) -> Result<Option<Day>, &'static str> {
+    ) -> Result<(), &'static str> {
         let slot = time / MINUTE;
         let start = time / DAY * DAY;
         self.expire(generation, time);
@@ -89,14 +93,15 @@ impl Window {
         self.last = Some(slot);
         self.seen.extend(sample);
         if !self.hours.iter().all(|&n| n == 60) {
-            return Ok(None);
+            return Ok(());
         }
         let (ipv4, ipv6) = self.counts();
-        Ok(Some(Day {
+        self.pending = Some(Day {
             start: i64::try_from(start).map_err(|_| "clock")?,
             ipv4,
             ipv6,
-        }))
+        });
+        Ok(())
     }
 
     fn counts(&self) -> (u32, u32) {
@@ -181,20 +186,22 @@ mod tests {
         assert!(w.add(0, 0, &[row(addr), bad]).is_err());
         assert_eq!(w.counts(), (0, 0));
         for time in (MINUTE..DAY).step_by(60) {
-            assert_eq!(w.add(0, time, &[]).unwrap(), None);
+            w.add(0, time, &[]).unwrap();
+            assert_eq!(w.pending, None);
         }
         assert!(w.add(0, DAY - 1, &[]).is_err());
-        let mut completed = None;
         for time in (DAY..2 * DAY).step_by(60) {
-            completed = w.add(0, time, &[]).unwrap();
+            w.add(0, time, &[]).unwrap();
         }
         assert_eq!(
-            completed,
+            w.pending,
             Some(Day {
                 start: DAY as i64,
                 ipv4: 0,
                 ipv6: 0
             })
         );
+        w.expire(1, 2 * DAY);
+        assert_eq!(w.pending, None);
     }
 }

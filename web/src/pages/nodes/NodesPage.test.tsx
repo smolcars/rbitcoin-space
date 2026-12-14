@@ -119,6 +119,7 @@ const observation = {
     { start: today - 91 * day, ipv4: 5, ipv6: 0 },
     { start: today - 8 * day, ipv4: 0, ipv6: 0 },
     { start: today - 3 * day, ipv4: 10, ipv6: 10 },
+    { start: today - 2 * day, ipv4: 9, ipv6: 1 },
     { start: today - day, ipv4: 7, ipv6: 1 },
   ],
 };
@@ -141,7 +142,7 @@ test("keeps a partial window out of daily changes and compares exact UTC dates",
   expect(el.querySelector(".nodes__hours")?.childElementCount).toBe(24);
   expect(
     Array.from(el.querySelectorAll(".nodes__changes dd"), (cell) => cell.textContent),
-  ).toStrictEqual(["8", "—", "+8", "—", "+3 (+60.0%)"]);
+  ).toStrictEqual(["8", "−2 (−20.0%)", "+8", "—", "+3 (+60.0%)"]);
   el.querySelector<HTMLButtonElement>(".nodes__range button:last-child")?.click();
   await waitFor(() =>
     expect(el.querySelector(".nodes__range button:last-child")?.getAttribute("aria-pressed")).toBe(
