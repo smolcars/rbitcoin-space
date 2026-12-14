@@ -299,6 +299,21 @@ test("a phone opens it from beside its search as a sheet, with what was typed", 
   expect((shrunk?.y ?? 0) + (shrunk?.height ?? 999)).toBeLessThanOrEqual(320);
 });
 
+// Check both sides of each header and hint breakpoint. Keep the dense sweeps on demand.
+function headerWidths(start: number, step: number) {
+  const widths = new Set([320, 390, 800, 1280, 1600]);
+  for (const edge of [359, 360, 368, 640, 784, 1040, 1272, 1360]) {
+    widths.add(edge);
+    widths.add(edge + 1);
+  }
+  if (process.env["E2E_SWEEP"] === "1") {
+    for (let width = start; width <= 1600; width += step) widths.add(width);
+  }
+  const samples = [...widths].filter((width) => width >= start);
+  samples.sort((a, b) => a - b);
+  return samples;
+}
+
 /** The room the header search leaves its placeholder, in px: under zero, its words are cut. */
 const placeholderRoom = (page: Page) =>
   page.getByRole("combobox", { name: "Search" }).evaluate((el) => {
@@ -319,7 +334,7 @@ test("the hint never cuts the header search's placeholder", async ({ page }) => 
   await page.goto("/regtest/blocks");
   await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(6);
   const cut: string[] = [];
-  for (let width = 641; width <= 1600; width += 23) {
+  for (const width of headerWidths(641, 23)) {
     await page.setViewportSize({ width, height: 800 });
     const room = await placeholderRoom(page);
     // Where the hint is hidden the field is as it was before it (at 1,055 px it is 3 px short of
@@ -770,16 +785,14 @@ test("Tab and Shift+Tab reach every section of the header at 360 px", async ({ p
   await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
 });
 
-test("every width from 320 to 1,600 px has a way in: the hint, or Go to under the search", async ({
-  page,
-}) => {
+test("the hint or Go to opens the palette across header breakpoints", async ({ page }) => {
   await page.goto("/regtest/blocks");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Blocks");
   const hint = page.getByRole("button", { name: "Go to", exact: true });
   const go = page.getByRole("button", { name: "Go to a page, pool or date" });
   const search = page.getByRole("combobox", { name: "Search" });
   const none: number[] = [];
-  for (let width = 320; width <= 1600; width += 20) {
+  for (const width of headerWidths(320, 20)) {
     await page.setViewportSize({ width, height: 800 });
     if (await hint.isVisible()) continue;
     await search.focus();
@@ -983,14 +996,14 @@ test("all six navigation labels fit their targets on a phone", async ({ page }) 
 });
 
 test.describe("Go to under the search", () => {
-  test("lies over no header control at any width from 320 to 1,600 px", async ({ page }) => {
+  test("lies over no header control across header breakpoints", async ({ page }) => {
     await everySection(page);
     await page.goto("/regtest/blocks");
     await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(6);
     const hint = page.getByRole("button", { name: "Go to", exact: true });
     const search = page.getByRole("combobox", { name: "Search" });
     const faults: string[] = [];
-    for (let width = 320; width <= 1600; width += 20) {
+    for (const width of headerWidths(320, 20)) {
       await page.setViewportSize({ width, height: 800 });
       if (await hint.isVisible()) continue;
       await search.focus();
