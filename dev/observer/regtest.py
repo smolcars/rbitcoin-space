@@ -1,7 +1,7 @@
 """Compare snapshots to known sessions in a private rbitcoin regtest lab on Linux."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from ipaddress import ip_address
 import json
 import os
@@ -26,15 +26,31 @@ def docker(*args):
     ).strip()
 
 
-def create(cleanup, remove, *args):
-    # Defer termination until we can clean up the exact resource Docker created.
+@contextmanager
+def defer_termination():
     previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
     try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+@contextmanager
+def lab_resources():
+    cleanup = ExitStack()
+    try:
+        yield cleanup
+    finally:
+        # Interrupting a removal can leave the network attached to a container.
+        with defer_termination():
+            cleanup.close()
+
+
+def create(cleanup, remove, *args):
+    with defer_termination():
         resource = docker(*args)
         cleanup.callback(docker, *remove, resource)
         return resource
-    finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def address(container):
@@ -126,7 +142,7 @@ if __name__ == "__main__":
     parser.add_argument("--day", action="store_true", help="also measure a 24-hour window")
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        with ExitStack() as cleanup:
+        with lab_resources() as cleanup:
             run(cleanup, parser.parse_args().day)
     except KeyboardInterrupt:
         raise SystemExit(130) from None

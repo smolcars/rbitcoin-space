@@ -1,6 +1,5 @@
 """Run with python3 -I dev/observer/test_observe.py."""
 
-from contextlib import ExitStack
 import json
 from pathlib import Path
 import signal
@@ -193,11 +192,27 @@ class Lab(unittest.TestCase):
 
             with self.subTest(stage=stage), patch.object(regtest, "docker", docker):
                 with patch.object(regtest.subprocess, "check_output", return_value="image"):
-                    with self.assertRaises(KeyboardInterrupt), ExitStack() as cleanup:
+                    with self.assertRaises(KeyboardInterrupt), regtest.lab_resources() as cleanup:
                         regtest.run(cleanup, False)
                 self.assertEqual(calls[-1], ("network", "rm", "network-id"))
                 if stage != "network":
                     self.assertEqual(calls[-2], ("rm", "--force", "--volumes", "create-id"))
+
+    def test_interruption_during_removal_waits_for_all_cleanup(self):
+        removed = []
+
+        def docker(*args):
+            if args[0] == "rm":
+                signal.raise_signal(signal.SIGINT)
+            if "rm" in args:
+                removed.append(args[-1])
+            return args[-1]
+
+        with patch.object(regtest, "docker", docker), self.assertRaises(KeyboardInterrupt):
+            with regtest.lab_resources() as cleanup:
+                regtest.create(cleanup, ("network", "rm"), "network", "create", "net")
+                regtest.create(cleanup, ("rm",), "create", "peer")
+        self.assertEqual(removed, ["peer", "net"])
 
 
 if __name__ == "__main__":
