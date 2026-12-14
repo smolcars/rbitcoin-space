@@ -153,14 +153,21 @@ function Observations(props: { network: Network }) {
           <Link href="/nodes" aria-current={!daily() && !book() ? "page" : "false"}>
             Connected peers
           </Link>
-          <Show when={request.latest?.summary.observation}>
-            <Link href="/nodes?view=network" aria-current={daily() ? "page" : "false"}>
-              Network
-            </Link>
-          </Show>
           <Show when={offersBook() || book()}>
             <Link href="/nodes?view=address-book" aria-current={book() ? "page" : "false"}>
               Address book
+            </Link>
+          </Show>
+          <Show
+            when={request.latest?.summary.observation}
+            fallback={
+              <Show when={book()}>
+                <span aria-hidden="true">Network</span>
+              </Show>
+            }
+          >
+            <Link href="/nodes?view=network" aria-current={daily() ? "page" : "false"}>
+              Network
             </Link>
           </Show>
         </nav>

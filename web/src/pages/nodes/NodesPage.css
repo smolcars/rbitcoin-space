@@ -235,7 +235,12 @@
     border-bottom: 1px solid var(--color-line);
     gap: var(--space-5);
   }
-  .nodes__views a {
+  /* A late peer snapshot can add Network after the report has rendered. */
+  .nodes__views span {
+    visibility: hidden;
+  }
+  .nodes__views a,
+  .nodes__views span {
     min-height: var(--touch);
     display: inline-flex;
     align-items: center;
