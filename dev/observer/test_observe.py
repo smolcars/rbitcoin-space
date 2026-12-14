@@ -133,18 +133,43 @@ class Window(unittest.TestCase):
             self.now += 2
             return set()
 
-        self.sleep = lambda seconds: setattr(self, "now", max(59, self.now + seconds))
+        self.sleep = lambda seconds: setattr(self, "now", max(119, self.now + seconds))
         self.sample = late
-        report = self.measure([[]])
+        report = self.measure([[], []])
         self.assertEqual(report["failed_samples"], 1)
         self.assertIsNone(report["distinct_outbound_ip_endpoints"])
 
     def test_no_burst_after_suspend(self):
-        self.sleep = lambda seconds: setattr(self, "now", max(125, self.now + seconds))
-        report = self.measure([[], [], []])
+        self.sleep = lambda seconds: setattr(self, "now", max(185, self.now + seconds))
+        report = self.measure([[], [], [], []])
         self.assertEqual(report["skipped_samples"], 2)
-        self.assertEqual(report["valid_samples"], 1)
+        self.assertEqual(report["valid_samples"], 2)
         self.assertFalse(report["complete"])
+
+    def test_wait_accounts_for_suspend_between_polls_and_at_end(self):
+        for duration, expected in ((35, [0, 60, 120]), (65, [0, 75, 120])):
+            with self.subTest(duration=duration):
+                self.now = 0
+                calls = []
+
+                def sleep(seconds):
+                    end = self.now + seconds
+                    if self.now < 10 <= end:
+                        end += duration
+                    if self.now < 130 <= end:
+                        end += 3600
+                    self.now = end
+
+                def sample():
+                    calls.append(self.now)
+                    return set()
+
+                self.sleep = sleep
+                self.sample = sample
+                report = self.measure([[], [], []])
+                self.assertEqual(calls, expected)
+                self.assertEqual(report["elapsed_seconds"], 3730)
+                self.assertTrue(report["complete"])
 
     def test_capacity_includes_the_whole_window(self):
         with patch.object(observe, "MAX_ENDPOINTS", 1):
@@ -157,7 +182,7 @@ class Window(unittest.TestCase):
 
 class Lab(unittest.TestCase):
     def test_interruption_during_creation_cleans_up_by_id(self):
-        for stage in ("network", "run"):
+        for stage in ("network", "create", "start"):
             calls = []
 
             def docker(*args):
@@ -171,8 +196,8 @@ class Lab(unittest.TestCase):
                     with self.assertRaises(KeyboardInterrupt), ExitStack() as cleanup:
                         regtest.run(cleanup, False)
                 self.assertEqual(calls[-1], ("network", "rm", "network-id"))
-                if stage == "run":
-                    self.assertEqual(calls[-2], ("stop", "run-id"))
+                if stage != "network":
+                    self.assertEqual(calls[-2], ("rm", "--force", "--volumes", "create-id"))
 
 
 if __name__ == "__main__":

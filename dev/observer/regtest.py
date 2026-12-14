@@ -74,11 +74,15 @@ def run(cleanup, day):
     net = create(cleanup, ("network", "rm"), "network", "create", "--internal", name)
 
     def start(role, network, flags, *options):
-        return create(
-            cleanup, ("stop",), "run", "--rm", "-d", "--name", name + "-" + role, "--log-driver=none",
+        # Register removal before start. Even an early exit leaves a removable container.
+        container = create(
+            cleanup, ("rm", "--force", "--volumes"), "create", "--name", name + "-" + role,
+            "--log-driver=none",
             "--network", network, *options, image, "--network=regtest", "--no-seeds",
             "--no-discover", "--max-tip-age=1000000000", *flags,
         )
+        docker("start", container)
+        return container
 
     # Two listeners share a private IP so the port matters. No ports are published.
     peer = start("peer", net, [f"--listen=0.0.0.0:{steady}"])
@@ -124,5 +128,7 @@ if __name__ == "__main__":
     try:
         with ExitStack() as cleanup:
             run(cleanup, parser.parse_args().day)
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
     except subprocess.CalledProcessError:
         raise SystemExit("private regtest Docker command failed") from None

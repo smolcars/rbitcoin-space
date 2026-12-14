@@ -133,6 +133,11 @@ def boottime():
 
 
 def measure(node, minutes, clock=boottime, sleep=time.sleep):
+    def wait_until(target):
+        # Linux sleep pauses during suspend. Recheck boot time within a second of resume.
+        while (remaining := target - clock()) > 0:
+            sleep(min(1, remaining))
+
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     start = clock()
     cpu = time.process_time()
@@ -143,7 +148,7 @@ def measure(node, minutes, clock=boottime, sleep=time.sleep):
     try:
         for slot in range(minutes):
             due = start + slot * MINUTE
-            sleep(max(0, due - clock()))
+            wait_until(due)
             requested = clock()
             if requested >= due + MINUTE:
                 skipped += 1
@@ -161,7 +166,7 @@ def measure(node, minutes, clock=boottime, sleep=time.sleep):
             seen.update(current)
             good += 1
             empty += not current
-        sleep(max(0, start + minutes * MINUTE - clock()))
+        wait_until(start + minutes * MINUTE)
     except KeyboardInterrupt:
         stopped = True
 

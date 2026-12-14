@@ -6,7 +6,7 @@ The [connected peers page](API.md#bitcoin-nodes) counts sessions on the explorer
 
 ## Run the worker
 
-Use Linux and Python 3.10 or later. Start a separate [rbitcoin](RBITCOIN.md) with its own data directory, a loopback RPC listener and a readable cookie. Set `OBSERVER_RPC_PORT` to the port and `OBSERVER_RPC_COOKIE` to the cookie file path. Keep the cookie private. The observer has no inbound HTTP interface and no credentials for the explorer.
+Use Linux and Python 3.10 or later. Start a separate [rbitcoin](RBITCOIN.md) with its own data directory, an IPv4 loopback RPC listener (`127.0.0.1`) and a readable cookie. Set `OBSERVER_RPC_PORT` to the port and `OBSERVER_RPC_COOKIE` to the cookie file path. Keep the cookie private. The observer has no inbound HTTP interface and no credentials for the explorer.
 
 ```sh
 python3 -I dev/observer/observe.py --chain main --minutes 2
@@ -17,7 +17,7 @@ Running the command enables observation for one window. It defaults to 1,440 min
 
 - Only outbound IP sessions with nonzero protocol version qualify. The address and port are the remote socket reported by rbitcoin. Inbound sessions have a source port that need not be a listener. Tor, I2P and CJDNS are outside this experiment. The sample includes private IPs, so even a mainnet count makes no claim of public reachability.
 - Canonical IP and port pairs live in memory for this window only. Multiple samples and reconnects count once. Two ports on one IP count twice. No endpoint, session ID, cookie, user agent or node error text goes in the report. A restart starts a fresh window.
-- A call has a 10 second deadline and a 4 MiB body limit. Reject the whole sample if it has more than 1,024 rows, violates the expected schema, or would take the window over 65,536 distinct endpoints. The worker also rejects the wrong chain and any sample with `initialblockdownload` set. On rbitcoin this flag indicates inhibited relay. During catch-up we saw a connected download peer in the private node's log while its live session table was empty.
+- A call has a 10-second deadline and a 4 MiB body limit. Reject the whole sample if it has more than 1,024 rows, violates the expected schema, or would take the window over 65,536 distinct endpoints. The worker also rejects the wrong chain and any sample with `initialblockdownload` set. On rbitcoin this flag indicates inhibited relay. During catch-up we saw a connected download peer in the private node's log while its live session table was empty.
 - The window starts at the recorded UTC time. Scheduling uses Linux boot time, including time spent suspended. Missed minutes stay missing. An interrupted run (Ctrl-C or SIGTERM) emits an incomplete report. A killed process can leave no report at all.
 
 ## Read the result
