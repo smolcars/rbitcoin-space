@@ -4,15 +4,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
 use axum::http::{StatusCode, header};
-use engine::history::DAY;
+use engine::history::{DAY, unix_now};
 use engine::peers::{self, BOOK_INTERVAL, BookPoint};
 use engine::store::Store;
 use serde::Serialize;
+use tokio::sync::Notify;
+use tokio::time::{Duration, sleep};
 
 use crate::{ApiError, NetworkContext};
 
 #[derive(Default)]
-pub(crate) struct Reports(Mutex<Option<Periods>>);
+pub(crate) struct Reports {
+    current: Mutex<Option<Periods>>,
+    changed: Notify,
+}
 
 struct Periods {
     day: Bytes,
@@ -51,7 +56,23 @@ fn encode(points: &[BookPoint], last: u64, days: u64) -> Result<Bytes, serde_jso
 }
 
 impl Reports {
-    pub(super) async fn refresh(&self, store: &Store, now: u64) -> Result<(), &'static str> {
+    pub(super) fn committed(&self) {
+        self.changed.notify_one();
+    }
+
+    // Store reads log their own failures. Retrying them must never trigger another RPC.
+    async fn publish(&self, store: &Store) {
+        let mut delay = 30;
+        while self.refresh(store, unix_now()).await.is_err() {
+            tokio::select! {
+                _ = self.changed.notified() => {}
+                _ = sleep(Duration::from_secs(delay)) => {}
+            }
+            delay = (delay * 2).min(BOOK_INTERVAL);
+        }
+    }
+
+    async fn refresh(&self, store: &Store, now: u64) -> Result<(), &'static str> {
         let time = i64::try_from(now).map_err(|_| "clock")?;
         let points = peers::book_history(store, time)
             .await
@@ -66,12 +87,12 @@ impl Reports {
             week: period(7)?,
             month: period(30)?,
         };
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(reports);
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(reports);
         Ok(())
     }
 
     fn body(&self, query: Option<&str>) -> Result<Bytes, ApiError> {
-        let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         let reports = guard.as_ref();
         let body = match query {
             None | Some("period=24h") => reports.map(|r| &r.day),
@@ -83,6 +104,18 @@ impl Reports {
             StatusCode::SERVICE_UNAVAILABLE,
             "address book unavailable",
         ))
+    }
+}
+
+pub(crate) async fn run(ctx: Arc<NetworkContext>) {
+    let Some(table) = &ctx.blocks else { return };
+    // A stamped file identifies its chain even if the node is offline at restart.
+    if !table.store.unstamped() {
+        ctx.books.committed();
+    }
+    loop {
+        ctx.books.changed.notified().await;
+        ctx.books.publish(&table.store).await;
     }
 }
 
@@ -109,6 +142,63 @@ mod tests {
     use super::*;
     use engine::peers::BookCounts;
     use serde_json::{Value, json};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_read_recovers_without_a_live_sample() {
+        use engine::store::{Event, Gate, Options, Read};
+
+        let dir = std::env::temp_dir().join(format!("book-retry-{}", std::process::id()));
+        let failed = Arc::new(Notify::new());
+        let notify = failed.clone();
+        let options = Options {
+            observer: Arc::new(move |event| {
+                if matches!(
+                    event,
+                    Event::ReadFailed {
+                        read: Read::AddressBook,
+                        ..
+                    }
+                ) {
+                    notify.notify_one();
+                }
+            }),
+            ..Options::default()
+        };
+        let store = Store::open(&dir, "regtest", options).unwrap();
+        // Force a read conversion error, then repair the test row before the next attempt.
+        store
+            .write(|sql| {
+                sql.prepare("INSERT INTO address_book_counts VALUES (1, 900, -1, 2, 1)")?
+                    .execute([])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let reports = Reports::default();
+        {
+            let publish = reports.publish(&store);
+            tokio::pin!(publish);
+            let failed_read = tokio::select! {
+                _ = failed.notified() => true,
+                _ = &mut publish => false,
+            };
+            assert!(failed_read);
+            store
+                .write(|sql| {
+                    sql.prepare("UPDATE address_book_counts SET ipv4 = 5")?
+                        .execute([])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            store.set_gate(Gate::Waiting);
+            publish.await;
+        }
+        let day: Value = serde_json::from_slice(&reports.body(None).unwrap()).unwrap();
+        assert_eq!(day["points"][0]["ipv4"], 5);
+        store.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn reports_use_committed_buckets_and_exact_comparisons_even_across_gaps() {

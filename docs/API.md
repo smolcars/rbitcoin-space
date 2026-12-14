@@ -1309,7 +1309,7 @@ Each read checks the configured chain and requires `initialblockdownload` to be 
 - `period` accepts `24h` (default), `7d` or `30d`. The period ends with the latest successful observation, including after a restart. `from` is the start of its first UTC quarter hour in Unix seconds. `interval` is 900 seconds and `expected` is the number of quarter hours in the period (96, 672 or 2,880).
 - `points` lists observed quarter hours oldest first. Each entry has `time` (actual sample time in Unix seconds), counts of distinct `ipv4` and `ipv6` address and port pairs, and `connected` (how many of those pairs also appeared among negotiated outbound connections). Missing intervals have no entry. A sample can contain zero endpoints.
 - `day_ago` and `week_ago` give the observations in the same UTC quarter hour one and seven days before the latest point. Each can fall outside the selected period. A missing comparison is `null`.
-- The worker prepares all three responses together from committed counts. Requests read memory only. A failed update leaves the previous report and timestamps intact. The route returns `404` when publication is off, `400` for an invalid query and `503` when no report is available.
+- The worker prepares all three responses together from committed counts. Requests read memory only. A failed update leaves the previous report and timestamps intact. Failed store reads retry independently of the node, starting after 30 seconds and doubling up to 15 minutes. The route returns `404` when publication is off, `400` for an invalid query and `503` when no report is available.
 
 ## Decoding
 
