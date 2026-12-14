@@ -56,6 +56,8 @@ fn record_days(sql: &Sql, today: i64, completed: Option<Day>) -> Result<Vec<Day>
         sql.prepare("INSERT INTO peer_days (start, ipv4, ipv6) VALUES (?1, ?2, ?3) ON CONFLICT(start) DO NOTHING")?
             .execute(params![day.start, day.ipv4, day.ipv6])?;
     }
+    sql.prepare("DELETE FROM peer_days WHERE start < ?1")?
+        .execute([first])?;
     // The last minute can commit before midnight. Publish only after the day ends.
     let mut stmt = sql.prepare(
         "SELECT start, ipv4, ipv6 FROM peer_days WHERE start >= ?1 AND start < ?2 ORDER BY start",
@@ -67,16 +69,7 @@ fn record_days(sql: &Sql, today: i64, completed: Option<Day>) -> Result<Vec<Day>
             ipv6: r.get(2)?,
         })
     })?;
-    let days = rows.collect::<Result<_, _>>()?;
-    // A final-minute write also needs room for the day about to close.
-    let keep_from = if completed.is_some_and(|d| d.start == today) {
-        first + DAY as i64
-    } else {
-        first
-    };
-    sql.prepare("DELETE FROM peer_days WHERE start < ?1")?
-        .execute([keep_from])?;
-    Ok(days)
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn record(sql: &Sql, point: Count) -> Result<Vec<Count>, store::Error> {
@@ -118,6 +111,8 @@ mod tests {
             (DAY, vec![day]),
             (91 * DAY, vec![day]),
             (92 * DAY - MINUTE, vec![day]),
+            // After a restart in the last minute, no completed day is supplied again.
+            (92 * DAY - 1, vec![day]),
             (
                 92 * DAY,
                 vec![Day {
