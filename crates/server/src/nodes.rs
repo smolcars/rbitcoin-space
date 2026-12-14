@@ -9,7 +9,8 @@ use axum::http::{StatusCode, header};
 use engine::history::{MINUTE, unix_now};
 use engine::peers::{self, Count};
 use engine::store::{self, Gate};
-use node::rpc::model::PeerInfo;
+use logging::events::{PeerSampleFailed, PeerSampleRecovered};
+use node::rpc::{Error as RpcError, model::PeerInfo};
 use serde::Serialize;
 
 use crate::{NetworkContext, error::ApiError};
@@ -71,6 +72,15 @@ struct Peer {
 fn software(agent: &str) -> (&'static str, Option<String>) {
     let Some((name, rest)) = agent.strip_prefix('/').and_then(|s| s.split_once(':')) else {
         return ("Unknown", None);
+    };
+    // btcd can advertise its wire library before the client.
+    let (name, rest) = if name == "btcwire"
+        && let Some((_, next)) = rest.split_once('/')
+        && let Some(version) = next.strip_prefix("btcd:")
+    {
+        ("btcd", version)
+    } else {
+        (name, rest)
     };
     let client = match name {
         "Satoshi" if rest.contains("/Knots:") => "Bitcoin Knots",
@@ -185,14 +195,22 @@ fn encode(time: u64, peers: &[Peer], history: Vec<Count>) -> Result<Vec<Bytes>, 
         .collect()
 }
 
-async fn sample(ctx: &NetworkContext, store: &store::Store) -> Option<Vec<Bytes>> {
+async fn sample(ctx: &NetworkContext, store: &store::Store) -> Result<Vec<Bytes>, &'static str> {
     let generation = store.generation();
     if store.gate() != Gate::Open {
-        return None;
+        return Err("held");
     }
-    let rows = ctx.rpc.peer_info().await.ok()?;
+    let rows = ctx.rpc.peer_info().await.map_err(|error| match error {
+        RpcError::Busy => "rpc_busy",
+        RpcError::Timeout => "rpc_timeout",
+        RpcError::Decode(_) => "rpc_decode",
+        RpcError::ResponseTooBig => "rpc_response_too_big",
+        RpcError::Auth => "rpc_auth",
+        RpcError::Rpc { .. } => "rpc_error",
+        _ => "rpc_unavailable",
+    })?;
     if rows.len() > MAX_SESSIONS {
-        return None;
+        return Err("too_many_sessions");
     }
     let time = unix_now();
     let mut peers: Vec<_> = rows
@@ -203,23 +221,43 @@ async fn sample(ctx: &NetworkContext, store: &store::Store) -> Option<Vec<Bytes>
     peers.sort_by_key(|p| std::cmp::Reverse(p.minutes));
     let inbound = peers.iter().filter(|p| p.inbound).count();
     let point = Count {
-        time: i64::try_from(time).ok()?,
+        time: i64::try_from(time).map_err(|_| "clock")?,
         inbound: inbound as i64,
         outbound: (peers.len() - inbound) as i64,
     };
-    let history = peers::observe(store, generation, point).await.ok()?;
-    encode(time, &peers, history).ok()
+    let history = peers::observe(store, generation, point)
+        .await
+        .map_err(|e| e.label())?;
+    encode(time, &peers, history).map_err(|_| "encode")
 }
 
 pub(super) async fn run(ctx: Arc<NetworkContext>) {
     let Some(table) = &ctx.blocks else { return };
+    let network = ctx.config.network.name();
+    let mut failures = 0u32;
     loop {
         if table.store.gate() != Gate::Open {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
-        if let Some(pages) = sample(&ctx, &table.store).await {
-            *ctx.nodes.0.lock().unwrap_or_else(PoisonError::into_inner) = pages;
+        match sample(&ctx, &table.store).await {
+            Ok(pages) => {
+                *ctx.nodes.0.lock().unwrap_or_else(PoisonError::into_inner) = pages;
+                if failures > 0 {
+                    logging::emit(&PeerSampleRecovered { network, failures });
+                    failures = 0;
+                }
+            }
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                if failures.is_power_of_two() {
+                    logging::emit(&PeerSampleFailed {
+                        network,
+                        error,
+                        failures,
+                    });
+                }
+            }
         }
         tokio::time::sleep(Duration::from_secs(MINUTE)).await;
     }
@@ -252,6 +290,11 @@ mod tests {
         );
         assert_eq!(software("/Satoshi:<script>/"), ("Bitcoin Core", None));
         assert_eq!(software("/private:1.0/"), ("Other", None));
+        assert_eq!(
+            software("/btcwire:0.5.0/btcd:0.24.2/"),
+            ("btcd", Some("0.24.2".into()))
+        );
+        assert_eq!(software("/btcwire:0.5.0/private:1.0/"), ("Other", None));
         assert_eq!(encode(300, &[], vec![]).unwrap().len(), 1);
     }
 }
