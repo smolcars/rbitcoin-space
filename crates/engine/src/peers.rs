@@ -18,14 +18,14 @@ pub struct BookPoint {
 }
 
 /// The observer prepares all report periods from one bounded, committed snapshot.
-pub async fn book_history(store: &store::Store, now: i64) -> Result<Vec<BookPoint>, store::Error> {
+pub async fn book_history(store: &store::Store) -> Result<Vec<BookPoint>, store::Error> {
     store
         .read(store::Read::AddressBook, move |sql| {
             let mut stmt = sql.prepare(
                 "SELECT observed, ipv4, ipv6, connected FROM address_book_counts
-                 WHERE observed BETWEEN 0 AND ?1 ORDER BY bucket DESC LIMIT ?2",
+                 WHERE observed >= 0 ORDER BY bucket DESC LIMIT ?1",
             )?;
-            let rows = stmt.query_map(params![now, BOOK_LIMIT], |r| {
+            let rows = stmt.query_map([BOOK_LIMIT], |r| {
                 Ok(BookPoint {
                     time: r.get::<_, i64>(0)? as u64,
                     ipv4: r.get(1)?,
@@ -190,14 +190,10 @@ mod tests {
         store.set_gate(store::Gate::Held);
         store.set_gate(store::Gate::Open);
         assert!(matches!(write(end + 1).await, Err(store::Error::Held)));
-        let rows = book_history(&store, end as i64).await.unwrap();
+        let rows = book_history(&store).await.unwrap();
         assert_eq!(
             rows.iter().map(|p| p.time).collect::<Vec<_>>(),
             [BOOK_INTERVAL + 1, end - 1, end]
-        );
-        assert_eq!(
-            book_history(&store, (end - 1) as i64).await.unwrap(),
-            rows.get(..2).unwrap()
         );
         assert_eq!(
             rows.last().unwrap(),

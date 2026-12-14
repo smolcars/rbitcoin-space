@@ -63,32 +63,41 @@ impl Reports {
     // Store reads log their own failures. Retrying them must never trigger another RPC.
     async fn publish(&self, store: &Store) {
         let mut delay = 30;
-        while self.refresh(store, unix_now()).await.is_err() {
+        loop {
+            let wait = match self.refresh(store, unix_now()).await {
+                Ok(None) => return,
+                Ok(Some(seconds)) => seconds.min(BOOK_INTERVAL),
+                Err(_) => {
+                    let wait = delay;
+                    delay = (delay * 2).min(BOOK_INTERVAL);
+                    wait
+                }
+            };
             tokio::select! {
                 _ = self.changed.notified() => {}
-                _ = sleep(Duration::from_secs(delay)) => {}
+                _ = sleep(Duration::from_secs(wait)) => {}
             }
-            delay = (delay * 2).min(BOOK_INTERVAL);
         }
     }
 
-    async fn refresh(&self, store: &Store, now: u64) -> Result<(), &'static str> {
-        let time = i64::try_from(now).map_err(|_| "clock")?;
-        let points = peers::book_history(store, time)
-            .await
-            .map_err(|e| e.label())?;
+    // After a clock rollback, wake when the next committed observation becomes visible.
+    async fn refresh(&self, store: &Store, now: u64) -> Result<Option<u64>, &'static str> {
+        let rows = peers::book_history(store).await.map_err(|e| e.label())?;
+        let first_future = rows.partition_point(|point| point.time <= now);
+        let next = rows.get(first_future).map(|p| p.time.saturating_sub(now));
+        let points = rows.get(..first_future).unwrap_or_default();
         let Some(latest) = points.last() else {
-            return Ok(());
+            return Ok(next);
         };
         let last = latest.time / BOOK_INTERVAL;
-        let period = |days| encode(&points, last, days).map_err(|_| "encode");
+        let period = |days| encode(points, last, days).map_err(|_| "encode");
         let reports = Periods {
             day: period(1)?,
             week: period(7)?,
             month: period(30)?,
         };
         *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(reports);
-        Ok(())
+        Ok(next)
     }
 
     fn body(&self, query: Option<&str>) -> Result<Bytes, ApiError> {
@@ -224,11 +233,16 @@ mod tests {
             reports.body(None).unwrap_err().status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
+        observe(last + 1, 22).await.unwrap();
+        observe(last, 17).await.unwrap();
+        assert_eq!(reports.refresh(&store, last).await.unwrap(), Some(1));
+        assert!(reports.body(None).is_err());
         observe(last - 7 * DAY + 1, 0).await.unwrap();
         observe(last - DAY - 1, 8).await.unwrap();
         observe(last - DAY + BOOK_INTERVAL, 10).await.unwrap();
-        observe(last + 1, 22).await.unwrap();
-        reports.refresh(&store, last + 1).await.unwrap();
+        assert_eq!(reports.refresh(&store, last).await.unwrap(), Some(1));
+        assert_eq!(read(None)["points"][1]["ipv4"], 10);
+        assert_eq!(reports.refresh(&store, last + 1).await.unwrap(), None);
         let day = read(None);
         assert_eq!(day, read(Some("period=24h")));
         assert_eq!(day["expected"], 96);

@@ -235,8 +235,12 @@ async fn address_book_reports_survive_a_restart_with_the_node_offline() {
     c.networks[0].observatory = true;
     c.networks[0].nodes = true;
     c.networks[0].mempool = false;
-    let store =
-        engine::store::Store::open(&dir, "signet", engine::store::Options::default()).unwrap();
+    let opts = engine::store::Options {
+        genesis: Some(rbitcoin_space::blocks::genesis(c.networks[0].network)),
+        ..engine::store::Options::default()
+    };
+    let store = engine::store::Store::open(&dir, "signet", opts).unwrap();
+    store.set_gate(engine::store::Gate::Open);
     let counts = engine::peers::BookCounts {
         ipv4: 5,
         ipv6: 2,
