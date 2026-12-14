@@ -129,6 +129,7 @@ pub struct NetworkContext {
     /// The mining routes' answers, kept current by [`mining::run`].
     pub mining: mining::Mining,
     nodes: nodes::Snapshots,
+    books: nodes::reports::Reports,
     /// What the last node check found, for `/readyz`; kept by [`health::watch`].
     pub node: health::NodeCheck,
     /// Whether the node has its address index; kept by [`health::watch_address_index`].
@@ -257,6 +258,7 @@ impl NetworkContext {
             difficulty: difficulty::Difficulty::default(),
             mining: mining::Mining::default(),
             nodes: nodes::Snapshots::default(),
+            books: nodes::reports::Reports::default(),
             node: health::NodeCheck::default(),
             address_index: health::AddressIndex::default(),
             fees: ws::fees::Fees::default(),
@@ -284,6 +286,7 @@ pub fn network_routes() -> Router<Arc<NetworkContext>> {
     Router::new()
         .route("/app/ws", get(ws::handle))
         .route("/app/nodes", get(nodes::route))
+        .route("/app/nodes/address-book", get(nodes::reports::route))
         .route("/api/v1/ws", get(ws::v1::handle))
         .route("/app/block/{hash}/summary", get(summary::facts))
         .route("/app/block/{hash}/txs", get(summary::txs))

@@ -92,6 +92,18 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
         return;
     };
     let mut failures = 0u32;
+    // A stamped file identifies its chain even if the node is offline at restart.
+    if ctx.config.publishes_book()
+        && !table.store.unstamped()
+        && let Err(error) = ctx.books.refresh(&table.store, unix_now()).await
+    {
+        failures = 1;
+        logging::emit(&ObservatoryFailed {
+            network,
+            error,
+            failures,
+        });
+    }
     let mut first = true;
     loop {
         match table.store.gate() {
@@ -102,7 +114,14 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
                 continue;
             }
         }
-        let result = sample(&table.store, read(&rpc, ctx.config.network)).await;
+        let result = async {
+            let observed = sample(&table.store, read(&rpc, ctx.config.network)).await?;
+            if ctx.config.publishes_book() {
+                ctx.books.refresh(&table.store, observed).await?;
+            }
+            Ok(observed)
+        }
+        .await;
         match result {
             Ok(observed) => {
                 if first || failures > 0 {
