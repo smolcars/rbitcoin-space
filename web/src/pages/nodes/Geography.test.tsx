@@ -124,6 +124,28 @@ test("a focused country overrides a stationary map preview and keeps focus on re
   expect(document.activeElement).toBe(singapore);
 });
 
+test("retries a failed return to a period even while its saved report is fresh", async () => {
+  vi.spyOn(Date, "now").mockReturnValue((time + 300) * 1000);
+  let busy = false;
+  const { el, requests } = open(() =>
+    busy ? Response.json({ error: "server busy" }, { status: 503 }) : Response.json(report),
+  );
+  await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+  busy = true;
+  el.querySelector<HTMLAnchorElement>(".periods a[href$='7d']")?.click();
+  await waitFor(() => expect(el.textContent).toContain("This page checks again every minute"));
+  el.querySelector<HTMLAnchorElement>(".periods a[href$='24h']")?.click();
+  await waitFor(() => {
+    expect(el.querySelector(".chart__csv")).not.toBeNull();
+    expect(el.textContent).toContain("This page checks again every minute");
+  });
+  busy = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(requests).toHaveBeenCalledTimes(4));
+  await waitFor(() => expect(el.textContent).not.toContain("This page checks again every minute"));
+  expect(requests).toHaveBeenLastCalledWith("/signet/app/nodes/geography?period=24h");
+});
+
 test("legacy periods keep longer ranges available and failed switches hide the previous CSV", async () => {
   const { el } = open((url) => {
     if (url.endsWith("30d")) return Response.json({ error: "missing" }, { status: 502 });

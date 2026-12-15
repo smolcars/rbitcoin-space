@@ -36,7 +36,7 @@ export function createReport<T extends ReportWindow>(
   onSettled(() => {
     const refresh = () => {
       if (document.hidden || request.loading || isNotFound(request.error)) return;
-      const data = report();
+      const data = request.state === "ready" ? report() : undefined;
       if (data && measured(data) && Date.now() / 1000 < data.from + data.expected * data.interval)
         return;
       refetch();
