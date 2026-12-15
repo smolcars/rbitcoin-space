@@ -14,6 +14,9 @@ node_modules/
 /web/playwright-report/
 
 # Runtime data
+*.sampling-key
+*.sampling-key.tmp
+/deploy/sampling-keys/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
