@@ -40,6 +40,7 @@ export function byCountry(d: Distribution, base: Distribution | undefined) {
   const entries = Object.entries(d.countries);
   entries.sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
   return entries.map(([code, count]) => ({
+    key: code,
     code,
     label: country(code),
     count,
@@ -49,6 +50,7 @@ export function byCountry(d: Distribution, base: Distribution | undefined) {
 
 export function byNetwork(d: Distribution, base: Distribution | undefined) {
   return d.networks.map(({ asn, organization, count }) => ({
+    key: asn,
     code: "",
     label: organization ? `${organization} · AS${asn}` : `AS${asn}`,
     count,

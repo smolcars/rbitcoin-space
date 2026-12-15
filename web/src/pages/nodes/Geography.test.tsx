@@ -98,6 +98,29 @@ test("ranks observed locations, changes the comparison and switches to empty rea
   expect(requests).toHaveBeenCalledExactlyOnceWith("/signet/app/nodes/geography?period=24h");
 });
 
+test("a focused country overrides a stationary map preview and keeps focus on refresh", async () => {
+  let latest = snapshot;
+  const { el } = open(() => Response.json({ ...report, latest }));
+  await waitFor(() => expect(el.querySelector(".geo__world")).not.toBeNull());
+  const singapore = el.querySelector<HTMLButtonElement>(".geo__ranks li:last-child button");
+  if (!singapore) throw new Error("Missing country button");
+  const select = async () => {
+    singapore.focus();
+    singapore.click();
+    await waitFor(() => expect(singapore.getAttribute("aria-pressed")).toBe("true"));
+  };
+  await select();
+  el.querySelector('.geo__world [data-band="5"]')?.dispatchEvent(
+    new PointerEvent("pointerenter", { pointerType: "mouse" }),
+  );
+  await waitFor(() => expect(singapore.getAttribute("aria-pressed")).toBe("false"));
+  await select();
+  latest = { ...snapshot, reporting: 2 };
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(el.textContent).toContain("2 of 2 observers"));
+  expect(document.activeElement).toBe(singapore);
+});
+
 test("legacy periods keep longer ranges available and failed switches hide the previous CSV", async () => {
   const { el } = open((url) => {
     if (url.endsWith("30d")) return Response.json({ error: "missing" }, { status: 502 });

@@ -30,6 +30,10 @@ export function Atlas(props: {
   const [all, setAll] = createSignal(false);
   const [picked, setPicked] = createSignal<string>();
   const [hover, setHover] = createSignal<string>();
+  function pick(code: string) {
+    setHover(undefined);
+    setPicked(code);
+  }
   const current = () => props.snapshot[props.population];
   const previous = () =>
     (weekly() ? props.report.week_ago : props.report.day_ago)?.[props.population];
@@ -99,7 +103,7 @@ export function Atlas(props: {
                     if (e.pointerType === "mouse") setHover(count() ? code : undefined);
                   }}
                   onClick={() => {
-                    if (count()) setPicked(code);
+                    if (count()) pick(code);
                   }}
                 />
               );
@@ -123,14 +127,11 @@ export function Atlas(props: {
               <>
                 <select
                   aria-label="Country on map"
-                  onChange={(e) => setPicked(e.currentTarget.value)}
+                  value={row().code}
+                  onChange={(e) => pick(e.currentTarget.value)}
                 >
-                  <For each={alphabetic()}>
-                    {(r) => (
-                      <option value={r.code} selected={r.code === row().code}>
-                        {r.label}
-                      </option>
-                    )}
+                  <For each={alphabetic()} keyed={(r) => r.code}>
+                    {(r) => <option value={r().code}>{r().label}</option>}
                   </For>
                 </select>
                 <span class="mono" aria-live="polite">
@@ -184,31 +185,31 @@ export function Atlas(props: {
           <span>Change</span>
         </div>
         <ol>
-          <For each={visible()}>
+          <For each={visible()} keyed={(r) => r.key}>
             {(row) => {
               const cells = () => (
                 <>
                   <span>
-                    {row.label}
+                    {row().label}
                     <span class="nodes__bar" aria-hidden="true">
                       <span
-                        style={{ "--share": `${(100 * row.count) / (rows()[0]?.count ?? 1)}%` }}
+                        style={{ "--share": `${(100 * row().count) / (rows()[0]?.count ?? 1)}%` }}
                       />
                     </span>
                   </span>
-                  <span class="mono">{groupDigits(row.count)}</span>
-                  <span class="mono">{percent(share(row.count))}</span>
-                  <span class="mono">{change(row.count, row.previous)}</span>
+                  <span class="mono">{groupDigits(row().count)}</span>
+                  <span class="mono">{percent(share(row().count))}</span>
+                  <span class="mono">{change(row().count, row().previous)}</span>
                 </>
               );
               return (
                 <li>
-                  <Show when={row.code} fallback={<div class="geo__row">{cells()}</div>}>
+                  <Show when={row().code} fallback={<div class="geo__row">{cells()}</div>}>
                     <button
                       class="geo__row"
                       type="button"
-                      aria-pressed={row.code === selected()?.code ? "true" : "false"}
-                      onClick={() => setPicked(row.code)}
+                      aria-pressed={row().code === selected()?.code ? "true" : "false"}
+                      onClick={() => pick(row().code)}
                     >
                       {cells()}
                     </button>
