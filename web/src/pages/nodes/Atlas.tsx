@@ -79,7 +79,8 @@ export function Atlas(props: {
         </div>
         <p>
           {countries().length} {countries().length === 1 ? "country" : "countries"} ·{" "}
-          {groupDigits(current().unknown_country)} unknown locations.{" "}
+          {groupDigits(current().unknown_country)} unknown{" "}
+          {current().unknown_country === 1 ? "location" : "locations"}.{" "}
           {known() ? "Some addresses may be unreachable." : "Outbound connections at this reading."}
         </p>
         <svg
@@ -220,7 +221,11 @@ export function Atlas(props: {
           </For>
         </ol>
         <Show when={networks() && current().other_networks > 0}>
-          <p>{groupDigits(current().other_networks)} endpoints on networks outside the top 32.</p>
+          <p>
+            {groupDigits(current().other_networks)}{" "}
+            {current().other_networks === 1 ? "endpoint" : "endpoints"} on networks outside the top
+            32.
+          </p>
         </Show>
         <div class="geo__line geo__foot">
           <span>

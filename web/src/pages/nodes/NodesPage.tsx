@@ -170,6 +170,9 @@ function Observations(props: { network: Network }) {
             <Link href="/nodes?view=address-book" aria-current={addressBook() ? "page" : "false"}>
               Address book
             </Link>
+            <Link href="/nodes?view=geography" aria-current={geography() ? "page" : "false"}>
+              Geography
+            </Link>
           </Show>
           <Show
             when={request.latest?.summary.observation}
@@ -181,11 +184,6 @@ function Observations(props: { network: Network }) {
           >
             <Link href="/nodes?view=network" aria-current={daily() ? "page" : "false"}>
               Network
-            </Link>
-          </Show>
-          <Show when={offersBook() || reportView()}>
-            <Link href="/nodes?view=geography" aria-current={geography() ? "page" : "false"}>
-              Geography
             </Link>
           </Show>
         </nav>

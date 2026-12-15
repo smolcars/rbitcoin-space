@@ -168,7 +168,7 @@
   }
   .geo__pick select {
     width: min(100%, 11.5rem);
-    border: 1px solid var(--color-line);
+    border: 1px solid var(--color-line-strong);
     border-radius: var(--radius-m);
     color: var(--color-text);
     font-weight: var(--weight-bold);

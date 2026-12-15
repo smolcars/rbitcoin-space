@@ -78,6 +78,9 @@ test("ranks observed locations, changes the comparison and switches to empty rea
   expect(el.textContent).toContain("Updates delayed");
   expect(el.textContent).toContain("Partial coverage");
   expect(el.textContent).toContain("IP Geolocation by DB-IP");
+  expect(
+    el.querySelector(".nodes__views [aria-current=page]")?.previousElementSibling?.textContent,
+  ).toBe("Address book");
   const deltas = () =>
     Array.from(el.querySelectorAll(".geo__ranks li .mono:last-child"), (n) => n.textContent);
   expect(deltas()).toStrictEqual(["+1", "−2", "+1"]);
