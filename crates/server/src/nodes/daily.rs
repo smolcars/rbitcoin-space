@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use super::software;
 
-mod key;
+pub(super) mod key;
 use key::Key;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

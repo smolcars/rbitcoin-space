@@ -900,7 +900,14 @@ fn private_directory<'a>(dir: &std::path::Path, roots: impl Iterator<Item = &'a 
     meta.is_dir()
         && roots
             .filter_map(|root| root.canonicalize().ok())
-            .all(|root| !path.starts_with(root))
+            // A symlink inside the web root also exposes a key stored outside it.
+            .all(|root| {
+                !path.starts_with(&root)
+                    && !dir
+                        .ancestors()
+                        .skip(1)
+                        .any(|parent| parent.canonicalize().is_ok_and(|p| p.starts_with(&root)))
+            })
 }
 
 /// `Ok(None)` when none of the network's variables are set; an error when only some are.
@@ -1354,7 +1361,9 @@ mod tests {
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let key = dir.join("keys");
         std::fs::DirBuilder::new().mode(0o700).create(&key).unwrap();
-        let alias = dir.join("alias");
+        let web = dir.join("web");
+        std::fs::create_dir(&web).unwrap();
+        let alias = web.join("alias");
         symlink(&key, &alias).unwrap();
         let mut v = signet();
         v.extend([
@@ -1369,8 +1378,8 @@ mod tests {
         );
         v.push(("SIGNET_NODES_HISTORY_ENABLED", "true"));
         assert!(parse(&v).is_ok());
-        for root in ["DATA_DIR", "WEB_DIR"] {
-            v.push((root, dir.to_str().unwrap()));
+        for (root, path) in [("DATA_DIR", &dir), ("WEB_DIR", &dir), ("WEB_DIR", &web)] {
+            v.push((root, path.to_str().unwrap()));
             assert!(
                 parse(&v)
                     .unwrap_err()

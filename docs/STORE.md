@@ -93,7 +93,7 @@ With [restart recovery](CONFIG.md#bitcoin-nodes) enabled, the same transaction t
 
 The daily secret comes from the operating system and lives in a separate mode `0600` file. It authenticates a binding to network, UTC day and configured RPC listener. The endpoint tag covers this binding and the binary IP and port. A matching checkpoint restores the set and client totals from one database snapshot. A mismatch starts a new window. A failed write leaves the previous checkpoint intact and the sampler keeps pending changes for the next attempt.
 
-The sampler replaces the key at UTC rollover or a store generation change, even while waiting for the node. After downtime this happens when the sampler starts again. The next successful write replaces the old rows, or clears them if recovery was turned off. With the sampler stopped old files can remain. SQLite backups can retain tags. See [key storage](DEPLOY.md#the-data-directory).
+The sampler replaces the key at UTC rollover, even while waiting for the node. When the chain check holds or refuses writes it removes the key immediately, so restarting during the hold cannot revive the old window. After downtime this happens when the sampler starts again. The next successful write replaces the old rows, or clears them if recovery was turned off. With the sampler stopped old files can remain. SQLite backups can retain tags. See [key storage](DEPLOY.md#the-data-directory).
 
 ### address_book_counts
 

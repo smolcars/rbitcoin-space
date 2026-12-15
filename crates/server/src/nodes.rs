@@ -12,6 +12,7 @@ use std::time::Duration;
 use axum::extract::{RawQuery, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+pub(super) use daily::key::revoke_sampling_key;
 use engine::history::{DAY, MINUTE, unix_now};
 use engine::peers::{self, Count};
 use engine::store::{self, Gate};
@@ -349,6 +350,10 @@ pub(super) async fn run(ctx: Arc<NetworkContext>) {
         let generation = table.store.generation();
         if let Some(day) = &mut window {
             day.expire(generation, now);
+        }
+        if matches!(table.store.gate(), Gate::Held | Gate::Refused) {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
         }
         let prepared = match (&mut window, &ctx.config.node_history_key_dir) {
             (Some(day), Some(dir)) => {

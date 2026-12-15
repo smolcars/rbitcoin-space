@@ -147,7 +147,7 @@ pub struct Count {
     pub outbound: i64,
 }
 
-/// One complete UTC day. No endpoint identifiers enter the store.
+/// One complete UTC day. Only totals enter the daily history.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Day {
     pub start: i64,

@@ -147,7 +147,13 @@ async fn a_complete_day_can_span_restarts_and_only_totals_survive_midnight() {
         Some(2 * DAY / MINUTE)
     );
     store.set_gate(engine::store::Gate::Held);
-    store.set_gate(engine::store::Gate::Open);
+    crate::nodes::revoke_sampling_key(&dir, "regtest")
+        .await
+        .unwrap();
+    store.close().await;
+    // The sampler did not run again before shutdown, and the reopened generation is zero.
+    let store = Store::open(&dir, "regtest", Default::default()).unwrap();
+    assert_eq!(store.generation(), 0);
     assert_eq!(resume(&store, &dir, 2 * DAY).await.last, None);
     store.close().await;
     std::fs::remove_dir_all(dir).unwrap();

@@ -11,6 +11,19 @@ pub(super) struct Key {
     pub binding: [u8; 32],
 }
 
+pub(crate) async fn revoke_sampling_key(dir: &Path, network: &'static str) -> io::Result<()> {
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let path = dir.join(format!("{network}.sampling-key"));
+        match fs::remove_file(path) {
+            Ok(()) => File::open(dir)?.sync_all(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    })
+    .await?
+}
+
 impl Key {
     pub fn open(
         dir: &Path,

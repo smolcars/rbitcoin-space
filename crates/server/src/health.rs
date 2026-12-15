@@ -105,6 +105,23 @@ struct Checks {
     unverified: bool,
 }
 
+// The sampler may be asleep when the process exits. Invalidate its restart key now.
+async fn close_gate(ctx: &NetworkContext, store: &Store, to: Gate) {
+    store.set_gate(to);
+    let network = ctx.config.network.name();
+    if let Some(dir) = &ctx.config.node_history_key_dir
+        && crate::nodes::revoke_sampling_key(dir, network)
+            .await
+            .is_err()
+    {
+        logging::emit(&logging::events::PeerSampleFailed {
+            network,
+            error: "sampling_key",
+            failures: 1,
+        });
+    }
+}
+
 /// One RPC check of [`watch`].
 async fn check(ctx: &NetworkContext, checks: &mut Checks) {
     let network = ctx.config.network.name();
@@ -120,7 +137,7 @@ async fn check(ctx: &NetworkContext, checks: &mut Checks) {
                 });
             }
             if let Some(s) = store {
-                s.set_gate(Gate::Held);
+                close_gate(ctx, s, Gate::Held).await;
             }
             Rpc::WrongNetwork
         }
@@ -181,7 +198,7 @@ async fn confirm(ctx: &NetworkContext, store: &Store, tip: u32, unverified: &mut
             }
             Some(Older::Other(height)) => {
                 logging::emit(&StoreWrongChain { network, height });
-                store.set_gate(Gate::Refused);
+                close_gate(ctx, store, Gate::Refused).await;
                 return;
             }
             Some(Older::Unsettled(height)) => {
@@ -501,7 +518,12 @@ mod tests {
         let n = Arc::new(Node::default());
         n.down.store(true, Ordering::SeqCst);
         let dir = temp("moves");
-        let ctx = context(node(Arc::clone(&n), "regtest").await, &dir);
+        let mut ctx = context(node(Arc::clone(&n), "regtest").await, &dir);
+        let keys = temp("keys");
+        std::fs::create_dir(&keys).unwrap();
+        let key = keys.join("regtest.sampling-key");
+        std::fs::write(&key, [0u8; 40]).unwrap();
+        Arc::get_mut(&mut ctx).unwrap().config.node_history_key_dir = Some(keys.clone());
         let s = store(&ctx);
         let mut checks = Checks::default();
 
@@ -524,6 +546,8 @@ mod tests {
         *n.chain.lock().unwrap() = "main";
         check(&ctx, &mut checks).await;
         assert_eq!(s.gate(), Gate::Held);
+        assert!(!key.exists());
+        std::fs::remove_dir(keys).unwrap();
         let held = pending(&s).await;
         check(&ctx, &mut checks).await;
         assert!(!held.is_finished());
