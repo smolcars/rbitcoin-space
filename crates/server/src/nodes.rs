@@ -12,7 +12,7 @@ use std::time::Duration;
 use axum::extract::{RawQuery, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-pub(super) use daily::key::revoke_sampling_key;
+pub(super) use daily::key::SamplingFiles;
 use engine::history::{DAY, MINUTE, unix_now};
 use engine::peers::{self, Count};
 use engine::store::{self, Gate};
@@ -31,7 +31,36 @@ const MAX_SESSIONS: usize = 1024;
 const DEADLINE: u64 = 10;
 
 #[derive(Default)]
-pub(super) struct Snapshots(Mutex<Vec<Payload>>);
+pub(super) struct Snapshots {
+    pages: Mutex<Vec<Payload>>,
+    failures: Mutex<u32>,
+}
+
+impl Snapshots {
+    pub(super) fn failed(&self, network: &'static str, error: &'static str) {
+        let failures = {
+            let mut n = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+            *n = n.saturating_add(1);
+            *n
+        };
+        if failures.is_power_of_two() {
+            logging::emit(&PeerSampleFailed {
+                network,
+                error,
+                failures,
+            });
+        }
+    }
+
+    fn publish(&self, network: &'static str, pages: Vec<Payload>) {
+        *self.pages.lock().unwrap_or_else(PoisonError::into_inner) = pages;
+        let failures =
+            std::mem::take(&mut *self.failures.lock().unwrap_or_else(PoisonError::into_inner));
+        if failures > 0 {
+            logging::emit(&PeerSampleRecovered { network, failures });
+        }
+    }
+}
 
 pub(super) async fn route(
     State(ctx): State<Arc<NetworkContext>>,
@@ -50,7 +79,11 @@ pub(super) async fn route(
     let index = usize::from(page)
         .checked_sub(1)
         .ok_or(ApiError::bad_request("invalid page"))?;
-    let pages = ctx.nodes.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let pages = ctx
+        .nodes
+        .pages
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     if pages.is_empty() {
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -342,7 +375,6 @@ async fn next_interval(started: u64, interval: u64, mut clock: impl FnMut() -> u
 pub(super) async fn run(ctx: Arc<NetworkContext>) {
     let Some(table) = &ctx.blocks else { return };
     let network = ctx.config.network.name();
-    let mut failures = 0u32;
     let mut window = ctx.config.node_history.then(daily::Window::default);
     let observer = format!("{}:{}", ctx.config.rpc.host, ctx.config.rpc.port);
     loop {
@@ -355,11 +387,8 @@ pub(super) async fn run(ctx: Arc<NetworkContext>) {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
-        let prepared = match (&mut window, &ctx.config.node_history_key_dir) {
-            (Some(day), Some(dir)) => {
-                day.prepare(&table.store, dir, network, &observer, now)
-                    .await
-            }
+        let prepared = match (&mut window, &ctx.sampling_files) {
+            (Some(day), Some(files)) => day.prepare(&table.store, files, &observer, now).await,
             _ => Ok(()),
         };
         if prepared.is_ok() && table.store.gate() != Gate::Open {
@@ -375,23 +404,8 @@ pub(super) async fn run(ctx: Arc<NetworkContext>) {
             Err(e) => Err(e),
         };
         match result {
-            Ok(pages) => {
-                *ctx.nodes.0.lock().unwrap_or_else(PoisonError::into_inner) = pages;
-                if failures > 0 {
-                    logging::emit(&PeerSampleRecovered { network, failures });
-                    failures = 0;
-                }
-            }
-            Err(error) => {
-                failures = failures.saturating_add(1);
-                if failures.is_power_of_two() {
-                    logging::emit(&PeerSampleFailed {
-                        network,
-                        error,
-                        failures,
-                    });
-                }
-            }
+            Ok(pages) => ctx.nodes.publish(network, pages),
+            Err(error) => ctx.nodes.failed(network, error),
         }
         if window.is_some() {
             next_interval(started, MINUTE, unix_now).await;

@@ -1,7 +1,6 @@
 //! Only this in-memory window holds endpoints. Its public projection contains counts.
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
-use std::path::Path;
 
 use engine::history::{DAY, HOUR, MINUTE};
 use engine::peers::{
@@ -15,7 +14,7 @@ use serde::Serialize;
 use super::software;
 
 pub(super) mod key;
-use key::Key;
+use key::{Key, SamplingFiles};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Identity {
@@ -69,8 +68,7 @@ impl Window {
     pub async fn prepare(
         &mut self,
         store: &Store,
-        dir: &Path,
-        network: &'static str,
+        files: &SamplingFiles,
         observer: &str,
         time: u64,
     ) -> Result<(), &'static str> {
@@ -78,14 +76,13 @@ impl Window {
             return Ok(());
         }
         let generation = self.generation;
-        let dir = dir.to_owned();
+        let files = files.clone();
         let observer = observer.to_owned();
-        let key = tokio::task::spawn_blocking(move || {
-            Key::open(&dir, network, &observer, time / DAY, generation != 0)
-        })
-        .await
-        .map_err(|_| "sampling_key")?
-        .map_err(|_| "sampling_key")?;
+        let key =
+            tokio::task::spawn_blocking(move || files.open(&observer, time / DAY, generation != 0))
+                .await
+                .map_err(|_| "sampling_key")?
+                .map_err(|_| "sampling_key")?;
         let saved = sampling::load(store, key.binding)
             .await
             .map_err(|e| e.label())?;

@@ -2,7 +2,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bitcoin::hashes::{Hash, HashEngine, Hmac, HmacEngine, sha256};
 
@@ -11,28 +11,55 @@ pub(super) struct Key {
     pub binding: [u8; 32],
 }
 
-pub(crate) async fn revoke_sampling_key(dir: &Path, network: &'static str) -> io::Result<()> {
-    let dir = dir.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let path = dir.join(format!("{network}.sampling-key"));
-        match fs::remove_file(path) {
-            Ok(()) => File::open(dir)?.sync_all(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        }
-    })
-    .await?
+#[derive(Clone)]
+pub(crate) struct SamplingFiles {
+    dir: PathBuf,
+    data: PathBuf,
+    network: &'static str,
 }
 
-impl Key {
-    pub fn open(
-        dir: &Path,
-        network: &str,
-        observer: &str,
-        day: u64,
-        rotate: bool,
-    ) -> io::Result<Self> {
-        let path = dir.join(format!("{network}.sampling-key"));
+impl SamplingFiles {
+    pub fn new(dir: &Path, data: &Path, network: &'static str) -> Self {
+        Self {
+            dir: dir.to_owned(),
+            data: data.to_owned(),
+            network,
+        }
+    }
+
+    fn key(&self) -> PathBuf {
+        self.dir.join(format!("{}.sampling-key", self.network))
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.data.join(format!("{}.sampling-revoked", self.network))
+    }
+
+    pub async fn revoke(&self) -> io::Result<()> {
+        let files = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if fs::remove_file(files.key())
+                .and_then(|()| File::open(&files.dir)?.sync_all())
+                .is_ok()
+            {
+                return Ok(());
+            }
+            // The key mount may be missing or read-only. Never write through a closed SQLite gate.
+            match File::create_new(files.marker()) {
+                Ok(file) => file.sync_all()?,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && files.marker().is_file() => {}
+                Err(e) => return Err(e),
+            }
+            File::open(files.data)?.sync_all()
+        })
+        .await?
+    }
+
+    pub(super) fn open(&self, observer: &str, day: u64, rotate: bool) -> io::Result<Key> {
+        let network = self.network;
+        let path = self.key();
+        let marker = self.marker();
+        let revoked = marker.try_exists()?;
         let stamp = day.to_be_bytes();
         let seed = match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() => {
@@ -41,7 +68,7 @@ impl Key {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
                 let mut bytes = [0; 40];
-                if !rotate && meta.len() == 40 {
+                if !revoked && !rotate && meta.len() == 40 {
                     File::open(&path)?.read_exact(&mut bytes)?;
                     let (date, key) = bytes.split_at(8);
                     if date == stamp {
@@ -76,18 +103,25 @@ impl Key {
                 file.write_all(&key)?;
                 file.sync_all()?;
                 fs::rename(tmp, path)?;
-                File::open(dir)?.sync_all()?;
+                File::open(&self.dir)?.sync_all()?;
                 key
             }
         };
+        // A crash before this point must leave either a revoked or a freshly rotated key.
+        if revoked {
+            fs::remove_file(marker)?;
+            File::open(&self.data)?.sync_all()?;
+        }
         let mut mac = HmacEngine::<sha256::Hash>::new(&seed);
         mac.input(format!("peer-sampling/{network}/{day}/{observer}").as_bytes());
-        Ok(Self {
+        Ok(Key {
             seed,
             binding: Hmac::from_engine(mac).to_byte_array(),
         })
     }
+}
 
+impl Key {
     pub fn tag(&self, addr: SocketAddr) -> [u8; 32] {
         let mut mac = HmacEngine::<sha256::Hash>::new(&self.seed);
         mac.input(&self.binding);

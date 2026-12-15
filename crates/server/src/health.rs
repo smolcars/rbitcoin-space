@@ -103,23 +103,8 @@ struct Checks {
     failures: u32,
     /// `store_chain_unverified` was written.
     unverified: bool,
-}
-
-// The sampler may be asleep when the process exits. Invalidate its restart key now.
-async fn close_gate(ctx: &NetworkContext, store: &Store, to: Gate) {
-    store.set_gate(to);
-    let network = ctx.config.network.name();
-    if let Some(dir) = &ctx.config.node_history_key_dir
-        && crate::nodes::revoke_sampling_key(dir, network)
-            .await
-            .is_err()
-    {
-        logging::emit(&logging::events::PeerSampleFailed {
-            network,
-            error: "sampling_key",
-            failures: 1,
-        });
-    }
+    /// The key was invalidated for the current hold.
+    revoked: bool,
 }
 
 /// One RPC check of [`watch`].
@@ -137,7 +122,7 @@ async fn check(ctx: &NetworkContext, checks: &mut Checks) {
                 });
             }
             if let Some(s) = store {
-                close_gate(ctx, s, Gate::Held).await;
+                s.set_gate(Gate::Held);
             }
             Rpc::WrongNetwork
         }
@@ -179,6 +164,21 @@ async fn check(ctx: &NetworkContext, checks: &mut Checks) {
             Rpc::Unreachable(error)
         }
     };
+    if now == Rpc::WrongNetwork
+        || store.is_some_and(|s| matches!(s.gate(), Gate::Held | Gate::Refused))
+    {
+        // A restart can precede the sampler's next wakeup.
+        if !checks.revoked
+            && let Some(files) = &ctx.sampling_files
+        {
+            checks.revoked = files.revoke().await.is_ok();
+            if !checks.revoked {
+                ctx.nodes.failed(network, "sampling_revoke");
+            }
+        }
+    } else {
+        checks.revoked = false;
+    }
     ctx.node.set(now);
 }
 
@@ -198,7 +198,7 @@ async fn confirm(ctx: &NetworkContext, store: &Store, tip: u32, unverified: &mut
             }
             Some(Older::Other(height)) => {
                 logging::emit(&StoreWrongChain { network, height });
-                close_gate(ctx, store, Gate::Refused).await;
+                store.set_gate(Gate::Refused);
                 return;
             }
             Some(Older::Unsettled(height)) => {
@@ -523,7 +523,8 @@ mod tests {
         std::fs::create_dir(&keys).unwrap();
         let key = keys.join("regtest.sampling-key");
         std::fs::write(&key, [0u8; 40]).unwrap();
-        Arc::get_mut(&mut ctx).unwrap().config.node_history_key_dir = Some(keys.clone());
+        Arc::get_mut(&mut ctx).unwrap().sampling_files =
+            Some(crate::nodes::SamplingFiles::new(&keys, &dir, "regtest"));
         let s = store(&ctx);
         let mut checks = Checks::default();
 
@@ -556,6 +557,28 @@ mod tests {
         assert!(matches!(held.await.unwrap(), Err(StoreError::Held)));
         s.write(|_| Ok(())).await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn revocation_retries_while_both_volumes_are_unavailable() {
+        let dir = temp("retry");
+        let keys = temp("detached");
+        let data = temp("markers");
+        let mut ctx = context(node(Arc::new(Node::default()), "main").await, &dir);
+        Arc::get_mut(&mut ctx).unwrap().sampling_files =
+            Some(crate::nodes::SamplingFiles::new(&keys, &data, "regtest"));
+        let mut checks = Checks::default();
+        for _ in 0..3 {
+            check(&ctx, &mut checks).await;
+            assert!(!checks.revoked);
+            assert_eq!(store(&ctx).gate(), Gate::Held);
+        }
+        std::fs::create_dir(&data).unwrap();
+        check(&ctx, &mut checks).await;
+        assert!(checks.revoked);
+        assert!(data.join("regtest.sampling-revoked").is_file());
+        std::fs::remove_dir_all(data).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

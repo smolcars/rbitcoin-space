@@ -1,9 +1,14 @@
 use super::*;
+use std::path::Path;
+
+fn files(dir: &Path) -> SamplingFiles {
+    SamplingFiles::new(dir, dir, "regtest")
+}
 
 async fn resume(store: &Store, dir: &Path, now: u64) -> Window {
     let mut w = Window::default();
     w.expire(store.generation(), now);
-    w.prepare(store, dir, "regtest", "observer", now)
+    w.prepare(store, &files(dir), "observer", now)
         .await
         .unwrap();
     w
@@ -91,7 +96,7 @@ async fn restart_restores_the_last_commit_with_gaps_and_reconnects() {
     assert!(Window::restore(bad, next).is_none());
     let mut changed = Window::default();
     changed
-        .prepare(&store, &dir, "regtest", "another", next)
+        .prepare(&store, &files(&dir), "another", next)
         .await
         .unwrap();
     assert_eq!(changed.counts(), (0, 0));
@@ -104,7 +109,7 @@ async fn restart_restores_the_last_commit_with_gaps_and_reconnects() {
             0o600
         );
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(Key::open(&dir, "regtest", "observer", first / DAY, false).is_err());
+        assert!(files(&dir).open("observer", first / DAY, false).is_err());
     }
     std::fs::remove_file(path).unwrap();
     assert_eq!(resume(&store, &dir, next).await.counts(), (0, 0));
@@ -128,7 +133,7 @@ async fn a_complete_day_can_span_restarts_and_only_totals_survive_midnight() {
     }
     let old = day.checkpoint().unwrap().binding;
     day.expire(0, 2 * DAY);
-    day.prepare(&store, &dir, "regtest", "observer", 2 * DAY)
+    day.prepare(&store, &files(&dir), "observer", 2 * DAY)
         .await
         .unwrap();
     day.add(0, 2 * DAY, &[]).unwrap();
@@ -147,9 +152,7 @@ async fn a_complete_day_can_span_restarts_and_only_totals_survive_midnight() {
         Some(2 * DAY / MINUTE)
     );
     store.set_gate(engine::store::Gate::Held);
-    crate::nodes::revoke_sampling_key(&dir, "regtest")
-        .await
-        .unwrap();
+    files(&dir).revoke().await.unwrap();
     store.close().await;
     // The sampler did not run again before shutdown, and the reopened generation is zero.
     let store = Store::open(&dir, "regtest", Default::default()).unwrap();
@@ -157,4 +160,39 @@ async fn a_complete_day_can_span_restarts_and_only_totals_survive_midnight() {
     assert_eq!(resume(&store, &dir, 2 * DAY).await.last, None);
     store.close().await;
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_unavailable_key_mount_cannot_revive_a_revoked_checkpoint() {
+    let data = std::env::temp_dir().join(format!("sampling-revoke-{}", std::process::id()));
+    let keys = data.with_extension("keys");
+    let detached = keys.with_extension("offline");
+    std::fs::create_dir(&keys).unwrap();
+    let files = SamplingFiles::new(&keys, &data, "regtest");
+    let open = || Store::open(&data, "regtest", Default::default()).unwrap();
+    let store = open();
+    let mut day = Window::default();
+    day.prepare(&store, &files, "observer", DAY).await.unwrap();
+    day.add(0, DAY, &[]).unwrap();
+    save(&store, &mut day, DAY).await.unwrap();
+    let binding = day.checkpoint().unwrap().binding;
+    store.set_gate(engine::store::Gate::Held);
+    std::fs::rename(&keys, &detached).unwrap();
+    std::fs::write(&keys, []).unwrap();
+    files.revoke().await.unwrap();
+    store.close().await;
+
+    let store = open();
+    let mut next = Window::default();
+    assert!(next.prepare(&store, &files, "observer", DAY).await.is_err());
+    assert!(data.join("regtest.sampling-revoked").exists());
+    std::fs::remove_file(&keys).unwrap();
+    std::fs::rename(&detached, &keys).unwrap();
+    next.prepare(&store, &files, "observer", DAY).await.unwrap();
+    assert_eq!(next.last, None);
+    assert!(next.checkpoint().unwrap().binding != binding);
+    assert!(!data.join("regtest.sampling-revoked").exists());
+    store.close().await;
+    std::fs::remove_dir_all(keys).unwrap();
+    std::fs::remove_dir_all(data).unwrap();
 }
