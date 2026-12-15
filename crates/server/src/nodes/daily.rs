@@ -182,6 +182,9 @@ impl Window {
         self.expire(generation, time);
         // A restart can refresh the directory within an already committed minute.
         if self.recovery.is_some() && self.last == Some(slot) && time >= self.first {
+            for row in rows {
+                super::outbound(row)?;
+            }
             return Ok(());
         }
         if self.last.is_some_and(|last| slot <= last) {

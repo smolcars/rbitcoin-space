@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_dir::TempDir;
 use std::path::Path;
 
 fn files(dir: &Path) -> SamplingFiles {
@@ -34,7 +35,8 @@ async fn save(
 
 #[tokio::test]
 async fn restart_restores_the_last_commit_with_gaps_and_reconnects() {
-    let dir = std::env::temp_dir().join(format!("sampling-recovery-{}", std::process::id()));
+    let root = TempDir::new().unwrap();
+    let dir = root.0.join("store");
     let open = || Store::open(&dir, "regtest", Default::default()).unwrap();
     let store = open();
     let a = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -49,8 +51,14 @@ async fn restart_restores_the_last_commit_with_gaps_and_reconnects() {
 
     let store = open();
     let mut day = resume(&store, &dir, first).await;
+    let mut bad = row(addr);
+    bad.addr.clear();
+    let minutes = day.minutes;
+    assert_eq!(day.add(0, first, &[row(other), bad]), Err("peer_address"));
     day.add(0, first, &[row(other)]).unwrap();
     assert_eq!(day.counts(), (1, 0));
+    assert_eq!(day.minutes, minutes);
+    assert!(day.checkpoint().unwrap().endpoints.is_empty());
     let next = first + 2 * MINUTE;
     let mut updated = row(addr);
     updated.peer.subver = "/rbitcoin:1.2/".into();
@@ -114,12 +122,12 @@ async fn restart_restores_the_last_commit_with_gaps_and_reconnects() {
     std::fs::remove_file(path).unwrap();
     assert_eq!(resume(&store, &dir, next).await.counts(), (0, 0));
     store.close().await;
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
 async fn a_complete_day_can_span_restarts_and_only_totals_survive_midnight() {
-    let dir = std::env::temp_dir().join(format!("sampling-midnight-{}", std::process::id()));
+    let root = TempDir::new().unwrap();
+    let dir = root.0.join("store");
     let store = Store::open(&dir, "regtest", Default::default()).unwrap();
     let a = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let addr = a.local_addr().unwrap();
@@ -159,14 +167,14 @@ async fn a_complete_day_can_span_restarts_and_only_totals_survive_midnight() {
     assert_eq!(store.generation(), 0);
     assert_eq!(resume(&store, &dir, 2 * DAY).await.last, None);
     store.close().await;
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
 async fn an_unavailable_key_mount_cannot_revive_a_revoked_checkpoint() {
-    let data = std::env::temp_dir().join(format!("sampling-revoke-{}", std::process::id()));
-    let keys = data.with_extension("keys");
-    let detached = keys.with_extension("offline");
+    let root = TempDir::new().unwrap();
+    let data = root.0.join("store");
+    let keys = root.0.join("keys");
+    let detached = root.0.join("offline");
     std::fs::create_dir(&keys).unwrap();
     let files = SamplingFiles::new(&keys, &data, "regtest");
     let open = || Store::open(&data, "regtest", Default::default()).unwrap();
@@ -213,6 +221,4 @@ async fn an_unavailable_key_mount_cannot_revive_a_revoked_checkpoint() {
     assert_eq!(recovered.first, DAY + MINUTE);
     assert_eq!(recovered.last, Some(DAY / MINUTE + 1));
     store.close().await;
-    std::fs::remove_dir_all(keys).unwrap();
-    std::fs::remove_dir_all(data).unwrap();
 }

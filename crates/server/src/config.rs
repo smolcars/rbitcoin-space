@@ -533,6 +533,14 @@ impl Config {
                 networks.push(n);
             }
         }
+        if networks.iter().any(|n| n.node_history_key_dir.is_some())
+            && let Some(web) = &web_dir
+        {
+            check_web_tree(web).map_err(|_| {
+                "With sampling recovery, WEB_DIR must be readable and all links must resolve inside it"
+                    .to_owned()
+            })?;
+        }
 
         let d = Limits::default();
         let trusted_proxy = trusted_proxy(&var)?;
@@ -881,6 +889,24 @@ where
         Ok(n) if n > T::default() => Ok(n),
         _ => Err(format!("{name} must be a positive integer")),
     }
+}
+
+// Static files are served as the key owner. Check the immutable build once before listening.
+fn check_web_tree(dir: &std::path::Path) -> std::io::Result<()> {
+    let root = dir.canonicalize()?;
+    let mut pending = vec![root.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_symlink() && !entry.path().canonicalize()?.starts_with(&root) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn private_directory<'a>(dir: &std::path::Path, roots: impl Iterator<Item = &'a PathBuf>) -> bool {
@@ -1357,8 +1383,8 @@ mod tests {
     fn restart_keys_require_a_private_directory_outside_web_and_store() {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 
-        let dir = std::env::temp_dir().join(format!("peer-key-config-{}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let root = crate::test_dir::TempDir::new().unwrap();
+        let dir = &root.0;
         let key = dir.join("keys");
         std::fs::DirBuilder::new().mode(0o700).create(&key).unwrap();
         let web = dir.join("web");
@@ -1368,6 +1394,7 @@ mod tests {
         let mut v = signet();
         v.extend([
             ("DATA_DIR", "data"),
+            ("WEB_DIR", ""),
             ("SIGNET_NODES_ENABLED", "true"),
             ("SIGNET_NODES_HISTORY_KEY_DIR", alias.to_str().unwrap()),
         ]);
@@ -1378,7 +1405,7 @@ mod tests {
         );
         v.push(("SIGNET_NODES_HISTORY_ENABLED", "true"));
         assert!(parse(&v).is_ok());
-        for (root, path) in [("DATA_DIR", &dir), ("WEB_DIR", &dir), ("WEB_DIR", &web)] {
+        for (root, path) in [("DATA_DIR", dir), ("WEB_DIR", dir), ("WEB_DIR", &web)] {
             v.push((root, path.to_str().unwrap()));
             assert!(
                 parse(&v)
@@ -1387,13 +1414,25 @@ mod tests {
             );
             v.pop();
         }
+        v.push(("WEB_DIR", web.to_str().unwrap()));
+        v.push(("SIGNET_NODES_HISTORY_KEY_DIR", key.to_str().unwrap()));
+        assert!(parse(&v).unwrap_err().contains("WEB_DIR"));
+        std::fs::remove_file(&alias).unwrap();
+        let assets = web.join("assets");
+        std::fs::create_dir(&assets).unwrap();
+        let link = assets.join("nested");
+        symlink(key.join("signet.sampling-key"), &link).unwrap();
+        assert!(parse(&v).unwrap_err().contains("WEB_DIR"));
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(web.join("index.html"), "test").unwrap();
+        symlink(web.join("index.html"), &link).unwrap();
+        assert!(parse(&v).is_ok());
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o750)).unwrap();
         assert!(
             parse(&v)
                 .unwrap_err()
                 .contains("SIGNET_NODES_HISTORY_KEY_DIR")
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

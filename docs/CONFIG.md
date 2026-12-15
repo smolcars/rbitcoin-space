@@ -41,6 +41,8 @@ To add the Network view at `/nodes?view=network`, set `{NET}_NODES_HISTORY_ENABL
 
 To resume after a restart, also set `{NET}_NODES_HISTORY_KEY_DIR` to a persistent, dedicated directory. Use an absolute path outside both `DATA_DIR` and `WEB_DIR`, writable only by the server (mode `0700`). The directory must already exist. Networks on one server can share it. Each has a separate daily key. Keep these keys out of backups and restrict access to the [checkpoint](STORE.md#peer-sampling-checkpoints). Someone with both the key and the database can test guesses about which endpoints the node connected to.
 
+With recovery enabled, the server checks the built frontend at startup. Every directory in `WEB_DIR` must be readable and every symbolic link must resolve inside that tree. Keep the frontend read-only while the server runs and restart after replacing it. For an API-only server, set `WEB_DIR=`.
+
 The server resumes only with the same key, [binding file](STORE.md#peer-sampling-checkpoints), network, UTC day and configured RPC host and port. Credential changes are fine. If you replace the node behind the same listener, stop the server and remove that network's `<network>.sampling-key` file before restarting. A missing key starts a fresh count. A key access error pauses sampling. To return to memory-only sampling, unset the directory variable, remove the key and binding file with the server stopped and restart. See [deployment](DEPLOY.md#the-data-directory).
 
 ### Address book observatory

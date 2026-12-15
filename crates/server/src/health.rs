@@ -517,9 +517,10 @@ mod tests {
     async fn writers_wait_for_the_first_check_and_stop_while_the_node_is_elsewhere() {
         let n = Arc::new(Node::default());
         n.down.store(true, Ordering::SeqCst);
-        let dir = temp("moves");
+        let root = crate::test_dir::TempDir::new().unwrap();
+        let dir = root.0.join("store");
         let mut ctx = context(node(Arc::clone(&n), "regtest").await, &dir);
-        let keys = temp("keys");
+        let keys = root.0.join("keys");
         std::fs::create_dir(&keys).unwrap();
         let key = keys.join("regtest.sampling-key");
         std::fs::write(&key, [0u8; 40]).unwrap();
@@ -548,7 +549,6 @@ mod tests {
         check(&ctx, &mut checks).await;
         assert_eq!(s.gate(), Gate::Held);
         assert!(!key.exists());
-        std::fs::remove_dir(keys).unwrap();
         let held = pending(&s).await;
         check(&ctx, &mut checks).await;
         assert!(!held.is_finished());
@@ -556,14 +556,14 @@ mod tests {
         check(&ctx, &mut checks).await;
         assert!(matches!(held.await.unwrap(), Err(StoreError::Held)));
         s.write(|_| Ok(())).await.unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn revocation_retries_while_both_volumes_are_unavailable() {
-        let dir = temp("retry");
-        let keys = temp("detached");
-        let data = temp("bindings");
+        let root = crate::test_dir::TempDir::new().unwrap();
+        let dir = root.0.join("store");
+        let keys = root.0.join("detached");
+        let data = root.0.join("bindings");
         let mut ctx = context(node(Arc::new(Node::default()), "main").await, &dir);
         Arc::get_mut(&mut ctx).unwrap().sampling_files =
             Some(crate::nodes::SamplingFiles::new(&keys, &data, "regtest"));
@@ -579,8 +579,6 @@ mod tests {
         check(&ctx, &mut checks).await;
         assert!(checks.revoked);
         assert!(!binding.exists());
-        std::fs::remove_dir_all(data).unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

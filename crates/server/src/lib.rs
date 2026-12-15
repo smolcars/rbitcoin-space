@@ -36,6 +36,8 @@ pub mod request_log;
 mod serve;
 pub mod statistics;
 pub mod summary;
+#[cfg(test)]
+mod test_dir;
 mod transactions;
 mod tx_check;
 mod v1_blocks;
@@ -511,7 +513,7 @@ impl App {
                         assets.oneshot(req).await.map(IntoResponse::into_response)
                     }
                 });
-                // ServeDir rejects `..` and absolute components, so nothing outside web_dir is reachable.
+                // ServeDir rejects `..` and absolute components but follows filesystem links.
                 // A path that is no file, `/` included, is a page: the shell with its head ([`pages`]).
                 let files = ServeDir::new(dir)
                     .precompressed_br()
