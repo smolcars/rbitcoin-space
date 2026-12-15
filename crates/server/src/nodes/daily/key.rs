@@ -31,94 +31,96 @@ impl SamplingFiles {
         self.dir.join(format!("{}.sampling-key", self.network))
     }
 
-    fn marker(&self) -> PathBuf {
-        self.data.join(format!("{}.sampling-revoked", self.network))
+    fn binding(&self) -> PathBuf {
+        self.data.join(format!("{}.sampling-binding", self.network))
     }
 
     pub async fn revoke(&self) -> io::Result<()> {
         let files = self.clone();
         tokio::task::spawn_blocking(move || {
-            if fs::remove_file(files.key())
-                .and_then(|()| File::open(&files.dir)?.sync_all())
-                .is_ok()
-            {
-                return Ok(());
-            }
-            // The key mount may be missing or read-only. Never write through a closed SQLite gate.
-            match File::create_new(files.marker()) {
-                Ok(file) => file.sync_all()?,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && files.marker().is_file() => {}
-                Err(e) => return Err(e),
-            }
-            File::open(files.data)?.sync_all()
+            // Invalidate the data-side copy even if the mounted key directory is a replacement.
+            let revoked = remove(&files.binding(), &files.data);
+            let _ = remove(&files.key(), &files.dir);
+            revoked
         })
         .await?
     }
 
     pub(super) fn open(&self, observer: &str, day: u64, rotate: bool) -> io::Result<Key> {
-        let network = self.network;
         let path = self.key();
-        let marker = self.marker();
-        let revoked = marker.try_exists()?;
         let stamp = day.to_be_bytes();
-        let seed = match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() => {
-                #[cfg(unix)]
-                if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0 {
-                    return Err(io::ErrorKind::PermissionDenied.into());
-                }
-                let mut bytes = [0; 40];
-                if !revoked && !rotate && meta.len() == 40 {
-                    File::open(&path)?.read_exact(&mut bytes)?;
-                    let (date, key) = bytes.split_at(8);
-                    if date == stamp {
-                        key.try_into().ok()
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            }
-            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        let seed = match seed {
-            Some(key) => key,
-            None => {
-                let mut key = [0; 32];
-                File::open("/dev/urandom")?.read_exact(&mut key)?;
-                let tmp = path.with_extension("sampling-key.tmp");
-                match fs::remove_file(&tmp) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                    _ => (),
-                }
-                let mut options = OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-                let mut file = options.open(&tmp)?;
-                file.write_all(&stamp)?;
-                file.write_all(&key)?;
-                file.sync_all()?;
-                fs::rename(tmp, path)?;
-                File::open(&self.dir)?.sync_all()?;
-                key
+        let derive = |seed: [u8; 32]| {
+            let mut mac = HmacEngine::<sha256::Hash>::new(&seed);
+            mac.input(format!("peer-sampling/{}/{day}/{observer}", self.network).as_bytes());
+            Key {
+                seed,
+                binding: Hmac::from_engine(mac).to_byte_array(),
             }
         };
-        // A crash before this point must leave either a revoked or a freshly rotated key.
-        if revoked {
-            fs::remove_file(marker)?;
-            File::open(&self.data)?.sync_all()?;
+        if let Some(bytes) = read::<40>(&path)?
+            && !rotate
+            && let Some(seed) = bytes.strip_prefix(&stamp)
+            && let Ok(seed) = seed.try_into()
+        {
+            let key = derive(seed);
+            if read(&self.binding())? == Some(key.binding) {
+                return Ok(key);
+            }
         }
-        let mut mac = HmacEngine::<sha256::Hash>::new(&seed);
-        mac.input(format!("peer-sampling/{network}/{day}/{observer}").as_bytes());
-        Ok(Key {
-            seed,
-            binding: Hmac::from_engine(mac).to_byte_array(),
-        })
+        // Only a freshly generated secret can install a binding. Never reinstate an old one.
+        let mut seed = [0; 32];
+        File::open("/dev/urandom")?.read_exact(&mut seed)?;
+        let key = derive(seed);
+        replace(&path, &self.dir, &[&stamp, &seed])?;
+        replace(&self.binding(), &self.data, &[&key.binding])?;
+        Ok(key)
     }
+}
+
+fn read<const N: usize>(path: &Path) -> io::Result<Option<[u8; N]>> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    if meta.len() != N as u64 {
+        return Ok(None);
+    }
+    let mut bytes = [0; N];
+    File::open(path)?.read_exact(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+fn remove(path: &Path, dir: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => (),
+    }
+    File::open(dir)?.sync_all()
+}
+
+fn replace(path: &Path, dir: &Path, parts: &[&[u8]]) -> io::Result<()> {
+    let tmp = path.with_added_extension("tmp");
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => (),
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&tmp)?;
+    for part in parts {
+        file.write_all(part)?;
+    }
+    file.sync_all()?;
+    fs::rename(tmp, path)?;
+    File::open(dir)?.sync_all()
 }
 
 impl Key {

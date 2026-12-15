@@ -16,7 +16,8 @@ node_modules/
 # Runtime data
 *.sampling-key
 *.sampling-key.tmp
-*.sampling-revoked
+*.sampling-binding
+*.sampling-binding.tmp
 /deploy/sampling-keys/
 *.sqlite
 *.sqlite-shm

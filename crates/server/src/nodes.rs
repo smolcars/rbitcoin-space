@@ -33,16 +33,35 @@ const DEADLINE: u64 = 10;
 #[derive(Default)]
 pub(super) struct Snapshots {
     pages: Mutex<Vec<Payload>>,
-    failures: Mutex<u32>,
+    failures: Mutex<Failures>,
+}
+
+#[derive(Default)]
+struct Failures {
+    sampling: u32,
+    revocation: u32,
+}
+
+impl Failures {
+    fn record(&mut self, error: &str) -> u32 {
+        // An RPC outage must never suppress the first warning that a reset could be lost.
+        let n = if error == "sampling_revoke" {
+            &mut self.revocation
+        } else {
+            &mut self.sampling
+        };
+        *n = n.saturating_add(1);
+        *n
+    }
 }
 
 impl Snapshots {
     pub(super) fn failed(&self, network: &'static str, error: &'static str) {
-        let failures = {
-            let mut n = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-            *n = n.saturating_add(1);
-            *n
-        };
+        let failures = self
+            .failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(error);
         if failures.is_power_of_two() {
             logging::emit(&PeerSampleFailed {
                 network,
@@ -54,8 +73,9 @@ impl Snapshots {
 
     fn publish(&self, network: &'static str, pages: Vec<Payload>) {
         *self.pages.lock().unwrap_or_else(PoisonError::into_inner) = pages;
-        let failures =
+        let counts =
             std::mem::take(&mut *self.failures.lock().unwrap_or_else(PoisonError::into_inner));
+        let failures = counts.sampling.saturating_add(counts.revocation);
         if failures > 0 {
             logging::emit(&PeerSampleRecovered { network, failures });
         }
@@ -421,6 +441,16 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn revocation_warnings_start_at_one_even_after_an_outage() {
+        let mut failures = Failures::default();
+        assert_eq!(failures.record("rpc_unavailable"), 1);
+        assert_eq!(failures.record("rpc_unavailable"), 2);
+        assert_eq!(failures.record("sampling_revoke"), 1);
+        assert_eq!(failures.record("sampling_revoke"), 2);
+        assert_eq!(failures.record("peer_late"), 3);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn crossed_minute_is_due_now_and_early_wakes_recheck_the_clock() {

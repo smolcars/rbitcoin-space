@@ -563,7 +563,7 @@ mod tests {
     async fn revocation_retries_while_both_volumes_are_unavailable() {
         let dir = temp("retry");
         let keys = temp("detached");
-        let data = temp("markers");
+        let data = temp("bindings");
         let mut ctx = context(node(Arc::new(Node::default()), "main").await, &dir);
         Arc::get_mut(&mut ctx).unwrap().sampling_files =
             Some(crate::nodes::SamplingFiles::new(&keys, &data, "regtest"));
@@ -574,9 +574,11 @@ mod tests {
             assert_eq!(store(&ctx).gate(), Gate::Held);
         }
         std::fs::create_dir(&data).unwrap();
+        let binding = data.join("regtest.sampling-binding");
+        std::fs::write(&binding, [0u8; 32]).unwrap();
         check(&ctx, &mut checks).await;
         assert!(checks.revoked);
-        assert!(data.join("regtest.sampling-revoked").is_file());
+        assert!(!binding.exists());
         std::fs::remove_dir_all(data).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }

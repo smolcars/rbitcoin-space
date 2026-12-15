@@ -185,13 +185,33 @@ async fn an_unavailable_key_mount_cannot_revive_a_revoked_checkpoint() {
     let store = open();
     let mut next = Window::default();
     assert!(next.prepare(&store, &files, "observer", DAY).await.is_err());
-    assert!(data.join("regtest.sampling-revoked").exists());
+    let copy = data.join("regtest.sampling-binding");
+    assert!(!copy.exists());
     std::fs::remove_file(&keys).unwrap();
+    // Restart offline with a writable replacement mount. No checkpoint write can follow.
+    std::fs::create_dir(&keys).unwrap();
+    next.prepare(&store, &files, "observer", DAY).await.unwrap();
+    assert_eq!(next.last, None);
+    assert_ne!(std::fs::read(&copy).unwrap(), binding);
+    store.close().await;
+    std::fs::remove_dir_all(&keys).unwrap();
     std::fs::rename(&detached, &keys).unwrap();
+
+    let store = open();
+    assert!(sampling::load(&store, binding).await.unwrap().is_some());
+    let mut next = Window::default();
     next.prepare(&store, &files, "observer", DAY).await.unwrap();
     assert_eq!(next.last, None);
     assert!(next.checkpoint().unwrap().binding != binding);
-    assert!(!data.join("regtest.sampling-revoked").exists());
+    next.add(0, DAY + MINUTE, &[]).unwrap();
+    save(&store, &mut next, DAY + MINUTE).await.unwrap();
+    let mut recovered = Window::default();
+    recovered
+        .prepare(&store, &files, "observer", DAY + MINUTE)
+        .await
+        .unwrap();
+    assert_eq!(recovered.first, DAY + MINUTE);
+    assert_eq!(recovered.last, Some(DAY / MINUTE + 1));
     store.close().await;
     std::fs::remove_dir_all(keys).unwrap();
     std::fs::remove_dir_all(data).unwrap();
