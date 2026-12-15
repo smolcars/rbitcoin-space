@@ -417,9 +417,11 @@ function NetworkView(props: { report: Observation; time: number }) {
           <strong class="num">{groupDigits(count())}</strong>
           <p>Since {formatUtc(props.report.first, false)}</p>
           <p>
-            {props.report.recovery === true
-              ? "Restart recovery enabled"
-              : "This count resets on restart"}
+            {props.report.recovery === undefined
+              ? "Restart recovery status unknown"
+              : props.report.recovery
+                ? "Restart recovery enabled"
+                : "This count resets on restart"}
           </p>
         </div>
         <div class="nodes__coverage">
@@ -484,15 +486,20 @@ function NetworkView(props: { report: Observation; time: number }) {
         </p>
         <p>
           The strip shows how much of each hour this node sampled.{" "}
-          {props.report.recovery === true
-            ? "After a restart the count can resume from a matching checkpoint. Missed minutes stay missing."
-            : "After a restart this node starts a fresh count."}{" "}
-          If sampling starts over, daily history keeps the count with the most sampled minutes.
+          <Show when={props.report.recovery !== undefined}>
+            {props.report.recovery === true
+              ? "After a restart the count can resume from a matching checkpoint. Missed minutes stay missing."
+              : "After a restart this node starts a fresh count."}
+          </Show>
         </p>
         <p>
-          A complete day has all 1,440 readings. Near complete means at least 99% of the day, with
-          up to 14 minutes missing. Partial days have fewer readings. Counts are never scaled up. A
-          dash means there is no complete day on the exact comparison date.
+          A complete day has all 1,440 readings.{" "}
+          <Show when={props.report.partial_days} fallback="This server reports only complete days.">
+            Near complete means at least 99% of the day, with up to 14 minutes missing. Partial days
+            have fewer readings. Counts are never scaled up. If sampling starts over, daily history
+            keeps the count with the most sampled minutes.
+          </Show>{" "}
+          A dash means there is no complete day on the exact comparison date.
         </p>
       </More>
     </>
@@ -520,10 +527,19 @@ function DailyHistory(props: { report: Observation }) {
   const times = createMemo(() => points().map((p) => p.start));
   const totals = createMemo(() => points().map((p) => total(p)));
   const incomplete = createMemo(() => points().filter((p) => p.minutes < FULL_DAY).length);
-  const summary = (through: number) =>
-    incomplete() === 0
-      ? describeSeries("Endpoints", times(), totals(), groupDigits)
-      : `Days sampled through ${formatDay(through)} UTC. ${points().length - incomplete()} complete and ${incomplete()} incomplete. Only complete days count toward changes.`;
+  const summary = () => {
+    if (incomplete() === 0) return describeSeries("Endpoints", times(), totals(), groupDigits);
+    const full = points().filter((p) => p.minutes === FULL_DAY);
+    const coverage = `${full.length} complete and ${incomplete()} incomplete. Only complete days count toward changes.`;
+    if (full.length === 0) return `Days sampled in this period. ${coverage}`;
+    const trend = describeSeries(
+      "Endpoints on complete days",
+      full.map((p) => p.start),
+      full.map((p) => total(p)),
+      groupDigits,
+    );
+    return `${trend} ${coverage}`;
+  };
   const change = (day: Day, interval: number) => {
     const base = props.report.days.find((p) => p.start === day.start - interval * DAY);
     if (!base) return "—";
@@ -556,7 +572,13 @@ function DailyHistory(props: { report: Observation }) {
       </Show>
       <Show
         when={latest()}
-        fallback={<p>Today’s count enters daily history after midnight UTC.</p>}
+        fallback={
+          <p>
+            {props.report.partial_days
+              ? "Today’s count enters daily history after midnight UTC."
+              : "Daily history starts after the first complete UTC day of sampling."}
+          </p>
+        }
       >
         {(day) => (
           <>
@@ -571,7 +593,7 @@ function DailyHistory(props: { report: Observation }) {
             <Pending fallback={<Loading label="Loading the chart" />}>
               <Chart
                 label="Sampled outbound endpoints"
-                summary={summary(day().start)}
+                summary={summary()}
                 view={String(range())}
                 height={220}
                 domain={[day().start - (range() - 1) * DAY, day().start]}

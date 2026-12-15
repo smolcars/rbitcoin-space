@@ -577,6 +577,7 @@ export default function Chart(props: ChartProps) {
           held(s, yOf(s))
         );
       }),
+      partialScale: Math.min(1, spread / 11),
       partials: series().flatMap((s) =>
         s.partial
           ? xs.flatMap((x, i) => {
@@ -1241,6 +1242,16 @@ export default function Chart(props: ChartProps) {
                   </For>
                 )}
               </For>
+              {/* On a dense plot a diamond must leave the next day's lone tick visible. */}
+              <For each={f().partials}>
+                {(p) => (
+                  <path
+                    class="chart__partial"
+                    transform={`translate(${p.x} ${p.y}) scale(${f().partialScale} 1)`}
+                    d="M0 -4l4 4-4 4-4-4Z"
+                  />
+                )}
+              </For>
               <For each={f().lines}>
                 {(d, k) => (
                   <path class={`chart__line chart__line--${series()[k()]?.tone ?? 1}`} d={d} />
@@ -1412,9 +1423,6 @@ export default function Chart(props: ChartProps) {
                   </For>
                 </g>
               </Show>
-              <For each={f().partials}>
-                {(p) => <path class="chart__partial" d={`M${p.x} ${p.y - 4}l4 4-4 4-4-4Z`} />}
-              </For>
             </svg>
           )}
         </Show>

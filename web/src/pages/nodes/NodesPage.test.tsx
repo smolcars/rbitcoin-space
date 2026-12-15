@@ -143,6 +143,10 @@ test("keeps a partial window out of daily changes and compares exact UTC dates",
     "/signet/nodes?view=network",
   );
   expect(el.textContent).toContain("Partial day");
+  expect(el.textContent).toContain("Restart recovery status unknown");
+  expect(el.textContent).not.toContain("starts a fresh count");
+  expect(el.textContent).toContain("only complete days");
+  expect(el.textContent).not.toContain("most sampled minutes");
   expect(el.querySelector(".nodes__hours")?.childElementCount).toBe(24);
   expect(
     Array.from(el.querySelectorAll(".nodes__changes dd"), (cell) => cell.textContent),
@@ -171,6 +175,8 @@ test("the first valid zero sample is distinct from missing daily history", async
           clients: {},
           hours: [1],
           days: [],
+          partial_days: [],
+          recovery: false,
         },
       },
     }),
@@ -180,6 +186,7 @@ test("the first valid zero sample is distinct from missing daily history", async
   expect(el.textContent).toContain("No gaps so far");
   expect(el.textContent).toContain("after midnight UTC");
   expect(el.textContent).toContain("resets on restart");
+  expect(el.textContent).toContain("most sampled minutes");
   expect(el.querySelector(".nodes__changes")).toBeNull();
   expect(el.querySelector(".chart__csv")).toBeNull();
 });
@@ -221,6 +228,7 @@ test("shows a saved zero on a partial day before there are any complete days", a
   expect(el.textContent).toContain("matching checkpoint");
   expect(el.querySelector(".nodes__changes")).toBeNull();
   expect(el.querySelector(".chart__csv")).not.toBeNull();
+  expect(el.querySelector(".chart__caption")?.textContent).toContain("0 complete and 1 incomplete");
   expect(el.querySelector("[role=slider]")?.getAttribute("aria-valuetext")).toContain(
     "Endpoints 0, IPv4 0, IPv6 0, Minutes sampled 1, Coverage 0.07% partial",
   );
@@ -253,6 +261,10 @@ test("interleaves incomplete days without joining the line or using them in chan
   );
   expect(reading()).toContain("Endpoints 10");
   expect(reading()).toContain("99.93% near complete");
+  const summary = el.querySelector(".chart__caption")?.textContent;
+  expect(summary).toContain("Endpoints on complete days went from 6");
+  expect(summary).toContain("lowest 6, highest 6");
+  expect(summary).toContain("4 complete and 3 incomplete");
   const key = (k: string) =>
     slider()?.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
   key("ArrowLeft");
