@@ -47,6 +47,7 @@ jobs:
             rust: &rust
               - data/geoip/**
               - .github/update-geoip.py
+              - .github/test-geoip.py
               - .github/workflows/geoip.yml
               - Cargo.toml
               - Cargo.lock
@@ -137,7 +138,8 @@ jobs:
           mkdir "$RUNNER_TEMP/nextest"
           tar xzf "$RUNNER_TEMP/nextest.tgz" -C "$RUNNER_TEMP/nextest" cargo-nextest
           echo "$RUNNER_TEMP/nextest" >> "$GITHUB_PATH"
-      - run: cd data/geoip && sha256sum --check SHA256SUMS
+      - run: python3 -I .github/test-geoip.py
+      - run: cd data/geoip && sha256sum asn.mmdb country.mmdb | diff -u SHA256SUMS -
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       # Examples are not tests: clippy above already checks they build.

@@ -161,13 +161,17 @@ mod tests {
         let public = [socket("8.8.8.8"), socket("2606:4700:4700::1111")];
         let private = [
             socket("10.1.2.3"),
+            socket("100.64.0.1"),
+            socket("192.0.0.1"),
+            socket("198.18.0.1"),
+            socket("3fff::1"),
             socket("fd00::1"),
             socket("::ffff:10.1.2.3"),
         ];
         let book = AddressBook(public.into_iter().chain(private).collect());
         let data = Geography::measure(&book, public.iter()).unwrap();
-        assert_eq!(data.known.unknown_country, 3);
-        assert_eq!(data.known.unknown_network, 3);
+        assert_eq!(data.known.unknown_country as usize, private.len());
+        assert_eq!(data.known.unknown_network as usize, private.len());
         assert_eq!(data.reached.countries.values().sum::<u32>(), 2);
         let networks = &data.reached.networks;
         assert_eq!(
@@ -179,5 +183,30 @@ mod tests {
                 .iter()
                 .all(|n| n.count == 1 && n.organization.is_some())
         );
+    }
+
+    #[test]
+    fn only_the_largest_networks_are_named_and_the_rest_still_count() {
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let book = AddressBook(
+            (1..=512u32)
+                .map(|i| {
+                    // Spread the lookup keys across unrelated IPv4 ranges.
+                    let ip = std::net::Ipv4Addr::from(i.wrapping_mul(2_654_435_761));
+                    SocketAddr::new(ip.into(), port)
+                })
+                .collect(),
+        );
+        let d = Geography::measure(&book, std::iter::empty()).unwrap().known;
+        assert_eq!(d.networks.len(), TOP);
+        assert!(d.other_networks > 0);
+        let key = |n: &Network| (std::cmp::Reverse(n.count), n.asn);
+        assert!(d.networks.iter().map(key).is_sorted());
+        let named = d.networks.iter().map(|n| n.count).sum::<u32>();
+        assert_eq!(named + d.other_networks + d.unknown_network, 512);
     }
 }

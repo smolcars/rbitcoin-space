@@ -111,7 +111,7 @@ python3 -I dev/audit/audit.py   # exit 0: clean; 1: the issue's Markdown on stdo
 
 ## Offline IP database updates
 
-On the sixth of each month at 06:17 UTC, [Refresh DB-IP Lite](../.github/workflows/geoip.yml) checks both [data files](../data/geoip/README.md) on `master` and proposes a single PR for a new edition. The repository must allow GitHub Actions to create pull requests. Check whether GitHub requests approval to run CI on the bot PR. The workflow does not merge it. CI checks the SHA-256 manifest and exercises IPv4 and IPv6 lookups in both files. A data change on `master` triggers a release image build.
+On the sixth of each month at 06:17 UTC, [Refresh DB-IP Lite](../.github/workflows/geoip.yml) checks both [data files](../data/geoip/README.md) on `master` and proposes a single PR for a new edition. The repository must allow GitHub Actions to create pull requests. A maintainer with write access selects **Approve workflows to run** on the bot PR. GitHub [requires this approval](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow) for pull requests opened by `GITHUB_TOKEN`. The workflow does not merge it. CI checks the SHA-256 manifest and exercises IPv4 and IPv6 lookups in both files. A data change on `master` triggers a release image build.
 
 To retry, dispatch the workflow on `master`, or run `python3 -I .github/update-geoip.py` locally and submit the `data/geoip/` changes together. Both uncompressed files must match the publisher's SHA-1 digests for the current UTC month before either is written. If an edition is late or validation fails, the existing pair stays in service.
 

@@ -29,9 +29,11 @@ def database(kind: str, edition: str) -> bytes:
         raise ValueError(f"DB-IP has not published {url}")
     # DB-IP publishes SHA1SUM over the uncompressed file immediately before its link.
     sums = re.findall(r"SHA1SUM</dt>\s*<dd[^>]*>([0-9a-f]{40})</dd>", before)
+    if not sums:
+        raise ValueError(f"missing {kind} digest")
     with gzip.GzipFile(fileobj=io.BytesIO(fetch(url))) as archive:
         raw = archive.read(LIMIT + 1)
-    if not raw or len(raw) > LIMIT or not sums or hashlib.sha1(raw).hexdigest() != sums[-1]:
+    if not raw or len(raw) > LIMIT or hashlib.sha1(raw).hexdigest() != sums[-1]:
         raise ValueError(f"invalid {kind} database or digest")
     if b"\xab\xcd\xefMaxMind.com" not in raw[-131072:]:
         raise ValueError("missing MMDB metadata")
