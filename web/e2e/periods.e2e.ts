@@ -182,10 +182,15 @@ test("a partial zero leaves the previous complete zero visible at 90 days", asyn
   await expect(range).toHaveAttribute("aria-pressed", "true");
   const diamond = page.locator(".chart__partial");
   await expect(diamond).toBeVisible();
-  const tickEnd = await page
-    .locator(".chart__line")
-    .evaluate((line) => line.getBoundingClientRect().right);
-  expect(await diamond.evaluate((el) => el.getBoundingClientRect().left)).toBeGreaterThan(tickEnd);
+  await page.locator(".chart").scrollIntoViewIfNeeded();
+  const exposed = (selector: string) =>
+    page.locator(selector).evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === el;
+    });
+  expect(await exposed(".chart__line")).toBe(true);
+  await page.getByRole("slider").press("ArrowLeft");
+  expect(await exposed(".chart__dot")).toBe(true);
 });
 
 test("the selected country stays in sync when the rankings refresh", async ({ page }) => {

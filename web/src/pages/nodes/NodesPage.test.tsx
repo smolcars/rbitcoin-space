@@ -142,7 +142,7 @@ test("keeps a partial window out of daily changes and compares exact UTC dates",
   expect(el.querySelector(".nodes__views a:last-child")?.getAttribute("href")).toBe(
     "/signet/nodes?view=network",
   );
-  expect(el.textContent).toContain("Partial day");
+  expect(el.textContent).toContain("Incomplete day");
   expect(el.textContent).toContain("Restart recovery status unknown");
   expect(el.textContent).not.toContain("starts a fresh count");
   expect(el.textContent).toContain("only complete days");

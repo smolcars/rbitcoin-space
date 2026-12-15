@@ -446,7 +446,7 @@ function NetworkView(props: { report: Observation; time: number }) {
           </div>
           <p>
             {groupDigits(minutes())} of {groupDigits(FULL_DAY)} minutes sampled.{" "}
-            {missing() > 0 ? "Partial day. Excluded from daily comparisons." : "No gaps so far."}
+            {missing() > 0 ? "Incomplete day. Excluded from daily comparisons." : "No gaps so far."}
           </p>
           <More label="Minutes sampled by hour">
             <ul class="nodes__hourly">
@@ -499,7 +499,8 @@ function NetworkView(props: { report: Observation; time: number }) {
             have fewer readings. Counts are never scaled up. If sampling starts over, daily history
             keeps the count with the most sampled minutes.
           </Show>{" "}
-          A dash means there is no complete day on the exact comparison date.
+          Missing dates leave gaps in the chart. A dash means there is no complete day on the exact
+          comparison date.
         </p>
       </More>
     </>

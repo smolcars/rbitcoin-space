@@ -1242,6 +1242,13 @@ export default function Chart(props: ChartProps) {
                   </For>
                 )}
               </For>
+              <line
+                class="chart__axis"
+                x1={f().left}
+                x2={f().right}
+                y1={f().bottom}
+                y2={f().bottom}
+              />
               {/* On a dense plot a diamond must leave the next day's lone tick visible. */}
               <For each={f().partials}>
                 {(p) => (
@@ -1292,13 +1299,6 @@ export default function Chart(props: ChartProps) {
                   </g>
                 )}
               </For>
-              <line
-                class="chart__axis"
-                x1={f().left}
-                x2={f().right}
-                y1={f().bottom}
-                y2={f().bottom}
-              />
               <Show when={f().lane}>
                 {(l) => (
                   <g
