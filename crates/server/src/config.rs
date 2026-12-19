@@ -517,9 +517,19 @@ impl Config {
             },
         };
 
+        // One Tor client for every network's rounds, checked even where no network is set.
+        let crawl_tor = match var("CRAWL_TOR_PROXY") {
+            None => None,
+            Some(proxy) => match host_port(&proxy) {
+                Some((_, Some(_))) => Some(proxy),
+                _ => return Err("CRAWL_TOR_PROXY must be host:port".into()),
+            },
+        };
+
         let mut networks = Vec::new();
         for network in Network::ALL {
-            if let Some(n) = network_config(network, &var)? {
+            if let Some(mut n) = network_config(network, &var)? {
+                n.crawl_tor.clone_from(&crawl_tor);
                 if n.lightning.is_some() && data_dir.is_none() {
                     return Err(format!(
                         "{}_LIGHTNING_ENABLED needs DATA_DIR: the peer keeps its graph and history there",
@@ -1070,13 +1080,6 @@ fn network_config(
         Some("true") => true,
         Some(_) => return Err(format!("{p}_CRAWL_ENABLED must be true or false")),
     };
-    let crawl_tor = match var("CRAWL_TOR_PROXY") {
-        None => None,
-        Some(proxy) => match host_port(&proxy) {
-            Some((_, Some(_))) => Some(proxy),
-            _ => return Err("CRAWL_TOR_PROXY must be host:port".into()),
-        },
-    };
     let observers = if let Some(raw) = extra {
         if !observatory {
             return Err(format!("{p}_OBSERVERS needs {p}_OBSERVATORY_ENABLED"));
@@ -1146,7 +1149,8 @@ fn network_config(
         observatory,
         observers,
         crawl,
-        crawl_tor,
+        // One setting for every network, which the caller fills in.
+        crawl_tor: None,
         lightning,
         bark,
         arkade,
@@ -1453,6 +1457,9 @@ mod tests {
             );
             v.pop();
         }
+        // It is one setting for the server, so it is checked with no network set too.
+        let error = parse(&[("CRAWL_TOR_PROXY", "tor")]).unwrap_err();
+        assert!(error.contains("CRAWL_TOR_PROXY must be host:port"));
     }
 
     #[test]

@@ -509,7 +509,7 @@ A Tor container beside the server publishes the site as a v3 onion service. Tor 
 
 Without a proxy, `/api` and `/app` answers go out uncompressed except for [Bitcoin node reports](API.md#bitcoin-nodes) that use `deflate`. Pages and `/assets` are precompressed.
 
-**To bump Tor:** set `TOR_VERSION` in `deploy/tor/Dockerfile` to the version Alpine's pinned release ships (move the Alpine digest too if it needs a newer release) and merge. The release workflow publishes `ghcr.io/smolcars/rbitcoin-space-tor:<version>` once ([`CI.md`](CI.md#releases)); then set that tag and its digest in `compose.onion.yml` and run step 1's command. The address and the key stay the same.
+**To bump Tor:** set `TOR_VERSION` in `deploy/tor/Dockerfile` to the version Alpine's pinned release ships (move the Alpine digest too if it needs a newer release) and merge. The release workflow publishes `ghcr.io/smolcars/rbitcoin-space-tor:<version>` once ([`CI.md`](CI.md#releases)); then set that tag and its digest in `compose.onion.yml`, and in `compose.crawl.yml`, which runs the same image as the [observer's Tor client](#count-tor-nodes-too), and run step 1's command. The address and the key stay the same.
 
 ## Under mempool.space's frontend
 
