@@ -150,7 +150,7 @@ pub async fn crawl<D: Dial>(
     let slots = Family::ALL.map(|family| dial.slots(family));
     let mut frontier = Frontier::new(limits.max_candidates, slots, chain.default_port);
     for seed in seeds {
-        frontier.offer(seed, true);
+        frontier.offer(seed, true, false);
     }
     let mut round = Round {
         ended: Ended::Complete,
@@ -206,7 +206,9 @@ pub async fn crawl<D: Dial>(
                 }
             }
             _ = pace.tick(), if next.is_some() => {
-                let Some((endpoint, seeded)) = next.and_then(|family| frontier.take(family)) else {
+                let Some(Waiting { endpoint, seeded, v2 }) =
+                    next.and_then(|family| frontier.take(family))
+                else {
                     continue;
                 };
                 // The turn passes only when a dial is made: a pass of the loop that joins a
@@ -218,10 +220,7 @@ pub async fn crawl<D: Dial>(
                 let (dial, timing) = (Arc::clone(&dial), limits.timing);
                 let user_agent = limits.user_agent.clone();
                 let handle = visits.spawn(async move {
-                    let outcome = match dial.dial(endpoint).await {
-                        Ok(stream) => session::observe(stream, &chain, &user_agent, &timing).await,
-                        Err(failure) => Err(failure),
-                    };
+                    let outcome = visit(&*dial, endpoint, v2, &chain, &user_agent, &timing).await;
                     Visit { endpoint, seeded, outcome }
                 });
                 open.insert(handle.id(), endpoint.family());
@@ -235,6 +234,49 @@ pub async fn crawl<D: Dial>(
     round.truncated = frontier.truncated;
     round.refused += frontier.crowded;
     round
+}
+
+/// Visits one endpoint: on the transport its advertisement names, then, if that connects and
+/// the handshake fails, once on the other over a new connection. A peer that speaks only V2 hangs
+/// up on a V1 hello, and one that speaks only V1 cannot read a V2 key, so neither failure says the
+/// endpoint is not a node. At most two connections are opened.
+async fn visit<D: Dial>(
+    dial: &D,
+    endpoint: Endpoint,
+    v2: bool,
+    chain: &Chain,
+    user_agent: &str,
+    timing: &Timing,
+) -> Result<session::Observed, Failure> {
+    let (first, second) = if v2 {
+        (Transport::V2, Transport::V1)
+    } else {
+        (Transport::V1, Transport::V2)
+    };
+    let attempt = |transport| async move {
+        let stream = dial.dial(endpoint).await?;
+        session::observe(stream, chain, user_agent, timing, transport).await
+    };
+    let failure = match attempt(first).await {
+        Ok(observed) => return Ok(observed),
+        Err(failure) => failure,
+    };
+    let again = match (first, failure) {
+        // What a V2-only node does to a V1 hello.
+        (Transport::V1, Failure::Closed) => true,
+        // A V1 peer hangs up on a key, answers it in V1, or waits for a message that never ends.
+        (Transport::V2, Failure::Closed | Failure::Malformed | Failure::Silent) => true,
+        _ => false,
+    };
+    if !again {
+        return Err(failure);
+    }
+    match attempt(second).await {
+        Ok(observed) => Ok(observed),
+        // Of two failures, the V1 one says more: it tells another chain from a closed door.
+        Err(other) if second == Transport::V1 => Err(other),
+        Err(_) => Err(failure),
+    }
 }
 
 struct Visit {
@@ -252,8 +294,8 @@ fn record(round: &mut Round, frontier: &mut Frontier, visit: Visit) {
             count.reached += 1;
             round.unsupported += observed.unsupported;
             round.refused += observed.refused;
-            for endpoint in observed.learned {
-                frontier.offer(endpoint, false);
+            for learned in observed.learned {
+                frontier.offer(learned.endpoint, false, learned.v2);
             }
             round.reached.push(Sighting {
                 endpoint: visit.endpoint,
@@ -268,6 +310,14 @@ fn record(round: &mut Round, frontier: &mut Frontier, visit: Visit) {
     }
 }
 
+/// An endpoint waiting for its visit.
+struct Waiting {
+    endpoint: Endpoint,
+    seeded: bool,
+    /// Whether the peer that advertised it said it speaks V2: the transport tried first.
+    v2: bool,
+}
+
 /// The endpoints heard of, and those still to visit. Each endpoint enters once, so nothing a
 /// peer repeats, and nothing two peers both say, is visited or counted twice.
 struct Frontier {
@@ -277,7 +327,7 @@ struct Frontier {
     /// Addresses dropped for being one port too many of their address.
     crowded: u64,
     /// One queue per family, so a slow family (Tor) cannot hold up the others.
-    queues: [VecDeque<(Endpoint, bool)>; 3],
+    queues: [VecDeque<Waiting>; 3],
     slots: [usize; 3],
     known: [u64; 3],
     max: usize,
@@ -301,7 +351,7 @@ impl Frontier {
         }
     }
 
-    fn offer(&mut self, endpoint: Endpoint, seeded: bool) {
+    fn offer(&mut self, endpoint: Endpoint, seeded: bool, v2: bool) {
         if self.seen.contains(&endpoint) {
             return;
         }
@@ -329,7 +379,11 @@ impl Frontier {
         if self.slots.get(family).is_some_and(|&n| n > 0)
             && let Some(queue) = self.queues.get_mut(family)
         {
-            queue.push_back((endpoint, seeded));
+            queue.push_back(Waiting {
+                endpoint,
+                seeded,
+                v2,
+            });
         }
     }
 
@@ -351,7 +405,7 @@ impl Frontier {
         None
     }
 
-    fn take(&mut self, family: Family) -> Option<(Endpoint, bool)> {
+    fn take(&mut self, family: Family) -> Option<Waiting> {
         self.queues.get_mut(family.index())?.pop_front()
     }
 }

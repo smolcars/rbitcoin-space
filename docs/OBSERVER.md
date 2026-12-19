@@ -7,13 +7,23 @@
 A node's own peers are a few dozen of the network's listeners, so no amount of watching them counts the network ([`STORE.md`](STORE.md#address_book_counts)). A round goes to the listeners instead:
 
 1. It starts from seeds: what the chain's DNS seeds answer (`resolve`), or endpoints a caller kept from an earlier round.
-2. It opens a connection to each endpoint and completes the ordinary Bitcoin handshake: our `version`, the peer's `version`, both `verack`s.
+2. It opens a connection to each endpoint and completes the ordinary Bitcoin handshake: our `version`, the peer's `version`, both `verack`s. It speaks either transport ([below](#two-transports)).
 3. It asks for the addresses the peer knows (`getaddr`, as every node asks its peers), reads the answer and closes the connection.
 4. Every address it has not heard before joins the queue. The round ends when the queue is empty or its time is up.
 
 It sends no transaction or block and asks for none, relays nothing, and keeps no connection open after the answer. Our `version` claims no services and names us in its user agent, so an operator can tell who called.
 
-Only the legacy (V1) transport is spoken. A node that accepts only the encrypted V2 transport closes the connection, and is counted under `closed`, not as reached.
+## Two transports
+
+Bitcoin nodes speak the legacy transport in the clear (V1), the encrypted one of BIP 324 (V2), or both. Most accept both; rbitcoin accepts only V2, and older nodes only V1. A round that spoke one would not see the other's nodes, so it speaks both:
+
+- An endpoint is first tried on the transport its advertisement names: V2 when the address came with the service bit that says so (`P2P_V2`, bit 11), V1 otherwise and for seeds.
+- When the connection opens and the handshake then fails in a way the wrong transport explains, the endpoint is tried once more on the other, over a new connection. From V1 that is a peer that hangs up. From V2 it is one that hangs up, answers with something that is not a key exchange, or says nothing.
+- An endpoint that does not accept the connection is not tried again. No endpoint gets more than two connections in a round, and it is counted once: as reached on the transport that worked, or as one failure. Of two failures the V1 one is kept, because only V1 can tell a node of another chain from a closed door.
+
+The second connection uses the visit's own slot and is not held to the round's dial rate; only endpoints that accepted a connection get one.
+
+The encrypted transport hides the messages from the network in between. It proves nothing about who the peer is, and the round sends nothing secret: it is spoken because some nodes accept nothing else. The cipher and key exchange come from the [`bip324`](https://crates.io/crates/bip324) crate. The reads around them are the crawler's own and are bounded like the rest: a peer may send at most 4,095 random bytes before its marker and 16 decoy packets before its first real one, as the protocol allows, and every byte counts against the same budget as a V1 message.
 
 ## What is counted
 
@@ -22,7 +32,7 @@ Only the legacy (V1) transport is spoken. A node that accepts only the encrypted
 | Endpoint | An address and a port. Two ports on one address are two endpoints; one machine on IPv4 and Tor is two |
 | Known | Distinct endpoints heard of in the round, from the seeds or from peers |
 | Tried | Endpoints a connection was attempted to. Each is tried once a round. Tried is reached, plus failed, plus the visits still open when a round ran out of time (`unfinished`) |
-| Reached | Endpoints that sent a `version` under the chain's magic and acknowledged ours |
+| Reached | Endpoints that sent a `version` under the chain's magic and acknowledged ours, on either transport. Each sighting records which |
 | Measured | Whether the round could reach the family at all. An unmeasured family has known endpoints and none tried |
 
 An advertised address, an open port, a node of another chain or another service on the port earns nothing. A failure describes one visit: a timeout is not an outage. Nodes that accept no inbound connections are not seen at all, so the count is of reachable endpoints, never of all nodes or of operators.
@@ -33,7 +43,7 @@ A visit that fails has one cause:
 |---|---|
 | `unreachable` | The connection was refused or had no route |
 | `connect_timeout` | The connection did not open in time |
-| `closed` | The peer closed the connection before finishing the handshake |
+| `closed` | The peer closed the connection before finishing the handshake, on both transports when both were tried |
 | `silent` | The connection opened and the handshake did not finish in time |
 | `wrong_network` | Something answered without this chain's magic: another chain, or another service |
 | `malformed` | It answered under this chain's magic with something the protocol does not allow |
@@ -49,7 +59,7 @@ Peers choose what they advertise, so each address is a stranger asking us to con
 |---|---|
 | Where a connection may go | A public IPv4 or IPv6 address, or a Tor v3 service. Private, loopback, link-local, shared (`100.64.0.0/10`), documentation, 6to4, Teredo and multicast ranges are refused, and so is an IPv4 address wrapped in IPv6 that fails the IPv4 test. Only an `Endpoint` can be dialled, and one cannot be built for a refused address |
 | Which ports | 1024 and above on an IP address: lower ports belong to well-known services. Any but zero on a Tor service, whose ports are its own |
-| Visits to one endpoint | One a round |
+| Visits to one endpoint | One a round, of at most two connections ([two transports](#two-transports)) |
 | Ports of one address | 8 a round (`MAX_PORTS`) beside the chain's default port, so a peer cannot point us at every port of someone else's machine, nor hide a node behind ports named first |
 | Addresses taken from one peer | 2,000 (`MAX_LEARNED`): a full answer is 1,000 |
 | Endpoints heard of in a round | `Limits::max_candidates`. Past it new addresses are dropped and the round reports `truncated` |
@@ -66,7 +76,7 @@ IPv4 and IPv6 are dialled over plain TCP (`Tcp`). A host with no IPv6 route give
 
 ## Tests
 
-The crate's tests open no socket. `tests/lab.rs` builds a private network in memory whose peers speak through rust-bitcoin's message types, a second implementation of the protocol, and checks that a round finds exactly the listeners in it: every node from one seed, each once however often it is advertised, and none of a node of another chain, a web server, a mute listener, one that hangs up or one that never acknowledges. `src/wire.rs` checks our messages against rust-bitcoin's encoding in both directions, and that no truncated or altered message panics.
+The crate's tests open no socket. `tests/lab.rs` builds a private network in memory whose peers speak through rust-bitcoin's message types, a second implementation of the protocol, and checks that a round finds exactly the listeners in it: every node from one seed, each once however often it is advertised, and none of a node of another chain, a web server, a mute listener, one that hangs up or one that never acknowledges. Its V2 peers answer through the `bip324` crate's responder, with random bytes and a decoy before their first packet: a node that accepts only V2 is reached on the second connection, an advertised transport is tried first, and a key exchange that never ends is given up. `src/wire.rs` checks our messages against rust-bitcoin's encoding in both directions, and that no truncated or altered message panics.
 
 ## A round against a real network
 
