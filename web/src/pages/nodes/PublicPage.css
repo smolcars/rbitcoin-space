@@ -56,7 +56,7 @@
   .public .public__count > p:last-child {
     max-width: none;
   }
-  .public :is(.public__count, .public__result, .public__where) > h2 {
+  .public :is(.public__count, .public__result) > h2 {
     margin: 0;
   }
   .public :is(.public__count, .public__result) > p,

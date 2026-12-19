@@ -627,7 +627,7 @@ function Coverage(props: { round: Round }) {
           when={props.round.complete}
           fallback={
             <p class="public__warn">
-              This round ran out of time before every endpoint was tried. Its counts are a floor,
+              This round ran out of time before every visit was finished. Its counts are a floor,
               and it stays out of changes between rounds.
             </p>
           }

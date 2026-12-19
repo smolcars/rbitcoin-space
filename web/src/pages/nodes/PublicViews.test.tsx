@@ -441,7 +441,7 @@ describe("Transport", () => {
   it("says a round cut off is a floor, once, and marks it in the chart", async () => {
     const el = await shown(cut);
     expect(texts(el, ".public__floor")).toStrictEqual([
-      "This round ran out of time before every endpoint was tried, so its counts are a floor.",
+      "This round ran out of time before every visit was finished, so its counts are a floor.",
     ]);
     expect(el.querySelectorAll(".chart__partial")).toHaveLength(1);
     expect(text(el, ".public__result")).not.toContain("No change shown");

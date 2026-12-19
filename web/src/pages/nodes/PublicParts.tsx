@@ -41,7 +41,7 @@ export function Floor(props: { complete: boolean }) {
   return (
     <Show when={!props.complete}>
       <p class="public__warn public__floor">
-        This round ran out of time before every endpoint was tried, so its counts are a floor.
+        This round ran out of time before every visit was finished, so its counts are a floor.
       </p>
     </Show>
   );

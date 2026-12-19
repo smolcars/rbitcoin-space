@@ -288,7 +288,7 @@ test("says a cut-off round's counts are a floor, on both views", async () => {
   const el = mount(() => <PublicPage />, "/signet/nodes/public?view=coverage");
   await waitFor(() => expect(text(el, ".public__stamp")).toContain("Round cut off"));
   const warnings = texts(el, ".public__warn");
-  expect(warnings[0]).toContain("ran out of time before every endpoint was tried");
+  expect(warnings[0]).toContain("ran out of time before every visit was finished");
   expect(warnings[1]).toContain("heard of more endpoints than one round keeps");
 
   const overview = mount(() => <PublicPage />, "/signet/nodes/public");
