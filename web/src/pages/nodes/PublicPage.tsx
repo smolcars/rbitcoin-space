@@ -56,8 +56,7 @@ function Public(props: { network: Network }) {
     (network, signal) => fetchApp<PublicReport>(network, "/nodes/public", { signal, once: true }),
   );
   const now = useNow();
-  // A 503 is a server with no round to give: none kept yet, or none it could read. Over a
-  // report already shown it is a failed update like any other.
+  // A 503 is a server with no round to give: none kept yet, or none it could read.
   const waiting = () => {
     const error = request.error;
     return (
@@ -113,7 +112,7 @@ function Public(props: { network: Network }) {
         </nav>
         <Show when={request.state === "errored"}>
           <Show
-            when={waiting()}
+            when={isBusy(request.error)}
             fallback={
               <ErrorState
                 title={
@@ -126,17 +125,39 @@ function Public(props: { network: Network }) {
               />
             }
           >
+            {/* This request is asked once, so the shared busy state's "kept asking" is not said. */}
             <div role="status">
-              <Empty title="No round to show yet">
-                <p>
-                  The server has no round of the public network to show. A round connects to every
-                  address the network advertises and can run for up to two hours on mainnet. This
-                  page checks again every minute.
-                </p>
-                <button type="button" class="btn" onClick={refetch}>
-                  Check now
-                </button>
-              </Empty>
+              <Show
+                when={waiting()}
+                fallback={
+                  <Empty
+                    title={
+                      request.latest
+                        ? "Could not check for a newer round"
+                        : "The server is busy for a moment"
+                    }
+                  >
+                    <p>
+                      {request.latest ? "The round below is the last one this page loaded. " : ""}
+                      This page checks again every minute.
+                    </p>
+                    <button type="button" class="btn" onClick={refetch}>
+                      Try again
+                    </button>
+                  </Empty>
+                }
+              >
+                <Empty title="No round to show yet">
+                  <p>
+                    The server has no round of the public network to show. A round connects to every
+                    address the network advertises and can run for up to two hours on mainnet. This
+                    page checks again every minute.
+                  </p>
+                  <button type="button" class="btn" onClick={refetch}>
+                    Check now
+                  </button>
+                </Empty>
+              </Show>
             </div>
           </Show>
         </Show>
@@ -184,9 +205,9 @@ function Stamp(props: { report: PublicReport; now: number; checking: boolean }) 
       </div>
       <Show when={isStale(props.report, props.now)}>
         <p class="nodes__stale" role="status">
-          No newer round has been kept. A round starts every {formatInterval(props.report.interval)}
-          , and this one is{" "}
-          {formatInterval(Math.floor((props.now - round().started) / 3600) * 3600)} old.
+          The latest round this page has is{" "}
+          {formatInterval(Math.floor((props.now - round().started) / 3600) * 3600)} old. A round
+          starts every {formatInterval(props.report.interval)}.
         </p>
       </Show>
     </>

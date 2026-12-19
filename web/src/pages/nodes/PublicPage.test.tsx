@@ -310,7 +310,9 @@ test("marks a report whose newest round is two intervals old", async () => {
     }),
   );
   const el = mount(() => <PublicPage />, "/signet/nodes/public");
-  await waitFor(() => expect(text(el, ".nodes__stale")).toContain("No newer round has been kept"));
+  await waitFor(() =>
+    expect(text(el, ".nodes__stale")).toContain("The latest round this page has is 14 h old."),
+  );
   expect(text(el, ".nodes__stale")).toContain("every 6 h");
 });
 
@@ -358,8 +360,10 @@ test("keeps the report it has when the server stops having one", async () => {
   gone = true;
   document.dispatchEvent(new Event("visibilitychange"));
   await waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
-  // The shared error state has its own words for a busy server, and its retry.
-  await waitFor(() => expect(text(el, ".state")).toContain("The server is busy for a moment"));
+  await waitFor(() => expect(text(el, ".state")).toContain("Could not check for a newer round"));
+  expect(text(el, ".state")).toContain("The round below is the last one this page loaded.");
+  expect(text(el, ".state")).not.toContain("kept asking");
+  expect(el.querySelector(".state .btn")?.textContent).toBe("Try again");
   expect(el.textContent).not.toContain("No round to show yet");
   expect(text(el, ".public__figure")).toBe("900");
 });
