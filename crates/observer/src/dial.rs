@@ -54,7 +54,7 @@ impl Drop for Place {
         {
             client.busy.fetch_sub(1, Ordering::Relaxed);
             if self.trial {
-                client.on_trial.store(false, Ordering::Relaxed);
+                client.on_trial.store(false, Ordering::SeqCst);
             }
         }
     }
@@ -154,17 +154,19 @@ impl TorClient {
     }
 
     fn failing(&self) -> bool {
-        self.failed.load(Ordering::Relaxed) >= FAILING
+        self.failed.load(Ordering::SeqCst) >= FAILING
     }
 
     /// How a visit through this client ended: `ours` when the failure was on our side, which is
     /// the client's or this host's and says nothing of the service.
     fn heard(&self, ours: bool, now: u64) {
-        if !ours {
-            self.failed.store(0, Ordering::Relaxed);
-        } else if self.failed.fetch_add(1, Ordering::Relaxed) + 1 >= FAILING {
+        if ours {
+            // The rest is set before the count, so a client is never failing without one.
             self.rests_until
-                .store(now.saturating_add(REST), Ordering::Relaxed);
+                .fetch_max(now.saturating_add(REST), Ordering::SeqCst);
+            self.failed.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.failed.store(0, Ordering::SeqCst);
         }
     }
 }
@@ -181,6 +183,8 @@ pub struct Tor {
     pub connect: Duration,
     /// When this was made: what the clients' rests are counted from.
     made: Instant,
+    /// Which client is first among equals for the next visit.
+    turn: Arc<AtomicUsize>,
 }
 
 impl Dial for Tcp {
@@ -208,29 +212,33 @@ impl Dial for Tcp {
         // one visit at a time instead, half a minute after the last one failed. With no other
         // client working there is nothing to spare it for, and the visits go on as with one.
         let working = tor.clients.iter().any(|client| !client.failing());
-        let mut order: Vec<(usize, usize)> = tor
-            .clients
-            .iter()
-            .enumerate()
-            .filter(|(_, client)| {
-                let spared = working && client.failing();
-                let rested = client.rests_until.load(Ordering::Relaxed) <= now;
-                !spared || (rested && !client.on_trial.load(Ordering::Relaxed))
-            })
-            .filter_map(|(at, client)| {
-                let busy = client.busy.load(Ordering::Relaxed);
-                (busy < tor.slots).then_some((busy, at))
+        // Equals take turns at being first, so one that fails at once is not always chosen.
+        let count = tor.clients.len();
+        let first = tor.turn.fetch_add(1, Ordering::Relaxed) % count.max(1);
+        let mut order: Vec<(usize, usize, usize)> = (0..count)
+            .filter_map(|turn| {
+                let at = (first + turn) % count;
+                let busy = tor.clients.get(at)?.busy.load(Ordering::Relaxed);
+                (busy < tor.slots).then_some((busy, turn, at))
             })
             .collect();
-        // The one with the fewest of this crawl's visits open, the first named among equals.
+        // The one with the fewest of this crawl's visits open.
         order.sort_unstable();
-        for (_, at) in order {
+        for (_, _, at) in order {
             let Some(client) = tor.clients.get(at) else {
                 continue;
             };
+            // Read as the place is taken, so a failure that lands meanwhile is not missed.
             let trial = working && client.failing();
-            if trial && client.on_trial.swap(true, Ordering::Relaxed) {
-                continue;
+            if trial {
+                if client.on_trial.swap(true, Ordering::SeqCst) {
+                    continue;
+                }
+                // Read once the trial is ours: the one before has ended and set its rest.
+                if client.rests_until.load(Ordering::SeqCst) > now {
+                    client.on_trial.store(false, Ordering::SeqCst);
+                    continue;
+                }
             }
             let permit = client.shared.map(Semaphore::try_acquire);
             // Checked again as it is taken: two crawls given the same dialer share its clients.
@@ -242,7 +250,7 @@ impl Dial for Tcp {
                     .is_ok();
             if !taken {
                 if trial {
-                    client.on_trial.store(false, Ordering::Relaxed);
+                    client.on_trial.store(false, Ordering::SeqCst);
                 }
                 continue;
             }
@@ -336,6 +344,7 @@ impl Tor {
             slots,
             connect,
             made: Instant::now(),
+            turn: Arc::default(),
         }
     }
 
@@ -356,6 +365,7 @@ impl Tor {
             slots,
             connect,
             made: Instant::now(),
+            turn: Arc::default(),
         })
     }
 
@@ -790,10 +800,7 @@ mod tests {
             (first.available_permits(), second.available_permits()),
             (8, 8)
         );
-        assert_eq!(
-            tcp.try_place(Family::OnionV3).and_then(|p| p.tor_index()),
-            Some(0)
-        );
+        assert!(tcp.try_place(Family::OnionV3).is_some());
 
         // The limit a client shares with other crawls holds whatever its own has free.
         let (first, second) = (limit(1), limit(0));
@@ -811,17 +818,18 @@ mod tests {
         let tor = tcp.tor.as_ref().unwrap();
         let rest = Duration::from_millis(REST);
         let place = || tcp.try_place(Family::OnionV3).unwrap();
-        let next = || place().tor_index().unwrap();
-        // The first client fails at once each time, so it is always the least busy.
-        for _ in 0..FAILING {
-            assert_eq!(next(), 0);
-            client(&tcp, 0).heard(true, tor.now());
-        }
-        // The visits now go to the one that works, and wait for it when it is full.
+        let none = || tcp.try_place(Family::OnionV3).is_none();
+        let fail = |at: usize| {
+            for _ in 0..FAILING {
+                client(&tcp, at).heard(true, tor.now());
+            }
+        };
+        // The first client fails on our side. The visits go to the one that works, and wait
+        // for it when it is full, though the first has every slot free.
+        fail(0);
         let held: Vec<_> = (0..4).map(|_| place()).collect();
         assert!(held.iter().all(|place| place.tor_index() == Some(1)));
-        assert!(tcp.try_place(Family::OnionV3).is_none());
-        drop(held);
+        assert!(none());
 
         // Half a minute after its last failure it is tried with one visit. However long that
         // visit takes, there is no second through it meanwhile.
@@ -829,29 +837,32 @@ mod tests {
         let trial = place();
         assert_eq!(trial.tor_index(), Some(0));
         tokio::time::advance(rest * 3).await;
-        assert_eq!((next(), next()), (1, 1));
+        assert!(none());
         // The visit fails: the wait starts again from there.
         client(&tcp, 0).heard(true, tor.now());
         drop(trial);
-        assert_eq!(next(), 1);
+        assert!(none());
         tokio::time::advance(rest).await;
         // One cut off before it ends, as at the round's deadline, frees the client to be tried.
         drop(place());
         let trial = place();
         assert_eq!(trial.tor_index(), Some(0));
+        assert!(none());
         // It ends some other way than on our side: the client is back, with all its slots.
         client(&tcp, 0).heard(false, tor.now());
         drop(trial);
-        let back: Vec<_> = (0..4).map(|_| next()).collect();
-        assert_eq!(back, [0, 0, 0, 0]);
+        let back: Vec<_> = (0..4).map(|_| place()).collect();
+        assert!(back.iter().all(|place| place.tor_index() == Some(0)));
+        assert!(none());
+        drop((held, back));
 
         // With no client working there is nothing to spare one for: the visits go on through
-        // both and fail as our own, as they do with one client.
-        for at in [0, 1] {
-            for _ in 0..FAILING {
-                client(&tcp, at).heard(true, tor.now());
-            }
-        }
+        // both and fail as our own, as they do with one client. One that fails at once is free
+        // again each time, and the other still has its turn, so it is seen when it comes back.
+        fail(0);
+        fail(1);
+        let turns: Vec<_> = (0..4).map(|_| place().tor_index().unwrap()).collect();
+        assert!(turns.contains(&0) && turns.contains(&1), "{turns:?}");
         let open: Vec<_> = (0..8).map(|_| place()).collect();
         assert_eq!(open.iter().filter(|p| p.tor_index() == Some(0)).count(), 4);
         let one = Tcp {

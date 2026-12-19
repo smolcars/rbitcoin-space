@@ -105,8 +105,6 @@ struct Peer {
 #[derive(Clone)]
 enum Advert {
     Endpoint(Endpoint),
-    /// The same, advertised with an explicit Unix timestamp.
-    Timed(Endpoint, u32),
     /// The same, advertised with the service bit that says it speaks V2.
     SpeaksV2(Endpoint),
     /// An address `addrv2` carries verbatim: one the crawl must refuse or cannot use.
@@ -571,7 +569,7 @@ impl Wire {
 
 fn addr_v2(advert: &Advert) -> AddrV2Message {
     let (addr, port) = match advert {
-        Advert::Endpoint(endpoint) | Advert::Timed(endpoint, _) | Advert::SpeaksV2(endpoint) => (
+        Advert::Endpoint(endpoint) | Advert::SpeaksV2(endpoint) => (
             match endpoint.host() {
                 Host::V4(ip) => AddrV2::Ipv4(ip),
                 Host::V6(ip) => AddrV2::Ipv6(ip),
@@ -585,12 +583,8 @@ fn addr_v2(advert: &Advert) -> AddrV2Message {
     if matches!(advert, Advert::SpeaksV2(_)) {
         services |= ServiceFlags::P2P_V2;
     }
-    let time = match advert {
-        Advert::Timed(_, time) => *time,
-        _ => 1_800_000_000,
-    };
     AddrV2Message {
-        time,
+        time: 1_800_000_000,
         services,
         addr,
         port,
@@ -600,17 +594,11 @@ fn addr_v2(advert: &Advert) -> AddrV2Message {
 /// The legacy message has room for an IP address only.
 fn addr_v1(advert: &Advert) -> Option<(u32, Address)> {
     let socket = match advert {
-        Advert::Endpoint(endpoint) | Advert::Timed(endpoint, _) | Advert::SpeaksV2(endpoint) => {
-            endpoint.socket()?
-        }
+        Advert::Endpoint(endpoint) | Advert::SpeaksV2(endpoint) => endpoint.socket()?,
         Advert::Raw(AddrV2::Ipv4(ip), port) => SocketAddr::new((*ip).into(), *port),
         Advert::Raw(..) => return None,
     };
-    let time = match advert {
-        Advert::Timed(_, time) => *time,
-        _ => 1_800_000_000,
-    };
-    Some((time, Address::new(&socket, ServiceFlags::NETWORK)))
+    Some((1_800_000_000, Address::new(&socket, ServiceFlags::NETWORK)))
 }
 
 fn limits() -> Limits {
@@ -1293,85 +1281,4 @@ async fn an_endpoint_waiting_for_its_second_connection_at_the_end_is_a_failure()
         count.reached + count.failed.total() + count.unfinished
     );
     assert_eq!((count.reached, count.failed.closed), (1, 1));
-}
-
-fn unix_now_u32() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as u32
-}
-
-#[tokio::test(start_paused = true)]
-async fn addresses_seen_lately_are_visited_before_the_rest_each_in_the_order_heard() {
-    let now = unix_now_u32();
-    let (hour, day) = (3600, 24 * 3600);
-    // One connection at a time, so the order of the dials is the order of the queue.
-    let told = |knows: Vec<Advert>| {
-        let nodes = (2..=5).map(|n| (v4(n), node(&[])));
-        let seed = Peer { knows, ..node(&[]) };
-        Lab::new(std::iter::once((v4(1), seed)).chain(nodes)).slots(1, 0, 0)
-    };
-
-    // Seen three days ago, an hour ago, last week and yesterday: the two of the last two days
-    // go first, in the order they were told and not by which is fresher.
-    let lab = told(vec![
-        Advert::Timed(v4(2), now - 3 * day),
-        Advert::Timed(v4(3), now - day),
-        Advert::Timed(v4(4), now - 7 * day),
-        Advert::Timed(v4(5), now - hour),
-    ]);
-    let (round, lab) = run(lab, &[v4(1)]).await;
-    assert_eq!(round.ended, Ended::Complete);
-    assert_eq!(lab.dialled(), [v4(1), v4(3), v4(5), v4(2), v4(4)]);
-    // Every one of them is visited, whatever its date.
-    assert_eq!(round.family(Family::Ipv4).reached, 5);
-
-    // A date far ahead of our clock is no date: it waits with the rest. One a few minutes
-    // ahead is a clock that differs from ours.
-    let lab = told(vec![
-        Advert::Timed(v4(2), u32::MAX),
-        Advert::Timed(v4(3), now + day),
-        Advert::Timed(v4(4), now + 300),
-        Advert::Timed(v4(5), now - hour),
-    ]);
-    let (_, lab) = run(lab, &[v4(1)]).await;
-    assert_eq!(lab.dialled(), [v4(1), v4(4), v4(5), v4(2), v4(3)]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_advertisement_is_dated_against_the_clock_as_the_round_goes_on() {
-    let now = unix_now_u32();
-    // The seed gives three addresses, too few to be its whole answer, so its visit ends when
-    // the wait for addresses does: fifteen minutes into the round here. A node seen fourteen
-    // minutes after the round began was seen lately by then, and is not a date ahead of ours.
-    let lab = Lab::new([
-        (
-            v4(1),
-            Peer {
-                knows: vec![
-                    Advert::Timed(v4(4), u32::MAX),
-                    Advert::Timed(v4(3), now - 3 * 24 * 3600),
-                    Advert::Timed(v4(2), now + 840),
-                ],
-                ..node(&[])
-            },
-        ),
-        (v4(2), node(&[])),
-        (v4(3), node(&[])),
-        (v4(4), node(&[])),
-    ])
-    .slots(1, 0, 0);
-    let limits = Limits {
-        round: Duration::from_secs(7200),
-        timing: Timing {
-            addresses: Duration::from_secs(900),
-            ..Timing::default()
-        },
-        ..limits()
-    };
-    let (round, lab) = run_with(lab, &[v4(1)], limits).await;
-
-    assert_eq!(round.ended, Ended::Complete);
-    assert_eq!(lab.dialled(), [v4(1), v4(2), v4(4), v4(3)]);
 }

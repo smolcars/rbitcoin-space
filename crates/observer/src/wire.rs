@@ -52,9 +52,6 @@ pub(crate) struct Learned {
     /// Whether the advertisement says the node speaks the V2 transport (BIP 324's service bit).
     /// It is the advertiser's word: it decides which transport is tried first, nothing more.
     pub v2: bool,
-    /// When the advertising peer says this endpoint was last seen (Unix seconds). Untrusted:
-    /// used only to order the round's queue so recently active addresses are visited first.
-    pub time: u32,
 }
 
 /// The service bit of BIP 324.
@@ -234,17 +231,19 @@ fn addr(payload: &[u8]) -> Option<Addresses> {
     if count > MAX_ADDRESSES as u64 {
         return None;
     }
-    let cap = usize::try_from(count).unwrap_or(0).min(payload.len() / 30);
+    // Room for what the message can hold, whatever count it claims.
+    let room = usize::try_from(count).unwrap_or(0).min(payload.len() / 30);
     let mut out = Addresses {
-        endpoints: Vec::with_capacity(cap),
+        endpoints: Vec::with_capacity(room),
         ..Addresses::default()
     };
     for _ in 0..count {
-        let time = f.u32()?;
+        // When it was last seen is not used.
+        f.skip(4)?;
         let v2 = f.u64()? & P2P_V2 != 0;
         let ip = Ipv6Addr::from(f.array::<16>()?);
         let port = f.u16_be()?;
-        out.sort(Endpoint::from_ip(IpAddr::V6(ip), port), v2, time);
+        out.sort(Endpoint::from_ip(IpAddr::V6(ip), port), v2);
     }
     Some(out)
 }
@@ -255,13 +254,13 @@ fn addrv2(payload: &[u8]) -> Option<Addresses> {
     if count > MAX_ADDRESSES as u64 {
         return None;
     }
-    let cap = usize::try_from(count).unwrap_or(0).min(payload.len() / 13);
+    let room = usize::try_from(count).unwrap_or(0).min(payload.len() / 13);
     let mut out = Addresses {
-        endpoints: Vec::with_capacity(cap),
+        endpoints: Vec::with_capacity(room),
         ..Addresses::default()
     };
     for _ in 0..count {
-        let time = f.u32()?;
+        f.skip(4)?;
         let v2 = f.compact()? & P2P_V2 != 0;
         let network = f.u8()?;
         let len = f.compact()?;
@@ -274,18 +273,18 @@ fn addrv2(payload: &[u8]) -> Option<Addresses> {
         match network {
             1 => {
                 let ip = Ipv4Addr::from(*address.first_chunk::<4>().filter(|_| len == 4)?);
-                out.sort(Endpoint::from_ip(IpAddr::V4(ip), port), v2, time);
+                out.sort(Endpoint::from_ip(IpAddr::V4(ip), port), v2);
             }
             2 => {
                 let ip = Ipv6Addr::from(*address.first_chunk::<16>().filter(|_| len == 16)?);
                 // An IPv4 address has its own id; wrapped in IPv6 here it is not allowed.
                 let wrapped = ip.to_ipv4_mapped().is_some();
                 let endpoint = (!wrapped).then(|| Endpoint::from_ip(IpAddr::V6(ip), port));
-                out.sort(endpoint.flatten(), v2, time);
+                out.sort(endpoint.flatten(), v2);
             }
             4 => {
                 let key = *address.first_chunk::<32>().filter(|_| len == 32)?;
-                out.sort(Endpoint::onion_v3(key, port), v2, time);
+                out.sort(Endpoint::onion_v3(key, port), v2);
             }
             _ => out.unsupported += 1,
         }
@@ -294,9 +293,9 @@ fn addrv2(payload: &[u8]) -> Option<Addresses> {
 }
 
 impl Addresses {
-    fn sort(&mut self, endpoint: Option<Endpoint>, v2: bool, time: u32) {
+    fn sort(&mut self, endpoint: Option<Endpoint>, v2: bool) {
         match endpoint {
-            Some(endpoint) => self.endpoints.push(Learned { endpoint, v2, time }),
+            Some(endpoint) => self.endpoints.push(Learned { endpoint, v2 }),
             None => self.refused += 1,
         }
     }
@@ -437,14 +436,13 @@ mod tests {
     #[tokio::test]
     async fn addresses_are_sorted_into_dialable_unsupported_and_refused() {
         let v2 = |addr, port| AddrV2Message {
-            time: 1_700_000_000,
+            time: 1,
             services: ServiceFlags::NETWORK,
             addr,
             port,
         };
         let message = NetworkMessage::AddrV2(vec![
             AddrV2Message {
-                time: 1_700_000_123,
                 services: ServiceFlags::NETWORK | ServiceFlags::P2P_V2,
                 ..v2(AddrV2::Ipv4("45.1.2.3".parse().unwrap()), 8333)
             },
@@ -470,18 +468,16 @@ mod tests {
         // The first says it speaks V2, the others do not.
         let hints: Vec<_> = got.endpoints.iter().map(|l| l.v2).collect();
         assert_eq!(hints, [true, false, false]);
-        let times: Vec<_> = got.endpoints.iter().map(|l| l.time).collect();
-        assert_eq!(times, [1_700_000_123, 1_700_000_000, 1_700_000_000]);
         assert_eq!((got.unsupported, got.refused), (2, 2));
 
-        let legacy = |ip: &str, port, time| {
+        let legacy = |ip: &str, port| {
             let socket = SocketAddr::new(ip.parse().unwrap(), port);
-            (time, Address::new(&socket, ServiceFlags::NETWORK))
+            (1, Address::new(&socket, ServiceFlags::NETWORK))
         };
         let message = NetworkMessage::Addr(vec![
-            legacy("45.1.2.3", 8333, 1_700_000_456),
-            legacy("2a01:4f8::9", 18333, 1_700_000_789),
-            legacy("10.0.0.1", 8333, 1),
+            legacy("45.1.2.3", 8333),
+            legacy("2a01:4f8::9", 18333),
+            legacy("10.0.0.1", 8333),
         ]);
         let Ok(Message::Addresses(got)) = parse(&theirs(message)).await else {
             panic!("not addresses");
@@ -489,8 +485,6 @@ mod tests {
         assert_eq!(got.endpoints.len(), 2);
         assert_eq!(got.endpoints[0].endpoint.family(), crate::Family::Ipv4);
         assert!(!got.endpoints[0].v2);
-        assert_eq!(got.endpoints[0].time, 1_700_000_456);
-        assert_eq!(got.endpoints[1].time, 1_700_000_789);
         assert_eq!((got.unsupported, got.refused), (0, 1));
     }
 

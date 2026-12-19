@@ -11,8 +11,6 @@ A node's own peers are a few dozen of the network's listeners, so no amount of w
 3. It asks for the addresses the peer knows (`getaddr`, as every node asks its peers), reads the answer and closes the connection.
 4. Every address it has not heard before joins the queue. The round ends when the queue is empty or its time is up.
 
-The queue is [ordered](#the-order-of-a-round), and every endpoint in it is visited whatever its place.
-
 It sends no transaction or block and asks for none, relays nothing, and keeps no connection open after the answer. Our `version` claims no services and names us in its user agent, so an operator can tell who called.
 
 ## Two transports
@@ -53,14 +51,6 @@ A visit that fails has one cause:
 
 What a reached peer reports (its user agent, protocol version and services) is its own claim, and the user agent is its own text: at most 256 bytes, to be shown only as text.
 
-## The order of a round
-
-Each family has a queue of its own, and the families take turns at the dial rate. Within a family a second connection goes first, then the addresses said to have been seen in the last 48 hours, then the rest, each in the order they were heard of. Seeds count as seen now. Every advertisement carries the time its node was last seen, by the word of the peer that sent it.
-
-In a round that finishes every endpoint is visited, so the order decides only which addresses a full cap lets in: the [caps](#every-address-is-a-strangers) on the ports of one address and on the endpoints of a round take what is heard first, and what is heard first follows the order of visits, as it always did. It matters most to a round that runs out of time: the addresses left untried are then the stale ones. On mainnet the addresses seen in the last 48 hours are a quarter of a round's and hold all but one in fifty of the nodes it reaches ([measured](#measured)).
-
-The time is the advertiser's word, so it buys little. It moves an address between two queues and never within one: a peer that dates its addresses now waits behind every recent address heard before its own. A time more than ten minutes ahead of our clock is no time, and waits with the rest. An address keeps the queue its first advertisement gave it: a later one, however fresh, is a repeat and changes nothing. So a peer cannot take an address out of a round that finishes by dating it old; in one that runs out of time, an address first heard of with an old date waits with the stale ones and may be among those left.
-
 ## Every address is a stranger's
 
 Peers choose what they advertise, so each address is a stranger asking us to connect somewhere. The bounds:
@@ -84,7 +74,7 @@ A message we have no use for is read and dropped unparsed and unchecked. In one 
 
 IPv4 and IPv6 are dialled over plain TCP (`Tcp`). A host with no IPv6 route gives IPv6 no slots, and the family is reported as unmeasured rather than as thousands of failures. I2P, CJDNS and Tor v2 addresses are counted as `unsupported` and not kept.
 
-Tor v3 services are dialled through a Tor client's SOCKS port (`Tor`), where the operator runs one. With several clients each visit goes to the one with the fewest of this round's visits open, and each keeps its own limit. A client that has stopped fails each visit at once, so it would always look the least busy: after three visits in a row that fail on our side, and while another client works, it is tried with one visit at a time, half a minute after the last one failed, until one ends some other way. A peer advertises a service as its 32-byte key. We write the service's name from the key ourselves (`src/onion.rs`: the key, a two-byte SHA3-256 checksum and the version, in base32) and ask the client for that name and port, so nothing a peer wrote is sent to the client as text. An IP address is never sent through the client, and a Tor service is never dialled without it. With no client the family has no slots: its addresses are learned and counted as known, and it is reported as unmeasured.
+Tor v3 services are dialled through a Tor client's SOCKS port (`Tor`), where the operator runs one. With several clients each visit goes to the one with the fewest of this round's visits open, equals taking turns, and each keeps its own limit. A client that has stopped fails each visit at once, so it would always look the least busy: after three visits in a row that fail on our side, and while another client works, it is tried with one visit at a time, half a minute after the last one failed, until one ends some other way. A peer advertises a service as its 32-byte key. We write the service's name from the key ourselves (`src/onion.rs`: the key, a two-byte SHA3-256 checksum and the version, in base32) and ask the client for that name and port, so nothing a peer wrote is sent to the client as text. An IP address is never sent through the client, and a Tor service is never dialled without it. With no client the family has no slots: its addresses are learned and counted as known, and it is reported as unmeasured.
 
 What the client says of a service is counted like a TCP connection's end, whether it says it in SOCKS's own codes, as C Tor does, or in Tor's codes for services, as Arti does. No such service, nothing on that port, a failed introduction or rendezvous, or a key that is no valid service's, which a peer is free to advertise, is `unreachable`. Tor giving up the wait is a connect timeout, and so is our own limit running out (`Tor::connect`), which is longer than TCP's because Tor finds a service and meets it over several relays. A client that is gone, busy past that limit, or answers with something that is not a whole SOCKS reply is our own trouble and is `local`, as a full socket table is. The stream the client hands back is the service's own: both transports and every bound above apply to it unchanged.
 
@@ -145,7 +135,7 @@ On 2026-12-18, from one home connection with no IPv6 route, so IPv4 only. Every 
 
 Most advertised addresses are stale: one in thirty answered on mainnet. That is the cost of a round, and why its time and its dials are bounded rather than its list filtered: an address is not known to be dead until it is tried.
 
-Filtering was tried. On 2026-12-19, a mainnet round that skipped every address advertised as last seen more than 48 hours before took 596 s where the round before it took 2,200 s, and reached 7,187 nodes where that one reached 7,319: 132 fewer. In the unfiltered round 114 of the nodes reached had no advertisement newer than 48 hours. The filtered round tried 56,304 addresses of the 216,713 it knew. So nothing is skipped, and what a peer says of an address's age only [orders the queue](#the-order-of-a-round).
+Filtering was tried. On 2026-12-19, a mainnet round that skipped every address advertised as last seen more than 48 hours before took 596 s where the round before it took 2,200 s, and reached 7,187 nodes where that one reached 7,319: 132 fewer. In the unfiltered round 114 of the nodes reached had no advertisement newer than 48 hours. The filtered round tried 56,304 addresses of the 216,713 it knew. So nothing is skipped. Visiting those addresses first was tried too and left out: a round that finishes visits the same endpoints and takes as long in any order, and an address a peer dated old could then be left out of a round that ran out of time.
 
 Speaking both transports reaches nodes that V1 alone counts as closed. On signet an rbitcoin node, which accepts only V2, and two bridges appeared, and the closed count fell from 8 to 5. On mainnet six rbitcoin nodes appeared and the closed count fell from 694 to 672. The rounds ran minutes to hours apart, so their totals differ by more than the transport. Four in five of the nodes reached on mainnet were spoken to over V2. These figures were not compared with another observer's.
 

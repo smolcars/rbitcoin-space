@@ -37,8 +37,8 @@ impl Default for Timing {
     fn default() -> Self {
         Timing {
             handshake: Duration::from_secs(10),
-            addresses: Duration::from_secs(5),
-            settle: Duration::from_millis(150),
+            addresses: Duration::from_secs(8),
+            settle: Duration::from_secs(1),
         }
     }
 }

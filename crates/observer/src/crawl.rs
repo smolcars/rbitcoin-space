@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use tokio::task::{Id, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
@@ -153,17 +153,9 @@ pub async fn crawl<D: Dial>(
     limits: &Limits,
 ) -> Round {
     let slots = Family::ALL.map(|family| dial.slots(family));
-    let started = Instant::now();
-    // Our clock as the round starts: what the age of an advertisement is told against.
-    let start_unix = u32::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs()),
-    )
-    .unwrap_or(u32::MAX);
     let mut frontier = Frontier::new(limits.max_candidates, slots, chain.default_port);
     for (seed, first) in seeds {
-        frontier.offer(seed, true, first == Transport::V2, true);
+        frontier.offer(seed, true, first == Transport::V2);
     }
     let mut round = Round {
         ended: Ended::Complete,
@@ -182,7 +174,7 @@ pub async fn crawl<D: Dial>(
         reached: Vec::new(),
     };
 
-    let deadline = started + limits.round.min(MAX_ROUND);
+    let deadline = Instant::now() + limits.round.min(MAX_ROUND);
     let rate = limits.dials_per_second.clamp(1, MAX_DIALS_PER_SECOND);
     let mut pace = interval(Duration::from_secs(1) / rate);
     pace.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -218,12 +210,7 @@ pub async fn crawl<D: Dial>(
                         // Back to the front of its queue, to wait its turn at the dial rate
                         // like any other connection.
                         Some(waiting) => frontier.again(waiting),
-                        None => {
-                            let passed =
-                                u32::try_from(started.elapsed().as_secs()).unwrap_or(u32::MAX);
-                            let now = start_unix.saturating_add(passed);
-                            record(&mut round, &mut frontier, visit, now);
-                        }
+                        None => record(&mut round, &mut frontier, visit),
                     },
                     // A visit that panicked was tried and tells us nothing of its endpoint: the
                     // fault is ours, and is counted as ours so the sums still hold.
@@ -285,7 +272,7 @@ pub async fn crawl<D: Dial>(
         }
     }
     // An endpoint still waiting for its second connection when the time ran out failed its first.
-    for waiting in frontier.queues.iter().flat_map(|q| q.again.iter()) {
+    for waiting in frontier.queues.iter().flatten() {
         let count = round.families.get_mut(waiting.endpoint.family().index());
         if let (Some(failure), Some(count)) = (waiting.first, count) {
             count.failed.count(failure);
@@ -345,7 +332,7 @@ impl Visit {
     }
 }
 
-fn record(round: &mut Round, frontier: &mut Frontier, visit: Visit, now: u32) {
+fn record(round: &mut Round, frontier: &mut Frontier, visit: Visit) {
     let Some(count) = round.families.get_mut(visit.endpoint.family().index()) else {
         return;
     };
@@ -355,8 +342,7 @@ fn record(round: &mut Round, frontier: &mut Frontier, visit: Visit, now: u32) {
             round.unsupported += observed.unsupported;
             round.refused += observed.refused;
             for learned in observed.learned {
-                let recent = recent(learned.time, now);
-                frontier.offer(learned.endpoint, false, learned.v2, recent);
+                frontier.offer(learned.endpoint, false, learned.v2);
             }
             round.reached.push(Sighting {
                 endpoint: visit.endpoint,
@@ -387,43 +373,6 @@ struct Waiting {
     budget: usize,
 }
 
-/// How long ago a node may have been seen, by the advertisement's word, and still be visited
-/// before the rest. Nearly every node a mainnet round reaches is advertised as seen within it,
-/// in a quarter of the addresses (docs/OBSERVER.md).
-const RECENT: u32 = 48 * 60 * 60;
-/// How far ahead of our clock an advertisement's time may be, as Bitcoin Core allows. One
-/// further ahead is no time at all, so a peer gains nothing by dating its addresses tomorrow.
-const AHEAD: u32 = 10 * 60;
-
-/// Whether an advertisement says its node was seen lately. It is the advertiser's word and
-/// decides only which of two queues the address waits in.
-fn recent(seen: u32, now: u32) -> bool {
-    seen <= now.saturating_add(AHEAD) && seen >= now.saturating_sub(RECENT)
-}
-
-/// One family's waiting endpoints. A second connection goes first, then the endpoints said to
-/// have been seen lately, then the rest, each in the order they were heard of: an address
-/// cannot be moved ahead of those heard before it in its queue, whatever date it is given.
-#[derive(Default)]
-struct FamilyQueue {
-    again: VecDeque<Waiting>,
-    recent: VecDeque<Waiting>,
-    rest: VecDeque<Waiting>,
-}
-
-impl FamilyQueue {
-    fn is_empty(&self) -> bool {
-        self.again.is_empty() && self.recent.is_empty() && self.rest.is_empty()
-    }
-
-    fn pop(&mut self) -> Option<Waiting> {
-        self.again
-            .pop_front()
-            .or_else(|| self.recent.pop_front())
-            .or_else(|| self.rest.pop_front())
-    }
-}
-
 /// The endpoints heard of, and those still to visit. Each endpoint enters once, so nothing a
 /// peer repeats, and nothing two peers both say, is visited or counted twice.
 struct Frontier {
@@ -438,7 +387,7 @@ struct Frontier {
     /// Addresses dropped for being one port too many of their address.
     crowded: u64,
     /// One queue per family, so a slow family (Tor) cannot hold up the others.
-    queues: [FamilyQueue; 3],
+    queues: [VecDeque<Waiting>; 3],
     slots: [usize; 3],
     known: [u64; 3],
     max: usize,
@@ -516,7 +465,7 @@ impl Frontier {
         }
     }
 
-    fn offer(&mut self, endpoint: Endpoint, seeded: bool, v2: bool, recent: bool) {
+    fn offer(&mut self, endpoint: Endpoint, seeded: bool, v2: bool) {
         if self.seen_contains(endpoint) {
             return;
         }
@@ -549,18 +498,13 @@ impl Frontier {
         if self.slots.get(family).is_some_and(|&n| n > 0)
             && let Some(queue) = self.queues.get_mut(family)
         {
-            let waiting = Waiting {
+            queue.push_back(Waiting {
                 endpoint,
                 seeded,
                 transport: if v2 { Transport::V2 } else { Transport::V1 },
                 first: None,
                 budget: session::BUDGET,
-            };
-            if recent {
-                queue.recent.push_back(waiting);
-            } else {
-                queue.rest.push_back(waiting);
-            }
+            });
         }
     }
 
@@ -568,7 +512,7 @@ impl Frontier {
     /// not yet tried.
     fn again(&mut self, waiting: Waiting) {
         if let Some(queue) = self.queues.get_mut(waiting.endpoint.family().index()) {
-            queue.again.push_front(waiting);
+            queue.push_front(waiting);
         }
     }
 
@@ -599,6 +543,6 @@ impl Frontier {
     }
 
     fn take(&mut self, family: Family) -> Option<Waiting> {
-        self.queues.get_mut(family.index())?.pop()
+        self.queues.get_mut(family.index())?.pop_front()
     }
 }
