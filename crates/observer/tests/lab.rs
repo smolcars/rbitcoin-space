@@ -948,6 +948,35 @@ async fn a_limit_shared_with_other_crawls_is_taken_before_a_visit_is_counted_or_
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_shared_limit_with_no_place_costs_the_other_families_no_dials() {
+    // Another crawl holds every place, so the Tor service waits for the whole round.
+    let limit: &'static Semaphore = Box::leak(Box::new(Semaphore::new(0)));
+    let nodes: Vec<_> = (2..=11).map(v4).collect();
+    let mut told = vec![onion(1)];
+    told.extend(&nodes);
+    let mut peers = vec![(v4(1), node(&told)), (onion(1), node(&[]))];
+    peers.extend(nodes.iter().map(|&e| (e, other(Kind::Down))));
+    // Eleven IPv4 dials at two a second take five seconds. Were every other tick spent asking
+    // for a place that is not there, they would take ten and the round would end before them.
+    let limits = Limits {
+        dials_per_second: 2,
+        round: Duration::from_secs(7),
+        timing: Timing {
+            addresses: Duration::from_millis(100),
+            ..Timing::default()
+        },
+        ..limits()
+    };
+    let (round, _) = run_with(Lab::new(peers).sharing(limit), &[v4(1)], limits).await;
+
+    assert_eq!(round.ended, Ended::OutOfTime);
+    let ipv4 = round.family(Family::Ipv4);
+    assert_eq!((ipv4.tried, ipv4.unfinished), (11, 0));
+    let tor = round.family(Family::OnionV3);
+    assert_eq!((tor.known, tor.tried), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
 async fn dials_are_spaced_by_the_rate() {
     let nodes: Vec<_> = (2..=11).map(v4).collect();
     let mut peers = vec![(v4(1), node(&nodes))];
