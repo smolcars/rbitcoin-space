@@ -116,8 +116,8 @@ impl Link {
             .map_err(|_| Failure::Local)?;
         write(stream, &version).await?;
 
-        // The peer's random bytes end at its marker. Reading buffered chunks avoids scanning the
-        // whole buffer per byte while consuming nothing past the marker.
+        // The peer's random bytes end at its marker. They are taken as they arrive, each chunk
+        // looked at once, and nothing past the marker leaves the caller's buffer.
         let mut garbage = Vec::with_capacity(TERMINATOR);
         let mut handshake = loop {
             let prev = garbage.len();
@@ -153,7 +153,13 @@ impl Link {
                         return Err(Failure::Malformed);
                     }
                 }
-                Err(_) => return Err(Failure::Malformed),
+                // No marker in all a peer may send before it. Those bytes were read and looked
+                // at, so they count against the endpoint like any others.
+                Err(_) => {
+                    stream.consume(take);
+                    *budget -= take;
+                    return Err(Failure::Malformed);
+                }
             }
         };
 
@@ -315,5 +321,40 @@ impl FillBytes for Random {
             }
         }
         self.taken += 32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Tests may panic: that is how they fail.
+    #![allow(clippy::unwrap_used)]
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, duplex};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn random_bytes_without_a_marker_are_counted_to_the_last() {
+        let (ours, mut theirs) = duplex(1 << 16);
+        let peer = tokio::spawn(async move {
+            let mut key = [0u8; KEY];
+            theirs.read_exact(&mut key).await.unwrap();
+            theirs.write_all(&[0x42; KEY]).await.unwrap();
+            // As many bytes as a peer may send before its marker, in two parts, and no marker.
+            let noise = [0x77u8; MAX_GARBAGE + TERMINATOR];
+            let (first, rest) = noise.split_at(2000);
+            theirs.write_all(first).await.unwrap();
+            theirs.flush().await.unwrap();
+            tokio::task::yield_now().await;
+            theirs.write_all(rest).await.unwrap();
+            theirs
+        });
+        let mut budget = 10_000;
+        let mut stream = BufReader::new(ours);
+        let opened = Link::open_v2(&mut stream, *b"\xf9\xbe\xb4\xd9", &mut budget).await;
+        assert_eq!(opened.err(), Some(Failure::Malformed));
+        // What is left is what the second connection, on V1, may still read.
+        assert_eq!(budget, 10_000 - KEY - MAX_GARBAGE - TERMINATOR);
+        drop(peer.await.unwrap());
     }
 }
