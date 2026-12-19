@@ -116,8 +116,8 @@ impl Link {
             .map_err(|_| Failure::Local)?;
         write(stream, &version).await?;
 
-        // The peer's random bytes end at its marker. They are taken as they arrive, each chunk
-        // looked at once, and nothing past the marker leaves the caller's buffer.
+        // The peer's random bytes end at its marker. They are taken as they arrive, a chunk at a
+        // time, and nothing past the marker leaves the caller's buffer.
         let mut garbage = Vec::with_capacity(TERMINATOR);
         let mut handshake = loop {
             let prev = garbage.len();
@@ -340,21 +340,58 @@ mod tests {
             let mut key = [0u8; KEY];
             theirs.read_exact(&mut key).await.unwrap();
             theirs.write_all(&[0x42; KEY]).await.unwrap();
-            // As many bytes as a peer may send before its marker, in two parts, and no marker.
-            let noise = [0x77u8; MAX_GARBAGE + TERMINATOR];
-            let (first, rest) = noise.split_at(2000);
-            theirs.write_all(first).await.unwrap();
-            theirs.flush().await.unwrap();
-            tokio::task::yield_now().await;
-            theirs.write_all(rest).await.unwrap();
+            // As many bytes as a peer may send before its marker, and no marker.
+            theirs
+                .write_all(&[0x77u8; MAX_GARBAGE + TERMINATOR])
+                .await
+                .unwrap();
             theirs
         });
         let mut budget = 10_000;
-        let mut stream = BufReader::new(ours);
+        // They arrive over many reads, the last of them a short one.
+        let mut stream = BufReader::with_capacity(500, ours);
         let opened = Link::open_v2(&mut stream, *b"\xf9\xbe\xb4\xd9", &mut budget).await;
         assert_eq!(opened.err(), Some(Failure::Malformed));
         // What is left is what the second connection, on V1, may still read.
         assert_eq!(budget, 10_000 - KEY - MAX_GARBAGE - TERMINATOR);
         drop(peer.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_marker_split_across_reads_is_found_and_only_what_was_used_is_counted() {
+        let magic = *b"\xf9\xbe\xb4\xd9";
+        let (ours, mut theirs) = duplex(1 << 16);
+        let peer = tokio::spawn(async move {
+            let mut key = [0u8; KEY];
+            theirs.read_exact(&mut key).await.unwrap();
+            let mut random = Random::new().unwrap();
+            let handshake =
+                Handshake::<Initialized>::new_with_rng(magic, Role::Responder, &mut random, &SECP)
+                    .unwrap();
+            // Its key, random bytes, its marker and its first packet, then bytes of a later one.
+            let noise = [0x77u8; 300];
+            let mut reply = vec![0u8; Handshake::<Initialized>::send_key_len(Some(&noise))];
+            let handshake = handshake.send_key(Some(&noise), &mut reply).unwrap();
+            let handshake = handshake.receive_key(key).unwrap();
+            let mut version = vec![0u8; Handshake::send_version_len(None)];
+            let _ = handshake.send_version(&mut version, None).unwrap();
+            reply.extend_from_slice(&version);
+            let exchange = reply.len();
+            reply.extend_from_slice(&[0x55; 5]);
+            theirs.write_all(&reply).await.unwrap();
+            (theirs, exchange)
+        });
+        let mut budget = 10_000;
+        // Seven bytes a read: the 16-byte marker cannot come in one.
+        let mut stream = BufReader::with_capacity(7, ours);
+        let opened = Link::open_v2(&mut stream, magic, &mut budget).await;
+        assert!(matches!(opened, Ok(Link::V2(_))));
+        let (mut theirs, exchange) = peer.await.unwrap();
+        assert_eq!(budget, 10_000 - exchange);
+        // What follows the exchange is still there to read, from its first byte.
+        theirs.shutdown().await.unwrap();
+        let mut after = Vec::new();
+        stream.read_to_end(&mut after).await.unwrap();
+        assert_eq!(after, [0x55; 5]);
     }
 }
