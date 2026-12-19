@@ -907,14 +907,18 @@ async fn a_round_out_of_time_says_so_and_keeps_what_it_found() {
 async fn a_limit_shared_with_other_crawls_is_taken_before_a_visit_is_counted_or_opened() {
     let limit: &'static Semaphore = Box::leak(Box::new(Semaphore::new(1)));
     let services = [onion(1), onion(2), onion(3)];
+    // The seed tells of the Tor services first and an IPv4 node after them.
     let peers = || {
-        let mut peers = vec![(v4(1), node(&services))];
+        let mut told = services.to_vec();
+        told.push(v4(2));
+        let mut peers = vec![(v4(1), node(&told)), (v4(2), node(&[]))];
         peers.extend(services.map(|service| (service, node(&[]))));
         peers
     };
 
     // Another crawl holds the only place for the whole round. No Tor service is dialled or
-    // counted as tried, though the family has slots of its own, and IPv4 goes on beside it.
+    // counted as tried, though the family has slots of its own, and IPv4 goes on beside it:
+    // the node heard of with the services is reached while they wait.
     let held = limit.try_acquire().unwrap();
     let short = Limits {
         round: Duration::from_secs(60),
@@ -922,24 +926,25 @@ async fn a_limit_shared_with_other_crawls_is_taken_before_a_visit_is_counted_or_
     };
     let (round, lab) = run_with(Lab::new(peers()).sharing(limit), &[v4(1)], short).await;
     assert_eq!(round.ended, Ended::OutOfTime);
-    assert_eq!(reached(&round), [v4(1)].into());
+    assert_eq!(reached(&round), [v4(1), v4(2)].into());
     let tor = round.family(Family::OnionV3);
     assert!(tor.measured);
     assert_eq!((tor.known, tor.tried, tor.unfinished), (3, 0, 0));
-    assert_eq!(lab.dialled(), [v4(1)]);
+    assert_eq!(lab.dialled(), [v4(1), v4(2)]);
 
-    // With the place free the services are visited, one at a time, and the place is given back.
+    // With the place free the services are visited one at a time, beside the IPv4 node's one
+    // visit, and the place is given back.
     drop(held);
     let (round, lab) = run(Lab::new(peers()).sharing(limit), &[v4(1)]).await;
     assert_eq!(round.ended, Ended::Complete);
     let tor = round.family(Family::OnionV3);
     assert_eq!((tor.tried, tor.reached), (3, 3));
-    assert_eq!(lab.most_open.load(Ordering::SeqCst), 1);
+    assert_eq!(lab.most_open.load(Ordering::SeqCst), 2);
     assert_eq!(limit.available_permits(), 1);
 
-    // Without the shared limit the same three are open together: the limit is what held them.
+    // Without the shared limit all three are open together with it: the limit is what held them.
     let (_, lab) = run(Lab::new(peers()), &[v4(1)]).await;
-    assert_eq!(lab.most_open.load(Ordering::SeqCst), 3);
+    assert_eq!(lab.most_open.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test(start_paused = true)]
