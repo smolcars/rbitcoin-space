@@ -96,9 +96,7 @@ async fn schedule(ctx: &NetworkContext, store: &Store, chain: Chain) {
             // Asked after the wait, not before it: a round whose counts the store would refuse
             // is an hour of connections for nothing.
             match store.gate() {
-                Gate::Open => round(store, chain, node.as_ref())
-                    .await
-                    .map(Outcome::Kept),
+                Gate::Open => round(store, chain, node.as_ref()).await.map(Outcome::Kept),
                 Gate::Refused => Ok(Outcome::Refused),
                 Gate::Held | Gate::Waiting => Ok(Outcome::Waiting),
             }
@@ -297,11 +295,16 @@ async fn seeds(chain: &Chain, node: Option<&Rpc>) -> Result<Vec<Seed>, &'static 
 /// the rest of it is dropped here. The transport is the one the advertisement names, as for an
 /// address a round hears from a peer.
 fn dialable(book: AddressBook) -> Vec<Seed> {
-    book.into_endpoints()
-        .filter_map(|(socket, v2)| {
-            let first = if v2 { Transport::V2 } else { Transport::V1 };
-            Some((Endpoint::from_socket(socket)?, first))
-        })
+    // An IPv4 address and its IPv4-mapped form are one endpoint, V2 if either was advertised so.
+    let mut seeds = BTreeMap::new();
+    for (socket, v2) in book.into_endpoints() {
+        if let Some(endpoint) = Endpoint::from_socket(socket) {
+            *seeds.entry(endpoint).or_default() |= v2;
+        }
+    }
+    seeds
+        .into_iter()
+        .map(|(endpoint, v2)| (endpoint, if v2 { Transport::V2 } else { Transport::V1 }))
         .collect()
 }
 
@@ -510,12 +513,16 @@ mod tests {
         assert_eq!(report["latest"]["started"], 7);
         store.close().await;
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn only_what_may_be_dialled_is_taken_from_a_node_s_book() {
         let book = serde_json::from_value::<AddressBook>(serde_json::json!([
             {"network": "ipv4", "address": "8.8.8.8", "port": 18353, "services": 2057},
             {"network": "ipv6", "address": "2001:4860:4860::8888", "port": 18353, "services": 9},
             {"network": "ipv4", "address": "9.9.9.9", "port": 18353},
+            {"network": "ipv4", "address": "1.1.1.1", "port": 18353, "services": 9},
+            {"network": "ipv6", "address": "::ffff:1.1.1.1", "port": 18353, "services": 2057},
             {"network": "ipv4", "address": "8.8.4.4", "port": 443},
             {"network": "ipv4", "address": "192.168.1.9", "port": 18353},
             {"network": "ipv4", "address": "127.0.0.1", "port": 18353},
@@ -523,13 +530,14 @@ mod tests {
             {"network": "onion", "address": "hidden", "port": 18353},
         ]))
         .unwrap();
-        let mut taken = dialable(book);
-        taken.sort_unstable_by_key(|(endpoint, _)| *endpoint);
+        let taken = dialable(book);
         let public = |ip: &str| Endpoint::from_ip(ip.parse().unwrap(), 18353).unwrap();
         let mut expected = [
             (public("8.8.8.8"), Transport::V2),
             (public("2001:4860:4860::8888"), Transport::V1),
             (public("9.9.9.9"), Transport::V1),
+            // Named twice, once in each form: one endpoint, and V2 because one of them said so.
+            (public("1.1.1.1"), Transport::V2),
         ];
         expected.sort_unstable_by_key(|(endpoint, _)| *endpoint);
         assert_eq!(taken, expected);

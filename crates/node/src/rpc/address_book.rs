@@ -58,9 +58,10 @@ struct Entry {
     network: String,
     address: String,
     port: u16,
-    /// Absent from a node that does not say: the endpoint is then taken as speaking V1.
+    /// Only a hint of the transport to try first. Absent, or anything but a number, it says
+    /// nothing, and never costs the book its row.
     #[serde(default)]
-    services: u64,
+    services: serde_json::Value,
 }
 
 impl<'de> Deserialize<'de> for AddressBook {
@@ -92,7 +93,7 @@ impl<'de> Deserialize<'de> for AddressBook {
                         _ => return Err(A::Error::custom("invalid address book entry")),
                     };
                     *endpoints.entry(SocketAddr::new(ip, row.port)).or_default() |=
-                        row.services & P2P_V2 != 0;
+                        row.services.as_u64().is_some_and(|s| s & P2P_V2 != 0);
                 }
                 Ok(AddressBook(endpoints))
             }
@@ -122,5 +123,30 @@ mod tests {
         }
         let rows = vec![valid; MAX_ROWS + 1];
         assert!(serde_json::from_value::<AddressBook>(rows.into()).is_err());
+    }
+
+    #[test]
+    fn services_name_the_transport_and_unusable_ones_cost_no_row() {
+        let row = |last: u8, services: serde_json::Value| json!({"network":"ipv4","address":format!("192.0.2.{last}"),"port":18353,"services":services});
+        let book = serde_json::from_value::<AddressBook>(json!([
+            row(1, json!(2057)),
+            row(2, json!(9)),
+            row(3, json!(null)),
+            row(4, json!("0000000000000809")),
+            row(5, json!(-1)),
+            row(6, json!({"p2p_v2": true})),
+            {"network":"ipv4","address":"192.0.2.7","port":18353},
+            // The same endpoint heard twice is V2 if either row says so.
+            row(8, json!(1)),
+            row(8, json!(2048)),
+        ]))
+        .unwrap();
+        assert_eq!(book.counts(), (8, 0));
+        let mut v2: Vec<_> = book
+            .into_endpoints()
+            .filter_map(|(socket, v2)| v2.then_some(socket.to_string()))
+            .collect();
+        v2.sort();
+        assert_eq!(v2, ["192.0.2.1:18353", "192.0.2.8:18353"]);
     }
 }
