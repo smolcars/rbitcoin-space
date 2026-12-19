@@ -102,16 +102,17 @@ const SOCKS: u8 = 5;
 const NO_AUTHENTICATION: u8 = 0;
 const CONNECT: u8 = 1;
 const BY_NAME: u8 = 3;
-/// How long the Tor client has to say it is there, when a round asks before using it. A client
-/// busy with another round's services answers in seconds, not at once.
-const READY: Duration = Duration::from_secs(15);
 
 impl Tor {
+    /// How long the Tor client has to say it is there, when a round asks before using it. A
+    /// client busy with another round's services answers in seconds, not at once.
+    pub const READY: Duration = Duration::from_secs(15);
+
     /// Whether a Tor client answers at the proxy's address and will take a request from us. A
     /// round asks before it gives Tor services any slots, so a client that is down leaves the
     /// family unmeasured rather than failed.
     pub async fn ready(&self) -> bool {
-        timeout(READY, greet(self.proxy))
+        timeout(Self::READY, greet(self.proxy))
             .await
             .is_ok_and(|s| s.is_ok())
     }
@@ -130,10 +131,18 @@ async fn greet(proxy: SocketAddr) -> Result<TcpStream, Failure> {
 /// Asks the Tor client for a connection to the service called `name`. What comes back is the
 /// stream to the service itself: Tor carries the bytes and reads none of them.
 async fn through(tor: Tor, name: &str, port: u16) -> Result<TcpStream, Failure> {
-    // One limit over both steps. A client too busy to greet us in that time is our own trouble;
-    // one that greets us and then finds no service in it is the service's.
-    let by = Instant::now() + tor.connect;
-    let mut stream = timeout_at(by, greet(tor.proxy))
+    within(Instant::now() + tor.connect, greet(tor.proxy), name, port).await
+}
+
+/// One limit, `by`, over both steps. A client too busy to greet us in that time is our own
+/// trouble; one that greets us and then finds no service in it is the service's.
+async fn within<S: AsyncRead + AsyncWrite + Unpin>(
+    by: Instant,
+    greeted: impl Future<Output = Result<S, Failure>>,
+    name: &str,
+    port: u16,
+) -> Result<S, Failure> {
+    let mut stream = timeout_at(by, greeted)
         .await
         .map_err(|_| Failure::Local)??;
     match timeout_at(by, ask(&mut stream, name, port)).await {
@@ -184,28 +193,12 @@ async fn ask<S: AsyncRead + AsyncWrite + Unpin>(
         .read_exact(&mut head)
         .await
         .map_err(|_| Failure::Local)?;
-    let [version, reply, _, bound] = head;
-    if version != SOCKS {
+    let [version, reply, reserved, bound] = head;
+    if version != SOCKS || reserved != 0 {
         return Err(Failure::Local);
     }
-    match reply {
-        0 => {}
-        // Network unreachable, host unreachable, connection refused: Tor found no such service,
-        // or the service has nothing on this port. A general failure is Tor's answer to a key
-        // that is no service's at all, which peers are free to advertise.
-        1 | 3..=5 => return Err(Failure::Unreachable),
-        // Tor's own codes for a service (its proposal 304), which Arti always sends: no
-        // descriptor, a bad one, a failed introduction or rendezvous, a service that wants a
-        // key from its clients, or a name that is no service's.
-        0xf0..=0xf6 => return Err(Failure::Unreachable),
-        // "TTL expired" is how Tor says it gave up waiting for the service, and its own code
-        // for an introduction that timed out.
-        6 | 0xf7 => return Err(Failure::ConnectTimeout),
-        // A refusal by the client's own rules, or a code SOCKS does not have: the client's
-        // trouble, which says nothing of the service.
-        _ => return Err(Failure::Local),
-    }
-    // The address the client bound, which nothing uses.
+    // The address the client bound, which nothing uses. It is read before the reply is believed:
+    // only a whole, well-formed answer says anything of the service.
     let rest = match bound {
         1 => 4 + 2,
         4 => 16 + 2,
@@ -225,13 +218,30 @@ async fn ask<S: AsyncRead + AsyncWrite + Unpin>(
         .read_exact(skipped)
         .await
         .map_err(|_| Failure::Local)?;
-    Ok(())
+    match reply {
+        0 => Ok(()),
+        // Network unreachable, host unreachable, connection refused: Tor found no such service,
+        // or the service has nothing on this port. A general failure is Tor's answer to a key
+        // that is no service's at all, which peers are free to advertise.
+        1 | 3..=5 => Err(Failure::Unreachable),
+        // Tor's own codes for a service (its proposal 304), which Arti always sends: no
+        // descriptor, a bad one, a failed introduction or rendezvous, a service that wants a
+        // key from its clients, or a name that is no service's.
+        0xf0..=0xf6 => Err(Failure::Unreachable),
+        // "TTL expired" is how Tor says it gave up waiting for the service, and its own code
+        // for an introduction that timed out.
+        6 | 0xf7 => Err(Failure::ConnectTimeout),
+        // A refusal by the client's own rules, or a code SOCKS does not have: the client's
+        // trouble, which says nothing of the service.
+        _ => Err(Failure::Local),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
     use tokio::io::duplex;
+    use tokio::time::sleep;
 
     use super::*;
 
@@ -306,6 +316,61 @@ mod tests {
         assert_eq!(asked(&[5, 0, 0, 9, 0, 0], b"").await.0, Err(Failure::Local));
         assert_eq!(asked(&[5, 0, 0, 1, 0, 0], b"").await.0, Err(Failure::Local));
         assert_eq!(asked(&[5], b"").await.0, Err(Failure::Local));
+        // A refusal is believed only whole and well formed too: with an address form SOCKS does
+        // not have, cut short, or with its reserved byte set, it says nothing of the service.
+        assert_eq!(asked(&[5, 5, 0, 9], b"").await.0, Err(Failure::Local));
+        assert_eq!(asked(&[5, 4, 0, 1, 0, 0], b"").await.0, Err(Failure::Local));
+        let reserved: &[u8] = &[5, 4, 1, 1, 0, 0, 0, 0, 0, 0];
+        assert_eq!(asked(reserved, b"").await.0, Err(Failure::Local));
+        let reserved: &[u8] = &[5, 0, 1, 1, 0, 0, 0, 0, 0, 0];
+        assert_eq!(asked(reserved, b"").await.0, Err(Failure::Local));
+    }
+
+    /// A visit under one `limit` to a Tor client in memory that greets us after `greeting` and
+    /// then answers the request after `answer`, or never.
+    async fn timed(
+        limit: Duration,
+        greeting: Duration,
+        answer: Option<Duration>,
+    ) -> Result<(), Failure> {
+        let (mut ours, mut client) = duplex(1024);
+        let tor = tokio::spawn(async move {
+            let mut hello = [0u8; 3];
+            client.read_exact(&mut hello).await.unwrap();
+            sleep(greeting).await;
+            let _ = client.write_all(&[5, 0]).await;
+            let mut request = vec![0u8; 5 + NAME.len() + 2];
+            if client.read_exact(&mut request).await.is_err() {
+                return;
+            }
+            match answer {
+                Some(after) => sleep(after).await,
+                None => std::future::pending().await,
+            }
+            let _ = client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+        });
+        let greeted = async move {
+            agree(&mut ours).await?;
+            Ok(ours)
+        };
+        let outcome = within(Instant::now() + limit, greeted, NAME, 8333).await;
+        tor.abort();
+        outcome.map(|_| ())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_limit_covers_the_greeting_and_the_request_and_says_whose_the_delay_was() {
+        let (limit, s) = (Duration::from_secs(30), Duration::from_secs);
+        // A client too busy to greet us is our own trouble.
+        assert_eq!(timed(limit, s(31), Some(s(0))).await, Err(Failure::Local));
+        // One that greets us and never finds the service is the service's.
+        assert_eq!(timed(limit, s(1), None).await, Err(Failure::ConnectTimeout));
+        // The request has what the greeting left of the limit, and no more.
+        assert_eq!(timed(limit, s(25), Some(s(4))).await, Ok(()));
+        assert_eq!(
+            timed(limit, s(25), Some(s(6))).await,
+            Err(Failure::ConnectTimeout)
+        );
     }
 
     #[tokio::test]
@@ -334,7 +399,7 @@ mod tests {
         let service = Endpoint::onion_v3([7; 32], 8333).unwrap();
         assert_eq!(tcp.dial(service).await.err(), Some(Failure::Local));
         let tor = Tor {
-            proxy: "127.0.0.1:9050".parse().unwrap(),
+            proxy: SocketAddr::from(([127, 0, 0, 1], 0)),
             slots: 32,
             connect: Duration::from_secs(30),
         };

@@ -88,7 +88,7 @@ With [`{NET}_CRAWL_ENABLED=true`](CONFIG.md#network-observer) the server runs ro
 | Seeds | What the chain's DNS seeds answer at the start of each round. Testnet 5 has none, so its rounds start from the configured node's address book instead: one `getnodeaddresses` a round, of which only the addresses a round may dial are taken. No address is kept from one round to the next |
 | Connections | 512 open at once to IPv4 and 256 to IPv6, 100 new ones a second over every family, 5 s to open one |
 | IPv6 | Dialled only when the host's routing table has a route to an IPv6 seed. Otherwise the family is kept as unmeasured |
-| Tor | With [`CRAWL_TOR_PROXY`](CONFIG.md#network-observer) set, 48 services at once through that Tor client and 30 s to reach one. Each round first asks the client whether it is there (15 s): one that does not answer leaves the family unmeasured for that round and is logged as [`network_tor_unavailable`](LOGGING.md). Without the setting, counted as known and not dialled |
+| Tor | With [`CRAWL_TOR_PROXY`](CONFIG.md#network-observer) set, 48 services at once through that Tor client and 30 s to reach one. Each round first asks the client whether it is there, at each address its name resolves to (15 s in all): one that does not answer leaves the family unmeasured for that round and is logged as [`network_tor_unavailable`](LOGGING.md). Without the setting, counted as known and not dialled |
 | Round | At most 1,000,000 endpoints heard of and two hours. A round cut off by time is kept and marked incomplete |
 | Our name | `/rbitcoin.space:<version>/` as the user agent, so a node's operator can tell who called |
 
@@ -152,11 +152,11 @@ On mainnet the Tor client is the limit, and a round that asks too much of it cou
 | C Tor, 32 | 1,921 | 76.3% | 0.8% | 33 to 42% |
 | C Tor, 48 | 2,607 | 75.3% | 0.6% | 63 to 100% |
 | C Tor, 64 | 2,424 | 74.5% | 2.1% | 100% |
-| C Tor closing circuits after a minute, 64 | 3,892 | 73.5% | 0.7% | 62 to 80% |
-| C Tor closing circuits after a minute, 96 | 4,374 | 74.2% | 1.6% | 85 to 100% |
+| C Tor with `MaxCircuitDirtiness 60`, 64 | 3,892 | 73.5% | 0.7% | 62 to 80% |
+| C Tor with `MaxCircuitDirtiness 60`, 96 | 4,374 | 74.2% | 1.6% | 85 to 100% |
 | Arti 2.5.1, 64 | 4,612 | 65.4% | 0.5% | 14 to 19%, over several threads |
 | Arti 2.5.1, 128 | 8,472 | 69.4% | 0.6% | 33 to 42%, over several threads |
 
-C Tor's load grows with the circuits it holds open, and by default it holds each for ten minutes after a visit that will never come back. Closing them after one (`MaxCircuitDirtiness 60`, which [`compose.crawl.yml`](../deploy/compose.crawl.yml) sets) lets it carry about twice the visits. Past its one core it falls behind: services that would have answered time out, and it visits fewer in the same time, not more. Hence 48 at once in the server.
+C Tor's load grows with the circuits it holds open. By default it keeps a circuit for reuse until ten minutes after its last use, and a round never comes back to a service. With that limit at one minute (`MaxCircuitDirtiness 60`, which [`compose.crawl.yml`](../deploy/compose.crawl.yml) sets) it retires them sooner and carries about twice the visits. Past its one core it falls behind: services that would have answered time out, and it visits fewer in the same time, not more. Hence 48 at once in the server.
 
 Arti carries several times the visits with CPU to spare, and answers in Tor's own codes, which the dialer reads. It found fewer of the same services, though: of the first 2,500 connections asked for, 76% opened through Arti in each of two runs, against 81% and 82% through C Tor. Its memory grew by about 65 MB a minute at 128 at once, to 666 MB after ten minutes. So the compose file runs C Tor.

@@ -58,9 +58,15 @@ async fn main() {
         slots: std::env::var("TOR_SLOTS").map_or(48, |n| n.parse().unwrap()),
         connect: Duration::from_secs(30),
     });
-    if let Some(tor) = tor {
-        println!("Tor client ready: {}", tor.ready().await);
-    }
+    // As the server does: a client that does not answer leaves Tor services untried.
+    let tor = match tor {
+        Some(tor) if tor.ready().await => Some(tor),
+        Some(_) => {
+            println!("no Tor client answers at TOR_PROXY: Tor services are left untried");
+            None
+        }
+        None => None,
+    };
     let dial = Arc::new(Tcp {
         connect: Duration::from_secs(5),
         ipv4: connections as usize,

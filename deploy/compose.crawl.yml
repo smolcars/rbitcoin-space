@@ -13,12 +13,13 @@ services:
     command:
       - --DataDirectory
       - /var/lib/tor
-      # A client only. The port is open to this compose network, which is the node and the
-      # server, and is not published on the host: Tor warns of the wide address at start.
+      # A client only, and for Tor services only: it refuses any other destination. The port is
+      # published nowhere. This compose network (the node and the server) and the Docker host
+      # itself can reach it, which is why Tor warns of the wide address at start.
       - --SocksPort
-      - 0.0.0.0:9050
-      # A round visits each service once, so a circuit is of no use a minute after its visit.
-      # Tor keeps one for ten by default, and the thousands left open cost it its one core
+      - 0.0.0.0:9050 OnionTrafficOnly
+      # A round visits each service once, so Tor may retire a circuit a minute after its last
+      # use. By default it keeps one for ten, and the thousands left open cost it its one core
       # (docs/OBSERVER.md).
       - --MaxCircuitDirtiness
       - "60"

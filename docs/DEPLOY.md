@@ -904,16 +904,18 @@ A round visits the network's Tor services only through a Tor client you run. Wit
    docker compose -f compose.yml -f compose.crawl.yml up -d
    ```
 
-   With the tunnel, the proxy or the onion service, put this file's `-f` after theirs, here and in every later command. It runs the image of the [onion service](#as-a-tor-onion-service) as a client, in a container of its own: a round's load stays off the Tor that serves the site, and this one holds no key. Its SOCKS port is open to the compose network only.
+   With the tunnel, the proxy or the onion service, put this file's `-f` after theirs, here and in every later command. It runs the image of the [onion service](#as-a-tor-onion-service) as a client, in a container of its own: a round's load stays off the Tor that serves the site, and this one holds no key. Its SOCKS port is published nowhere, takes no password, and carries connections to Tor services only (`OnionTrafficOnly`). The compose network can reach it, and so can any process on the Docker host.
 
-3. Check after the next round, which starts a minute after the server does:
+3. Check after the next round. The first starts a minute after the server does; with a round already stored, the next starts six hours after that one did.
 
    ```sh
    curl -s http://127.0.0.1:8080/app/nodes/public | jq '.latest.families.onion.measured'      # true
    docker compose -f compose.yml -f compose.crawl.yml logs server | grep network_tor_unavailable   # nothing
    ```
 
-The client is C Tor, with one setting of its own: it closes a circuit a minute after its use, not ten, because a round visits each service once. What a mainnet round costs it, and why the server visits 48 services at once and no more, is [measured](OBSERVER.md#through-tor). Tor logs a warning for each advertised key that is no valid service's, without the name; they are peers' inventions and not a fault.
+   Behind the tunnel or a proxy in a container the server's port is not published: ask the site's own address, `https://explorer.example.com/app/nodes/public`.
+
+The client is C Tor, with one setting of its own for this load. That setting, what a mainnet round costs the client, and how many services the server visits at once are [measured](OBSERVER.md#through-tor). Tor logs a warning for each advertised key that is no valid service's, without the name; they are peers' inventions and not a fault.
 
 A Tor client you already run works as well, C Tor or Arti: point `CRAWL_TOR_PROXY` at its SOCKS port, which must be reachable from the server and take requests without a password. A round is a heavy load for one client, so do not share the one your node or your onion service depends on. **Never publish a SOCKS port beyond the host:** anyone who reaches it can use your Tor client as theirs.
 

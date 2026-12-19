@@ -391,24 +391,33 @@ async fn round(
 /// The operator's Tor client at `proxy`, if it answers. The name is looked up each round: beside
 /// the server in a compose file, the client's address is whatever the last restart gave it.
 async fn tor(proxy: &str) -> Result<Tor, &'static str> {
-    let resolved = timeout(CONNECT, lookup_host(proxy)).await;
-    let Some(proxy) = resolved
-        .ok()
-        .and_then(Result::ok)
-        .and_then(|mut found| found.next())
-    else {
+    let Ok(Ok(found)) = timeout(CONNECT, lookup_host(proxy)).await else {
         return Err("resolve");
     };
-    let tor = Tor {
-        proxy,
-        slots: ONION,
-        connect: TOR_CONNECT,
-    };
-    if tor.ready().await {
-        Ok(tor)
-    } else {
-        Err("no_answer")
+    let found: Vec<SocketAddr> = found.collect();
+    if found.is_empty() {
+        return Err("resolve");
     }
+    answering(found).await.ok_or("no_answer")
+}
+
+/// The first of the client's addresses that answers as a Tor client, within one limit for them
+/// all. A name can resolve to an IPv6 and an IPv4 address where the client listens on one.
+async fn answering(addresses: Vec<SocketAddr>) -> Option<Tor> {
+    let first = async {
+        for proxy in addresses {
+            let tor = Tor {
+                proxy,
+                slots: ONION,
+                connect: TOR_CONNECT,
+            };
+            if tor.ready().await {
+                return Some(tor);
+            }
+        }
+        None
+    };
+    timeout(Tor::READY, first).await.ok().flatten()
 }
 
 /// Whether this host has a route to `to`, asked of its routing table: connecting a UDP socket
@@ -607,6 +616,19 @@ mod tests {
             let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         });
         assert_eq!(tor(&other.to_string()).await.err(), Some("no_answer"));
+
+        // A name with two addresses where the client listens at the second: it is found there.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hello = [0u8; 3];
+            stream.read_exact(&mut hello).await.unwrap();
+            stream.write_all(&[5, 0]).await.unwrap();
+        });
+        let found = answering(vec![proxy, second]).await.unwrap();
+        assert_eq!(found.proxy, second);
+        assert_eq!(answering(vec![proxy, other]).await.map(|t| t.proxy), None);
     }
 
     #[test]
