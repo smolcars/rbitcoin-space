@@ -13,7 +13,7 @@ use engine::store::{Gate, Store};
 use logging::events::{NetworkRoundFailed, NetworkRoundFinished};
 use observer::{Chain, Ended, FamilyCount, Limits, Tcp, Timing, Transport};
 use tokio::net::UdpSocket;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, sleep_until};
 
 use super::{ranked_versions, software, software_label};
 use crate::NetworkContext;
@@ -45,21 +45,21 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
     let mut failures = 0u32;
     sleep(WARM_UP).await;
     loop {
-        match table.store.gate() {
-            Gate::Open => {}
-            Gate::Refused => return,
-            Gate::Held | Gate::Waiting => {
-                sleep(Duration::from_secs(2)).await;
-                continue;
-            }
-        }
         let kept = async {
             let last = rounds::latest(&table.store).await.map_err(|e| e.label())?;
             due(last, unix_now()).await;
-            round(&table.store, chain).await
+            // Asked after the wait, not before it: a round whose counts the store would refuse
+            // is an hour of connections for nothing.
+            match table.store.gate() {
+                Gate::Open => round(&table.store, chain).await.map(Some),
+                Gate::Refused => Err("refused"),
+                Gate::Held | Gate::Waiting => Ok(None),
+            }
         };
         match kept.await {
-            Ok(round) => {
+            Ok(None) => sleep(Duration::from_secs(2)).await,
+            Err("refused") => return,
+            Ok(Some(round)) => {
                 failures = 0;
                 logging::emit(&NetworkRoundFinished {
                     network,
@@ -68,6 +68,9 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
                     reached: round.reached,
                     v2: round.v2,
                 });
+                // By this process's own clock, which no correction of the wall clock moves: the
+                // stored time alone would start a round at once after the clock jumped ahead.
+                sleep_until(round.began + Duration::from_secs(INTERVAL)).await;
             }
             Err(error) => {
                 failures = failures.saturating_add(1);
@@ -86,8 +89,9 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
     }
 }
 
-/// Waits until a round is due: [`INTERVAL`] after the last one kept began. A restart does not
-/// start a round early, and a server that was down does not run the ones it missed.
+/// Waits until a round is due by the stored time: [`INTERVAL`] after the last one kept began. A
+/// restart does not start a round early, and a server that was down does not run the ones it
+/// missed.
 async fn due(last: Option<u64>, now: u64) {
     let wait = last.map_or(0, |last| last.saturating_add(INTERVAL).saturating_sub(now));
     // A clock set back must not put the next round further away than one interval.
@@ -96,6 +100,7 @@ async fn due(last: Option<u64>, now: u64) {
 
 /// What is logged of a round.
 struct Kept {
+    began: Instant,
     seconds: u32,
     complete: bool,
     reached: u32,
@@ -128,9 +133,9 @@ async fn round(store: &Store, chain: Chain) -> Result<Kept, &'static str> {
         timing: Timing::default(),
         user_agent: USER_AGENT.into(),
     };
-    let (started, clock) = (unix_now(), Instant::now());
+    let (started, began) = (unix_now(), Instant::now());
     let found = observer::crawl(chain, seeds, dial, &limits).await;
-    let seconds = clock.elapsed().as_secs();
+    let seconds = began.elapsed().as_secs();
     // Tens of thousands of user agents to read: off the async workers. The sightings, the only
     // place a round's addresses are, are dropped there.
     let round = tokio::task::spawn_blocking(move || counts(started, seconds, &found))
@@ -141,6 +146,7 @@ async fn round(store: &Store, chain: Chain) -> Result<Kept, &'static str> {
         return Err("nothing_reached");
     }
     let kept = Kept {
+        began,
         seconds: round.seconds,
         complete: round.complete,
         reached: round.reached,

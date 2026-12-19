@@ -80,7 +80,7 @@ With [`{NET}_CRAWL_ENABLED=true`](CONFIG.md#network-observer) the server runs ro
 
 | | |
 |---|---|
-| When | The first round a minute after start, then one every six hours, counted from the start of the last round kept. A restart does not bring a round forward, and rounds missed while the server was down are not made up |
+| When | The first round a minute after start, then one every six hours, counted from the start of the last round kept. A restart does not bring a round forward, rounds missed while the server was down are not made up, and no round starts while the store is not accepting writes ([`STORE.md`](STORE.md#chain)) |
 | Seeds | What the chain's DNS seeds answer at the start of each round. No address is kept from one round to the next |
 | Connections | 512 open at once to IPv4 and 256 to IPv6, 100 new ones a second over both, 5 s to open one |
 | IPv6 | Dialled only when the host's routing table has a route to an IPv6 seed. Otherwise the family is kept as unmeasured |
