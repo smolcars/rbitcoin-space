@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::Failure;
@@ -20,6 +21,13 @@ pub trait Dial: Send + Sync + 'static {
     /// Connections of `family` open at once. Zero means this dialer cannot reach the family: its
     /// endpoints are counted as known and never tried.
     fn slots(&self, family: Family) -> usize;
+
+    /// A limit on `family`'s open connections that this dialer shares with other crawls, beside
+    /// its own slots: a server's rounds all go through one Tor client. A visit takes its place
+    /// there before it is counted or its connection opened, and keeps it until it ends.
+    fn shared(&self, _family: Family) -> Option<&'static Semaphore> {
+        None
+    }
 
     /// Opens a connection to `endpoint`, within a time limit of the dialer's own.
     fn dial(
@@ -50,6 +58,9 @@ pub struct Tor {
     /// How long Tor has to reach a service: finding it and meeting it takes several relays'
     /// time, so this is longer than a TCP connection's.
     pub connect: Duration,
+    /// The limit on connections through this client over every crawl that uses it, where more
+    /// than one does. `slots` bounds one crawl; this bounds them together.
+    pub shared: Option<&'static Semaphore>,
 }
 
 impl Dial for Tcp {
@@ -60,6 +71,13 @@ impl Dial for Tcp {
             Family::Ipv4 => self.ipv4,
             Family::Ipv6 => self.ipv6,
             Family::OnionV3 => self.tor.map_or(0, |tor| tor.slots),
+        }
+    }
+
+    fn shared(&self, family: Family) -> Option<&'static Semaphore> {
+        match family {
+            Family::Ipv4 | Family::Ipv6 => None,
+            Family::OnionV3 => self.tor.and_then(|tor| tor.shared),
         }
     }
 
@@ -433,6 +451,7 @@ mod tests {
             proxy: SocketAddr::from(([127, 0, 0, 1], 0)),
             slots: 32,
             connect: Duration::from_secs(30),
+            shared: None,
         };
         assert_eq!(
             Tcp {

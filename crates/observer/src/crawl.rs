@@ -218,10 +218,23 @@ pub async fn crawl<D: Dial>(
                 let Some(waiting) = next.and_then(|family| frontier.take(family)) else {
                     continue;
                 };
+                // The turn passes only at a tick: a pass of the loop that joins a finished
+                // visit must not cost a family its place.
+                turn = waiting.endpoint.family().index() + 1;
+                // A family whose limit is shared with other crawls needs a place there too. With
+                // none free the endpoint goes back, uncounted and undialled, and is asked for
+                // again at a later tick, after the other families' turn.
+                let place = match dial.shared(waiting.endpoint.family()) {
+                    Some(limit) => match limit.try_acquire() {
+                        Ok(place) => Some(place),
+                        Err(_) => {
+                            frontier.again(waiting);
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
                 let Waiting { endpoint, seeded, transport, first, mut budget } = waiting;
-                // The turn passes only when a dial is made: a pass of the loop that joins a
-                // finished visit must not cost a family its place.
-                turn = endpoint.family().index() + 1;
                 // An endpoint is tried once, however many connections that takes.
                 if let (None, Some(count)) = (first, round.families.get_mut(endpoint.family().index())) {
                     count.tried += 1;
@@ -229,6 +242,8 @@ pub async fn crawl<D: Dial>(
                 let (dial, timing) = (Arc::clone(&dial), limits.timing);
                 let user_agent = limits.user_agent.clone();
                 let handle = visits.spawn(async move {
+                    // Kept until the visit is over, connection and all.
+                    let _place = place;
                     let outcome = async {
                         let stream = dial.dial(endpoint).await?;
                         session::observe(stream, &chain, &user_agent, &timing, transport, &mut budget).await
@@ -409,7 +424,8 @@ impl Frontier {
         }
     }
 
-    /// Puts an endpoint back for its second connection, ahead of those not yet tried.
+    /// Puts an endpoint back at the front of its queue: for its second connection, ahead of
+    /// those not yet tried, or because a shared limit had no place for it yet.
     fn again(&mut self, waiting: Waiting) {
         if let Some(queue) = self.queues.get_mut(waiting.endpoint.family().index()) {
             queue.push_front(waiting);

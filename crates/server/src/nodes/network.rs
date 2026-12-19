@@ -2,11 +2,8 @@
 //! connect to, taken by going to them. Only counts are kept. No address a round hears of or
 //! reaches is written to disk or to the log, and none outlives its round in memory.
 use std::collections::{BTreeMap, HashMap};
-use std::io;
 use std::net::{Ipv6Addr, SocketAddr};
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::extract::{Request, State};
@@ -19,13 +16,10 @@ use engine::peers::rounds::{self, Failed, Families, Family};
 use engine::store::{Gate, Store};
 use logging::events::{NetworkRoundFailed, NetworkRoundFinished, NetworkTorUnavailable};
 use node::rpc::{self, AddressBook, Reached, Rpc};
-use observer::{
-    Chain, Dial, Ended, Endpoint, Failure, FamilyCount, Limits, Tcp, Timing, Tor, Transport,
-};
+use observer::{Chain, Ended, Endpoint, FamilyCount, Limits, Tcp, Timing, Tor, Transport};
 use serde::Serialize;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpStream, UdpSocket, lookup_host};
-use tokio::sync::{Notify, Semaphore, SemaphorePermit};
+use tokio::net::{UdpSocket, lookup_host};
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
@@ -364,14 +358,11 @@ async fn round(
         },
         None => None,
     };
-    let dial = Arc::new(Shared {
-        tcp: Tcp {
-            connect: CONNECT,
-            ipv4: IPV4,
-            ipv6,
-            tor,
-        },
-        tor: &TOR,
+    let dial = Arc::new(Tcp {
+        connect: CONNECT,
+        ipv4: IPV4,
+        ipv6,
+        tor,
     });
     let limits = Limits {
         max_candidates: MAX_CANDIDATES,
@@ -412,68 +403,6 @@ async fn round(
     Ok(kept)
 }
 
-/// A round's dialer: plain TCP, and Tor within the limit that every network's round shares.
-struct Shared {
-    tcp: Tcp,
-    tor: &'static Semaphore,
-}
-
-/// A connection and, to a Tor service, its place in the shared limit, kept until the visit ends.
-struct Visit {
-    stream: TcpStream,
-    _place: Option<SemaphorePermit<'static>>,
-}
-
-impl Dial for Shared {
-    type Stream = Visit;
-
-    fn slots(&self, family: observer::Family) -> usize {
-        self.tcp.slots(family)
-    }
-
-    async fn dial(&self, endpoint: Endpoint) -> Result<Visit, Failure> {
-        let place = match endpoint.family() {
-            observer::Family::OnionV3 => {
-                Some(self.tor.acquire().await.map_err(|_| Failure::Local)?)
-            }
-            observer::Family::Ipv4 | observer::Family::Ipv6 => None,
-        };
-        let stream = self.tcp.dial(endpoint).await?;
-        Ok(Visit {
-            stream,
-            _place: place,
-        })
-    }
-}
-
-impl AsyncRead for Visit {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for Visit {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
-    }
-}
-
 /// The operator's Tor client at `proxy`, if it answers. The name is looked up each round: beside
 /// the server in a compose file, the client's address is whatever the last restart gave it.
 async fn tor(proxy: &str) -> Result<Tor, &'static str> {
@@ -497,6 +426,7 @@ async fn answering(addresses: Vec<SocketAddr>) -> Option<Tor> {
             proxy,
             slots: ONION,
             connect: TOR_CONNECT,
+            shared: Some(&TOR),
         };
         asked.spawn(async move { tor.ready().await.then_some(tor) });
     }
@@ -675,58 +605,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_round_s_tor_visits_share_one_limit() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        // A Tor client that reaches every service asked for and keeps each connection open.
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let proxy = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                tokio::spawn(async move {
-                    let mut hello = [0u8; 3];
-                    stream.read_exact(&mut hello).await.unwrap();
-                    stream.write_all(&[5, 0]).await.unwrap();
-                    let mut request = [0u8; 5 + 62 + 2];
-                    stream.read_exact(&mut request).await.unwrap();
-                    let reached = [5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-                    stream.write_all(&reached).await.unwrap();
-                    let _ = stream.read_to_end(&mut Vec::new()).await;
-                });
-            }
-        });
-        // Two networks' rounds, each with slots of its own, and one place between them.
-        let limit: &'static Semaphore = Box::leak(Box::new(Semaphore::new(1)));
-        let round = || Shared {
-            tcp: Tcp {
-                connect: CONNECT,
-                ipv4: IPV4,
-                ipv6: 0,
-                tor: Some(Tor {
-                    proxy,
-                    slots: ONION,
-                    connect: TOR_CONNECT,
-                }),
-            },
-            tor: limit,
-        };
-        let (one, other) = (round(), round());
-        assert_eq!(other.slots(observer::Family::OnionV3), ONION);
-        let service = |key| Endpoint::onion_v3([key; 32], 8333).unwrap();
-
-        let first = one.dial(service(1)).await.ok().unwrap();
-        // The other round's visit waits for the place, however many slots that round has.
-        let mut second = Box::pin(other.dial(service(2)));
-        let waiting = timeout(Duration::from_millis(200), &mut second).await;
-        assert!(waiting.is_err());
-        // It goes on once the first visit is over.
-        drop(first);
-        let second = timeout(Duration::from_secs(5), second).await.unwrap();
-        assert!(second.is_ok());
-    }
-
-    #[tokio::test]
     async fn tor_services_get_slots_only_from_a_tor_client_that_answers() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
@@ -743,6 +621,8 @@ mod tests {
         });
         let found = tor(&proxy.to_string()).await.unwrap();
         assert_eq!((found.proxy, found.slots), (proxy, ONION));
+        // Every network's round is handed the one limit.
+        assert!(found.shared.is_some_and(|limit| std::ptr::eq(limit, &TOR)));
         assert_eq!(client.await.unwrap(), [5, 1, 0]);
 
         // The listener is gone: nothing answers at its port now.

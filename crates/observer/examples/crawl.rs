@@ -57,6 +57,7 @@ async fn main() {
         proxy: proxy.parse().expect("TOR_PROXY is an address and a port"),
         slots: std::env::var("TOR_SLOTS").map_or(48, |n| n.parse().unwrap()),
         connect: Duration::from_secs(30),
+        shared: None,
     });
     // As the server does: a client that does not answer leaves Tor services untried.
     let tor = match tor {

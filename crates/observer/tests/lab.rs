@@ -37,6 +37,7 @@ use observer::{
 use tokio::io::{
     AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, duplex,
 };
+use tokio::sync::Semaphore;
 
 const CHAIN: Chain = Chain::SIGNET;
 
@@ -134,6 +135,8 @@ struct Lab {
     dialled: Mutex<Vec<Endpoint>>,
     open: Arc<AtomicUsize>,
     most_open: AtomicUsize,
+    /// A limit on Tor connections that other crawls share, as a server's rounds share a client.
+    shared: Option<&'static Semaphore>,
     /// What each peer was sent, by command, for the tests that check our side of the handshake.
     heard: Arc<Mutex<Vec<(Endpoint, String)>>>,
 }
@@ -146,12 +149,18 @@ impl Lab {
             dialled: Mutex::default(),
             open: Arc::default(),
             most_open: AtomicUsize::new(0),
+            shared: None,
             heard: Arc::default(),
         }
     }
 
     fn slots(mut self, ipv4: usize, ipv6: usize, onion: usize) -> Lab {
         self.slots = [ipv4, ipv6, onion];
+        self
+    }
+
+    fn sharing(mut self, limit: &'static Semaphore) -> Lab {
+        self.shared = Some(limit);
         self
     }
 
@@ -178,6 +187,10 @@ impl Dial for Lab {
             Family::Ipv6 => self.slots[1],
             Family::OnionV3 => self.slots[2],
         }
+    }
+
+    fn shared(&self, family: Family) -> Option<&'static Semaphore> {
+        self.shared.filter(|_| family == Family::OnionV3)
     }
 
     async fn dial(&self, endpoint: Endpoint) -> Result<Counted, Failure> {
@@ -888,6 +901,45 @@ async fn a_round_out_of_time_says_so_and_keeps_what_it_found() {
     // Returning dropped the visits still open.
     tokio::task::yield_now().await;
     assert_eq!(lab.open.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_limit_shared_with_other_crawls_is_taken_before_a_visit_is_counted_or_opened() {
+    let limit: &'static Semaphore = Box::leak(Box::new(Semaphore::new(1)));
+    let services = [onion(1), onion(2), onion(3)];
+    let peers = || {
+        let mut peers = vec![(v4(1), node(&services))];
+        peers.extend(services.map(|service| (service, node(&[]))));
+        peers
+    };
+
+    // Another crawl holds the only place for the whole round. No Tor service is dialled or
+    // counted as tried, though the family has slots of its own, and IPv4 goes on beside it.
+    let held = limit.try_acquire().unwrap();
+    let short = Limits {
+        round: Duration::from_secs(60),
+        ..limits()
+    };
+    let (round, lab) = run_with(Lab::new(peers()).sharing(limit), &[v4(1)], short).await;
+    assert_eq!(round.ended, Ended::OutOfTime);
+    assert_eq!(reached(&round), [v4(1)].into());
+    let tor = round.family(Family::OnionV3);
+    assert!(tor.measured);
+    assert_eq!((tor.known, tor.tried, tor.unfinished), (3, 0, 0));
+    assert_eq!(lab.dialled(), [v4(1)]);
+
+    // With the place free the services are visited, one at a time, and the place is given back.
+    drop(held);
+    let (round, lab) = run(Lab::new(peers()).sharing(limit), &[v4(1)]).await;
+    assert_eq!(round.ended, Ended::Complete);
+    let tor = round.family(Family::OnionV3);
+    assert_eq!((tor.tried, tor.reached), (3, 3));
+    assert_eq!(lab.most_open.load(Ordering::SeqCst), 1);
+    assert_eq!(limit.available_permits(), 1);
+
+    // Without the shared limit the same three are open together: the limit is what held them.
+    let (_, lab) = run(Lab::new(peers()), &[v4(1)]).await;
+    assert_eq!(lab.most_open.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test(start_paused = true)]

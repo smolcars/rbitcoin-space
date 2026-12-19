@@ -63,7 +63,7 @@ Peers choose what they advertise, so each address is a stranger asking us to con
 | Ports of one address | 8 a round (`MAX_PORTS`) beside the chain's default port, so a peer cannot point us at every port of someone else's machine, nor hide a node behind ports named first |
 | Addresses taken from one peer | 2,000 (`MAX_LEARNED`): a full answer is 1,000 |
 | Endpoints heard of in a round | `Limits::max_candidates`. Past it new addresses are dropped and the round reports `truncated` |
-| Connections open at once | `Dial::slots`, for each family on its own |
+| Connections open at once | `Dial::slots`, for each family on its own. A family can also have a limit it shares with other crawls (`Dial::shared`): a visit takes its place there before it is counted or opened, and a crawl with no place waits its turn without holding up its other families |
 | New connections a second | `Limits::dials_per_second`, second connections included |
 | Bytes read from one endpoint | 4 MiB a round over its connections, and 1 MiB a message |
 | Time | `Timing` bounds each part of a visit, our own writes included, so a peer that stops reading cannot hold one open. `Limits::round` bounds the whole round |
