@@ -1303,74 +1303,56 @@ fn unix_now_u32() -> u32 {
 }
 
 #[tokio::test(start_paused = true)]
-async fn freshest_advertisements_are_visited_first() {
+async fn addresses_seen_lately_are_visited_before_the_rest_each_in_the_order_heard() {
     let now = unix_now_u32();
-    let lab = Lab::new([
-        (
-            v4(1),
-            Peer {
-                knows: vec![
-                    Advert::Timed(v4(2), now - 30 * 3600),
-                    Advert::Timed(v4(3), now - 2 * 3600),
-                    Advert::Timed(v4(4), now - 10 * 3600),
-                ],
-                ..node(&[])
-            },
-        ),
-        (v4(2), node(&[])),
-        (v4(3), node(&[])),
-        (v4(4), node(&[])),
-    ])
-    .slots(1, 0, 0);
-    let (round, lab) = run(lab, &[v4(1)]).await;
+    let (hour, day) = (3600, 24 * 3600);
+    // One connection at a time, so the order of the dials is the order of the queue.
+    let told = |knows: Vec<Advert>| {
+        let nodes = (2..=5).map(|n| (v4(n), node(&[])));
+        let seed = Peer { knows, ..node(&[]) };
+        Lab::new(std::iter::once((v4(1), seed)).chain(nodes)).slots(1, 0, 0)
+    };
 
+    // Seen three days ago, an hour ago, last week and yesterday: the two of the last two days
+    // go first, in the order they were told and not by which is fresher.
+    let lab = told(vec![
+        Advert::Timed(v4(2), now - 3 * day),
+        Advert::Timed(v4(3), now - day),
+        Advert::Timed(v4(4), now - 7 * day),
+        Advert::Timed(v4(5), now - hour),
+    ]);
+    let (round, lab) = run(lab, &[v4(1)]).await;
     assert_eq!(round.ended, Ended::Complete);
-    assert_eq!(lab.dialled(), [v4(1), v4(3), v4(4), v4(2)]);
+    assert_eq!(lab.dialled(), [v4(1), v4(3), v4(5), v4(2), v4(4)]);
+    // Every one of them is visited, whatever its date.
+    assert_eq!(round.family(Family::Ipv4).reached, 5);
+
+    // A date far ahead of our clock is no date: it waits with the rest. One a few minutes
+    // ahead is a clock that differs from ours.
+    let lab = told(vec![
+        Advert::Timed(v4(2), u32::MAX),
+        Advert::Timed(v4(3), now + day),
+        Advert::Timed(v4(4), now + 300),
+        Advert::Timed(v4(5), now - hour),
+    ]);
+    let (_, lab) = run(lab, &[v4(1)]).await;
+    assert_eq!(lab.dialled(), [v4(1), v4(4), v4(5), v4(2), v4(3)]);
 }
 
 #[tokio::test(start_paused = true)]
-async fn future_dated_advertisements_cannot_jump_ahead_of_recent_ones() {
+async fn an_advertisement_is_dated_against_the_clock_as_the_round_goes_on() {
     let now = unix_now_u32();
-    // A peer sets far-future timestamps on v4(2); it is still dialled, but after honest recent
-    // advertisements rather than jumping to the front of the queue.
-    let lab = Lab::new([
-        (
-            v4(1),
-            Peer {
-                knows: vec![
-                    Advert::Timed(v4(2), u32::MAX),
-                    Advert::Timed(v4(3), now - 3600),
-                    Advert::Timed(v4(4), now - 7200),
-                ],
-                ..node(&[])
-            },
-        ),
-        (v4(2), node(&[])),
-        (v4(3), node(&[])),
-        (v4(4), node(&[])),
-    ])
-    .slots(1, 0, 0);
-    let (round, lab) = run(lab, &[v4(1)]).await;
-
-    assert_eq!(round.ended, Ended::Complete);
-    assert_eq!(lab.dialled(), [v4(1), v4(3), v4(4), v4(2)]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn honest_mid_round_advertisements_are_not_demoted_as_future() {
-    let now = unix_now_u32();
-    // Seed v4(1) returns three addresses (under AN_ANSWER), so its visit completes after
-    // `timing.addresses` (15 minutes on the paused clock). At minute 15, v4(2) advertised with
-    // `now + 900` is current, not far-future, so it still goes ahead of older v4(3), while
-    // far-future v4(4) still goes last.
+    // The seed gives three addresses, too few to be its whole answer, so its visit ends when
+    // the wait for addresses does: fifteen minutes into the round here. A node seen fourteen
+    // minutes after the round began was seen lately by then, and is not a date ahead of ours.
     let lab = Lab::new([
         (
             v4(1),
             Peer {
                 knows: vec![
                     Advert::Timed(v4(4), u32::MAX),
-                    Advert::Timed(v4(3), now),
-                    Advert::Timed(v4(2), now + 900),
+                    Advert::Timed(v4(3), now - 3 * 24 * 3600),
+                    Advert::Timed(v4(2), now + 840),
                 ],
                 ..node(&[])
             },
@@ -1391,5 +1373,5 @@ async fn honest_mid_round_advertisements_are_not_demoted_as_future() {
     let (round, lab) = run_with(lab, &[v4(1)], limits).await;
 
     assert_eq!(round.ended, Ended::Complete);
-    assert_eq!(lab.dialled(), [v4(1), v4(2), v4(3), v4(4)]);
+    assert_eq!(lab.dialled(), [v4(1), v4(2), v4(4), v4(3)]);
 }

@@ -1,7 +1,6 @@
 //! One round: visit every endpoint we hear of, once.
 
-use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -155,6 +154,7 @@ pub async fn crawl<D: Dial>(
 ) -> Round {
     let slots = Family::ALL.map(|family| dial.slots(family));
     let started = Instant::now();
+    // Our clock as the round starts: what the age of an advertisement is told against.
     let start_unix = u32::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -163,7 +163,7 @@ pub async fn crawl<D: Dial>(
     .unwrap_or(u32::MAX);
     let mut frontier = Frontier::new(limits.max_candidates, slots, chain.default_port);
     for (seed, first) in seeds {
-        frontier.offer(seed, true, first == Transport::V2, u32::MAX, start_unix);
+        frontier.offer(seed, true, first == Transport::V2, true);
     }
     let mut round = Round {
         ended: Ended::Complete,
@@ -219,14 +219,10 @@ pub async fn crawl<D: Dial>(
                         // like any other connection.
                         Some(waiting) => frontier.again(waiting),
                         None => {
-                            let elapsed =
+                            let passed =
                                 u32::try_from(started.elapsed().as_secs()).unwrap_or(u32::MAX);
-                            record(
-                                &mut round,
-                                &mut frontier,
-                                visit,
-                                start_unix.saturating_add(elapsed),
-                            );
+                            let now = start_unix.saturating_add(passed);
+                            record(&mut round, &mut frontier, visit, now);
                         }
                     },
                     // A visit that panicked was tried and tells us nothing of its endpoint: the
@@ -289,7 +285,7 @@ pub async fn crawl<D: Dial>(
         }
     }
     // An endpoint still waiting for its second connection when the time ran out failed its first.
-    for waiting in frontier.queues.iter().flat_map(|q| q.retry.iter()) {
+    for waiting in frontier.queues.iter().flat_map(|q| q.again.iter()) {
         let count = round.families.get_mut(waiting.endpoint.family().index());
         if let (Some(failure), Some(count)) = (waiting.first, count) {
             count.failed.count(failure);
@@ -349,7 +345,7 @@ impl Visit {
     }
 }
 
-fn record(round: &mut Round, frontier: &mut Frontier, visit: Visit, current_unix: u32) {
+fn record(round: &mut Round, frontier: &mut Frontier, visit: Visit, now: u32) {
     let Some(count) = round.families.get_mut(visit.endpoint.family().index()) else {
         return;
     };
@@ -359,13 +355,8 @@ fn record(round: &mut Round, frontier: &mut Frontier, visit: Visit, current_unix
             round.unsupported += observed.unsupported;
             round.refused += observed.refused;
             for learned in observed.learned {
-                frontier.offer(
-                    learned.endpoint,
-                    false,
-                    learned.v2,
-                    learned.time,
-                    current_unix,
-                );
+                let recent = recent(learned.time, now);
+                frontier.offer(learned.endpoint, false, learned.v2, recent);
             }
             round.reached.push(Sighting {
                 endpoint: visit.endpoint,
@@ -396,62 +387,40 @@ struct Waiting {
     budget: usize,
 }
 
-/// An endpoint waiting for its first dial, ordered with seeds first, then most recently advertised,
-/// breaking ties in FIFO order.
-struct Queued {
-    seeded: bool,
-    time: u32,
-    seq: u64,
-    waiting: Waiting,
+/// How long ago a node may have been seen, by the advertisement's word, and still be visited
+/// before the rest. Nearly every node a mainnet round reaches is advertised as seen within it,
+/// in a quarter of the addresses (docs/OBSERVER.md).
+const RECENT: u32 = 48 * 60 * 60;
+/// How far ahead of our clock an advertisement's time may be, as Bitcoin Core allows. One
+/// further ahead is no time at all, so a peer gains nothing by dating its addresses tomorrow.
+const AHEAD: u32 = 10 * 60;
+
+/// Whether an advertisement says its node was seen lately. It is the advertiser's word and
+/// decides only which of two queues the address waits in.
+fn recent(seen: u32, now: u32) -> bool {
+    seen <= now.saturating_add(AHEAD) && seen >= now.saturating_sub(RECENT)
 }
 
-impl PartialEq for Queued {
-    fn eq(&self, other: &Self) -> bool {
-        (self.seeded, self.time, self.seq) == (other.seeded, other.time, other.seq)
-    }
-}
-
-impl Eq for Queued {}
-
-impl PartialOrd for Queued {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Queued {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.seeded
-            .cmp(&other.seeded)
-            .then_with(|| self.time.cmp(&other.time))
-            .then_with(|| other.seq.cmp(&self.seq))
-    }
-}
-
-/// One family's waiting endpoints: second connections and re-queued items go ahead of fresh ones.
+/// One family's waiting endpoints. A second connection goes first, then the endpoints said to
+/// have been seen lately, then the rest, each in the order they were heard of: an address
+/// cannot be moved ahead of those heard before it in its queue, whatever date it is given.
 #[derive(Default)]
 struct FamilyQueue {
-    retry: VecDeque<Waiting>,
-    fresh: BinaryHeap<Queued>,
+    again: VecDeque<Waiting>,
+    recent: VecDeque<Waiting>,
+    rest: VecDeque<Waiting>,
 }
 
 impl FamilyQueue {
     fn is_empty(&self) -> bool {
-        self.retry.is_empty() && self.fresh.is_empty()
-    }
-
-    fn push_retry(&mut self, waiting: Waiting) {
-        self.retry.push_front(waiting);
-    }
-
-    fn push_fresh(&mut self, queued: Queued) {
-        self.fresh.push(queued);
+        self.again.is_empty() && self.recent.is_empty() && self.rest.is_empty()
     }
 
     fn pop(&mut self) -> Option<Waiting> {
-        self.retry
+        self.again
             .pop_front()
-            .or_else(|| self.fresh.pop().map(|q| q.waiting))
+            .or_else(|| self.recent.pop_front())
+            .or_else(|| self.rest.pop_front())
     }
 }
 
@@ -476,13 +445,7 @@ struct Frontier {
     truncated: bool,
     /// The chain's own port, which the cap on ports never refuses.
     default_port: u16,
-    next_seq: u64,
 }
-
-/// Bitcoin Core's future-timestamp tolerance (10 minutes): addresses dated further ahead are still
-/// dialled, but placed at the back of the fresh queue so a peer cannot jump the queue with far-future
-/// timestamps.
-const FUTURE_SKEW: u32 = 600;
 
 impl Frontier {
     fn new(max: usize, slots: [usize; 3], default_port: u16) -> Frontier {
@@ -500,7 +463,6 @@ impl Frontier {
             max,
             truncated: false,
             default_port,
-            next_seq: 0,
         }
     }
 
@@ -554,7 +516,7 @@ impl Frontier {
         }
     }
 
-    fn offer(&mut self, endpoint: Endpoint, seeded: bool, v2: bool, time: u32, current_unix: u32) {
+    fn offer(&mut self, endpoint: Endpoint, seeded: bool, v2: bool, recent: bool) {
         if self.seen_contains(endpoint) {
             return;
         }
@@ -587,29 +549,18 @@ impl Frontier {
         if self.slots.get(family).is_some_and(|&n| n > 0)
             && let Some(queue) = self.queues.get_mut(family)
         {
-            let seq = self.next_seq;
-            self.next_seq += 1;
-            // Far-future timestamps cannot jump ahead of honest peers: clamp normal clock skew
-            // to `current_unix`, and demote timestamps past `FUTURE_SKEW` to the back of the queue.
-            let priority_time = if seeded {
-                u32::MAX
-            } else if time > current_unix.saturating_add(FUTURE_SKEW) {
-                0
-            } else {
-                time.min(current_unix)
-            };
-            queue.push_fresh(Queued {
+            let waiting = Waiting {
+                endpoint,
                 seeded,
-                time: priority_time,
-                seq,
-                waiting: Waiting {
-                    endpoint,
-                    seeded,
-                    transport: if v2 { Transport::V2 } else { Transport::V1 },
-                    first: None,
-                    budget: session::BUDGET,
-                },
-            });
+                transport: if v2 { Transport::V2 } else { Transport::V1 },
+                first: None,
+                budget: session::BUDGET,
+            };
+            if recent {
+                queue.recent.push_back(waiting);
+            } else {
+                queue.rest.push_back(waiting);
+            }
         }
     }
 
@@ -617,7 +568,7 @@ impl Frontier {
     /// not yet tried.
     fn again(&mut self, waiting: Waiting) {
         if let Some(queue) = self.queues.get_mut(waiting.endpoint.family().index()) {
-            queue.push_retry(waiting);
+            queue.again.push_front(waiting);
         }
     }
 
