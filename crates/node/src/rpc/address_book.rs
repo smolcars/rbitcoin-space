@@ -5,6 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
 
 use super::{Error, Rpc};
 
@@ -58,10 +59,11 @@ struct Entry {
     network: String,
     address: String,
     port: u16,
-    /// Only a hint of the transport to try first. Absent, or anything but a number, it says
-    /// nothing, and never costs the book its row.
+    /// Only a hint of the transport to try first, so it is kept as the text it came as and never
+    /// built into a value: absent, or anything but a plain unsigned number, it says nothing, and
+    /// neither costs the book its row nor more memory than its own text.
     #[serde(default)]
-    services: serde_json::Value,
+    services: Option<Box<RawValue>>,
 }
 
 impl<'de> Deserialize<'de> for AddressBook {
@@ -92,8 +94,10 @@ impl<'de> Deserialize<'de> for AddressBook {
                         ("ipv4", Ok(ip @ IpAddr::V4(_))) | ("ipv6", Ok(ip @ IpAddr::V6(_))) => ip,
                         _ => return Err(A::Error::custom("invalid address book entry")),
                     };
-                    *endpoints.entry(SocketAddr::new(ip, row.port)).or_default() |=
-                        row.services.as_u64().is_some_and(|s| s & P2P_V2 != 0);
+                    *endpoints.entry(SocketAddr::new(ip, row.port)).or_default() |= row
+                        .services
+                        .and_then(|raw| raw.get().parse::<u64>().ok())
+                        .is_some_and(|services| services & P2P_V2 != 0);
                 }
                 Ok(AddressBook(endpoints))
             }
@@ -127,26 +131,40 @@ mod tests {
 
     #[test]
     fn services_name_the_transport_and_unusable_ones_cost_no_row() {
-        let row = |last: u8, services: serde_json::Value| json!({"network":"ipv4","address":format!("192.0.2.{last}"),"port":18353,"services":services});
-        let book = serde_json::from_value::<AddressBook>(json!([
-            row(1, json!(2057)),
-            row(2, json!(9)),
-            row(3, json!(null)),
-            row(4, json!("0000000000000809")),
-            row(5, json!(-1)),
-            row(6, json!({"p2p_v2": true})),
-            {"network":"ipv4","address":"192.0.2.7","port":18353},
-            // The same endpoint heard twice is V2 if either row says so.
-            row(8, json!(1)),
-            row(8, json!(2048)),
-        ]))
-        .unwrap();
-        assert_eq!(book.counts(), (8, 0));
+        // As text, the way a node sends it: the hint is read from the reply's own bytes.
+        let row = |last: u8, services: &str| {
+            format!(
+                r#"{{"network":"ipv4","address":"192.0.2.{last}","port":18353,"services":{services}}}"#
+            )
+        };
+        let rows = [
+            row(1, "2057"),
+            row(2, "9"),
+            row(3, "null"),
+            row(4, r#""0000000000000809""#),
+            row(5, "-1"),
+            row(6, r#"{"p2p_v2":[true,{"deep":[1,2,3]}]}"#),
+            // Numbers no integer holds, which a typed read would refuse the whole reply for.
+            row(7, "1e400"),
+            row(8, "2057.0"),
+            row(9, "36893488147419103232"),
+            r#"{"network":"ipv4","address":"192.0.2.10","port":18353}"#.into(),
+            // The same endpoint heard twice is V2 if either row says so, in either order.
+            row(11, "1"),
+            row(11, "2048"),
+            row(12, "2048"),
+            row(12, "1"),
+        ];
+        let book = serde_json::from_str::<AddressBook>(&format!("[{}]", rows.join(","))).unwrap();
+        assert_eq!(book.counts(), (12, 0));
         let mut v2: Vec<_> = book
             .into_endpoints()
             .filter_map(|(socket, v2)| v2.then_some(socket.to_string()))
             .collect();
         v2.sort();
-        assert_eq!(v2, ["192.0.2.1:18353", "192.0.2.8:18353"]);
+        assert_eq!(
+            v2,
+            ["192.0.2.11:18353", "192.0.2.12:18353", "192.0.2.1:18353"]
+        );
     }
 }

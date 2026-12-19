@@ -1,7 +1,7 @@
 //! Rounds of the network observer (docs/OBSERVER.md): the count of Bitcoin nodes anyone can
 //! connect to, taken by going to them. Only counts are kept. No address a round hears of or
 //! reaches is written to disk or to the log, and none outlives its round in memory.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -296,7 +296,9 @@ async fn seeds(chain: &Chain, node: Option<&Rpc>) -> Result<Vec<Seed>, &'static 
 /// address a round hears from a peer.
 fn dialable(book: AddressBook) -> Vec<Seed> {
     // An IPv4 address and its IPv4-mapped form are one endpoint, V2 if either was advertised so.
-    let mut seeds = BTreeMap::new();
+    // In no order: a round takes few ports of one address, and must not take the same ones each
+    // time.
+    let mut seeds = HashMap::new();
     for (socket, v2) in book.into_endpoints() {
         if let Some(endpoint) = Endpoint::from_socket(socket) {
             *seeds.entry(endpoint).or_default() |= v2;
@@ -517,7 +519,7 @@ mod tests {
 
     #[test]
     fn only_what_may_be_dialled_is_taken_from_a_node_s_book() {
-        let book = serde_json::from_value::<AddressBook>(serde_json::json!([
+        let rows = serde_json::json!([
             {"network": "ipv4", "address": "8.8.8.8", "port": 18353, "services": 2057},
             {"network": "ipv6", "address": "2001:4860:4860::8888", "port": 18353, "services": 9},
             {"network": "ipv4", "address": "9.9.9.9", "port": 18353},
@@ -528,9 +530,10 @@ mod tests {
             {"network": "ipv4", "address": "127.0.0.1", "port": 18353},
             {"network": "ipv6", "address": "fd00::1", "port": 18353},
             {"network": "onion", "address": "hidden", "port": 18353},
-        ]))
-        .unwrap();
-        let taken = dialable(book);
+        ]);
+        let book = serde_json::from_str::<AddressBook>(&rows.to_string()).unwrap();
+        let mut taken = dialable(book);
+        taken.sort_unstable_by_key(|(endpoint, _)| *endpoint);
         let public = |ip: &str| Endpoint::from_ip(ip.parse().unwrap(), 18353).unwrap();
         let mut expected = [
             (public("8.8.8.8"), Transport::V2),
@@ -539,6 +542,7 @@ mod tests {
             // Named twice, once in each form: one endpoint, and V2 because one of them said so.
             (public("1.1.1.1"), Transport::V2),
         ];
+        expected.sort_unstable_by_key(|(endpoint, _)| *endpoint);
         expected.sort_unstable_by_key(|(endpoint, _)| *endpoint);
         assert_eq!(taken, expected);
     }
