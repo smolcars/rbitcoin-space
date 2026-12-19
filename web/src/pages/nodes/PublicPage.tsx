@@ -233,6 +233,8 @@ function Overview(props: { report: PublicReport }) {
     return `${delta} since the round of ${formatUtc(before.started, false)}.`;
   };
   const clients = createMemo(() => byClient(round().versions.software));
+  const others = () => clients().rows.slice(LISTED);
+  const beyond = () => others().reduce((sum, row) => sum + row.count, 0);
   const transports = () => [
     { name: "V2", count: round().v2 },
     { name: "V1", count: round().reached - round().v2 },
@@ -328,15 +330,10 @@ function Overview(props: { report: PublicReport }) {
         <section>
           <SectionHeader title="Reported clients" />
           <Ranks rows={clients().rows.slice(0, LISTED)} total={round().reached} />
-          <Show when={clients().rows.length > LISTED}>
+          <Show when={others().length > 0}>
             <p class="public__foot">
-              {endpoints(
-                clients()
-                  .rows.slice(LISTED)
-                  .reduce((sum, row) => sum + row.count, 0),
-              )}{" "}
-              report {clients().rows.length - LISTED} other{" "}
-              {clients().rows.length - LISTED === 1 ? "client" : "clients"}.
+              {endpoints(beyond())} {beyond() === 1 ? "reports" : "report"} {others().length} other{" "}
+              {others().length === 1 ? "client" : "clients"}.
             </p>
           </Show>
           <Show when={clients().remaining > 0}>
@@ -354,8 +351,9 @@ function Overview(props: { report: PublicReport }) {
       </div>
       <More label="What does reachable mean?">
         <p>
-          A round connects once to every address and port the network advertises and counts the ones
-          that complete a Bitcoin handshake. A new round starts every{" "}
+          A round visits every address and port the network advertises that this server can dial,
+          and counts the ones that complete a Bitcoin handshake. An endpoint counts once, even when
+          its visit takes a second connection over the other transport. A new round starts every{" "}
           {formatInterval(props.report.interval)}.
         </p>
         <p>
@@ -652,8 +650,9 @@ function Coverage(props: { round: Round }) {
       <More label="How coverage is measured">
         <p>
           Known endpoints are the distinct addresses and ports a round heard of, from the seeds or
-          from the nodes it reached. Each is tried once. The percentages use the endpoints tried:
-          nobody knows how many nodes the whole Bitcoin network has.
+          from the nodes it reached. Each one this server can dial is visited once, and a visit may
+          open a second connection over the other transport. The percentages use the endpoints
+          tried: nobody knows how many nodes the whole Bitcoin network has.
         </p>
         <dl class="public__causes">
           <For each={CAUSES}>
