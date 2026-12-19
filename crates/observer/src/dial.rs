@@ -181,9 +181,8 @@ impl Clients {
         };
         if ours {
             health.failed = health.failed.saturating_add(1);
-            if health.failed >= FAILING {
-                health.rests_until = now.saturating_add(REST);
-            }
+            // Never brought forward: two visits' ends may be told out of their order.
+            health.rests_until = health.rests_until.max(now.saturating_add(REST));
         } else {
             health.failed = 0;
         }
@@ -867,6 +866,13 @@ mod tests {
         assert!(back.iter().all(|place| place.tor_index() == Some(0)));
         assert!(none());
         drop((held, back));
+
+        // A failure told late, of a visit that ended before the last, does not shorten the rest.
+        let tor = tcp.tor.as_ref().unwrap();
+        tor.clients.heard(1, true, 12_000);
+        tor.clients.heard(1, true, 10_000);
+        assert_eq!(tor.clients.state().health[1].rests_until, 12_000 + REST);
+        heard(&tcp, 1, false);
 
         // With no client working there is nothing to spare one for: the visits go on through
         // both and fail as our own, as they do with one client. One that fails at once is free
