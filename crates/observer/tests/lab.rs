@@ -1085,8 +1085,15 @@ async fn second_connections_wait_their_turn_at_the_rate() {
     let nodes: Vec<_> = (2..=11).map(v4).collect();
     let mut peers = vec![(v4(1), node(&nodes))];
     peers.extend(nodes.iter().map(|&e| (e, speaking(Speaks::V2, &[]))));
+    // Visits that end at once, so the time that passes is the spacing of the dials and not the
+    // wait for an answer.
+    let brief = Duration::from_millis(100);
     let limits = Limits {
         dials_per_second: 2,
+        timing: Timing {
+            addresses: brief,
+            ..Timing::default()
+        },
         ..limits()
     };
     let started = tokio::time::Instant::now();
@@ -1095,8 +1102,10 @@ async fn second_connections_wait_their_turn_at_the_rate() {
     let count = round.family(Family::Ipv4);
     assert_eq!((count.tried, count.reached), (11, 11));
     assert_eq!(lab.dialled().len(), 21);
-    // Twenty-one dials at two a second: the last starts ten seconds after the first.
+    // Twenty-one dials at two a second: the last starts ten seconds after the first. Were the
+    // second connections not spaced, eleven dials would take five.
     assert!(started.elapsed() >= Duration::from_secs(10));
+    assert!(started.elapsed() < Duration::from_secs(10) + 2 * brief);
 }
 
 #[tokio::test(start_paused = true)]
