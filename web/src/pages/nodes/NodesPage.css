@@ -250,7 +250,7 @@
   .nodes__scope a {
     display: inline-flex;
     align-items: center;
-    min-height: calc(var(--touch) - 4px);
+    min-height: var(--touch);
     padding-inline: var(--space-3);
     border-radius: calc(var(--radius-m) - 2px);
     color: var(--color-text-muted);

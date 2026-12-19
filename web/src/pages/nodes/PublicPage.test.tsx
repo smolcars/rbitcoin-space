@@ -214,6 +214,39 @@ test("offers the chart each family some round measured", async () => {
   expect(text(el, ".public__trend")).toContain("Tor v3 was not measured in these rounds.");
 });
 
+test("keeps the round-wide V2 count off a single family's chart", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+  const rounds = [point(1, { reached: 1400, ipv6: 500 }), point(0, { reached: 1400, ipv6: 500 })];
+  serve(() => Response.json(withRounds(rounds)));
+  const el = mount(() => <PublicPage />, "/signet/nodes/public");
+  const columns = async () => {
+    await waitFor(() => expect(el.querySelector(".chart__figures")).not.toBeNull());
+    const figures = el.querySelector<HTMLDetailsElement>(".chart__figures");
+    if (figures && !figures.open) {
+      figures.open = true;
+      figures.dispatchEvent(new Event("toggle"));
+    }
+    await waitFor(() => expect(figures?.querySelector("thead th")).not.toBeNull());
+    return texts(el, ".chart__figures thead th");
+  };
+  const all = await columns();
+  expect(all).toContain("Over V2");
+  expect(all).toContain("IPv6");
+  el.querySelectorAll<HTMLButtonElement>('[aria-label="Address family"] button')[2]?.click();
+  await waitFor(() => expect(texts(el, ".chart__figures thead th")).not.toContain("Over V2"));
+  expect(texts(el, ".chart__figures thead th")).toContain("Ran for");
+});
+
+test("numbers the chart's axis in whole endpoints when the rounds barely differ", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+  const rounds = [point(1, { reached: 155, ipv4: 155 }), point(0, { reached: 156, ipv4: 156 })];
+  serve(() => Response.json(withRounds(rounds)));
+  const el = mount(() => <PublicPage />, "/signet/nodes/public");
+  await waitFor(() => expect(el.querySelector(".chart__tick")).not.toBeNull());
+  const ticks = texts(el, ".chart__tick text");
+  expect(ticks).toStrictEqual(["153", "154", "155", "156", "157"]);
+});
+
 test("says a cut-off round's counts are a floor, on both views", async () => {
   const cut = {
     ...report,
@@ -226,6 +259,15 @@ test("says a cut-off round's counts are a floor, on both views", async () => {
   const warnings = texts(el, ".public__warn");
   expect(warnings[0]).toContain("ran out of time before every endpoint was tried");
   expect(warnings[1]).toContain("heard of more endpoints than one round keeps");
+
+  const overview = mount(() => <PublicPage />, "/signet/nodes/public");
+  await waitFor(() => expect(text(overview, ".public__stamp")).toContain("Round cut off"));
+  expect(text(overview, ".public__count > p")).toBe(
+    "No change shown: this round was cut off, so its count is a floor.",
+  );
+  expect(text(overview, ".public__trend")).toContain(
+    "Diamonds mark rounds cut off: their counts are a floor and stay out of changes.",
+  );
 });
 
 test("Coverage counts the round by outcome, family and cause of failure", async () => {
@@ -281,7 +323,7 @@ test("says the observer is off where the server does not run it", async () => {
   expect(el.querySelector(".public__figure")).toBeNull();
 });
 
-test("waits for the first round, and shows it when the server has kept one", async () => {
+test("shows a report the server has while it has none, and then the round it gives", async () => {
   const ask = vi
     .fn<(url: string) => Promise<Response>>()
     .mockResolvedValueOnce(
@@ -290,13 +332,36 @@ test("waits for the first round, and shows it when the server has kept one", asy
     .mockImplementation(async () => Response.json(report));
   vi.stubGlobal("fetch", ask);
   const el = mount(() => <PublicPage />, "/signet/nodes/public");
-  await waitFor(() => expect(el.textContent).toContain("Waiting for the first round"));
-  expect(el.textContent).toContain("up to about an hour on mainnet");
+  await waitFor(() => expect(el.textContent).toContain("No round to show yet"));
+  expect(el.textContent).toContain("can run for up to two hours on mainnet");
   expect(el.textContent).toContain("checks again every minute");
   expect(ask).toHaveBeenCalledOnce();
   el.querySelector<HTMLButtonElement>(".state .btn")?.click();
   await waitFor(() => expect(text(el, ".public__figure")).toBe("900"));
-  expect(el.textContent).not.toContain("Waiting for the first round");
+  expect(el.textContent).not.toContain("No round to show yet");
+});
+
+test("keeps the report it has when the server stops having one", async () => {
+  const old = start - 2 * interval - HOUR;
+  let gone = false;
+  const ask = serve(() =>
+    gone
+      ? Response.json({ error: "network observations unavailable" }, { status: 503 })
+      : Response.json({
+          ...report,
+          latest: { ...report.latest, started: old },
+          rounds: [{ ...point(0), started: old }],
+        }),
+  );
+  const el = mount(() => <PublicPage />, "/signet/nodes/public");
+  await waitFor(() => expect(text(el, ".public__figure")).toBe("900"));
+  gone = true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+  // The shared error state has its own words for a busy server, and its retry.
+  await waitFor(() => expect(text(el, ".state")).toContain("The server is busy for a moment"));
+  expect(el.textContent).not.toContain("No round to show yet");
+  expect(text(el, ".public__figure")).toBe("900");
 });
 
 test("names a failure and asks again on request", async () => {

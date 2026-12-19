@@ -56,10 +56,12 @@ function Public(props: { network: Network }) {
     (network, signal) => fetchApp<PublicReport>(network, "/nodes/public", { signal, once: true }),
   );
   const now = useNow();
-  // The server answers 503 until it has kept a round: the first one is still running.
+  // A 503 is a server with no round to give: none kept yet, or none it could read. Over a
+  // report already shown it is a failed update like any other.
   const waiting = () => {
     const error = request.error;
     return (
+      !request.latest &&
       isBusy(error) &&
       error.status === 503 &&
       /network observations unavailable/i.test(error.message)
@@ -125,11 +127,11 @@ function Public(props: { network: Network }) {
             }
           >
             <div role="status">
-              <Empty title="Waiting for the first round">
+              <Empty title="No round to show yet">
                 <p>
-                  A round connects to every address the network advertises. The first one takes up
-                  to about an hour on mainnet, and less on a test network. This page checks again
-                  every minute.
+                  The server has no round of the public network to show. A round connects to every
+                  address the network advertises and can run for up to two hours on mainnet. This
+                  page checks again every minute.
                 </p>
                 <button type="button" class="btn" onClick={refetch}>
                   Check now
@@ -385,7 +387,15 @@ function Trend(props: { report: PublicReport }) {
     if (cut() === 0) return trend;
     return `${trend} ${cut()} of ${points().length} rounds ${cut() === 1 ? "was" : "were"} cut off.`;
   };
-  const top = () => Math.max(0, ...values().map((v) => v ?? 0));
+  // A span under four would repeat a whole number on the axis, so it is widened to four.
+  const left = () => {
+    const seen = values().filter((v) => typeof v === "number");
+    const low = Math.min(...seen);
+    const high = Math.max(...seen);
+    if (seen.length === 0 || high - low >= 4) return { format: groupDigits };
+    const from = Math.max(0, Math.floor((low + high) / 2) - 2);
+    return { format: groupDigits, domain: [from, from + 4] as [number, number] };
+  };
   return (
     <section class="nodes__daily public__trend">
       <SectionHeader title="Reachability by round">
@@ -421,7 +431,7 @@ function Trend(props: { report: PublicReport }) {
           view={family()?.key ?? "all"}
           height={220}
           x={times()}
-          left={top() < 4 ? { format: groupDigits, domain: [0, 4] } : { format: groupDigits }}
+          left={left()}
           gap={1.5 * props.report.interval}
           time={formatMoment}
           series={[
@@ -442,7 +452,10 @@ function Trend(props: { report: PublicReport }) {
                   values: points().map((p) => p[key]),
                   format: groupDigits,
                 }))),
-            { name: "Over V2", values: points().map((p) => p.v2), format: groupDigits },
+            // The V2 count is of the whole round, so it stays off a single family's chart.
+            ...(family()
+              ? []
+              : [{ name: "Over V2", values: points().map((p) => p.v2), format: groupDigits }]),
             {
               name: "Ran for",
               rawUnit: "s",
