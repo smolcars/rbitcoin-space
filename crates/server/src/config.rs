@@ -151,6 +151,9 @@ pub struct NetworkConfig {
     pub observers: Vec<RpcEndpoint>,
     /// Count the network's reachable nodes by connecting to them (`{NET}_CRAWL_ENABLED`).
     pub crawl: bool,
+    /// The Tor client a round reaches Tor services through, as `host:port` of its SOCKS port
+    /// (`CRAWL_TOR_PROXY`, one for every network). Unset, Tor services are known and not tried.
+    pub crawl_tor: Option<String>,
     /// The Lightning gossip peer, when `{NET}_LIGHTNING_ENABLED` is `true`.
     pub lightning: Option<LightningConfig>,
     /// The Bark server VTXOs are looked up on (`{NET}_BARK_URL`, docs/ARK.md); unset is off.
@@ -1067,6 +1070,13 @@ fn network_config(
         Some("true") => true,
         Some(_) => return Err(format!("{p}_CRAWL_ENABLED must be true or false")),
     };
+    let crawl_tor = match var("CRAWL_TOR_PROXY") {
+        None => None,
+        Some(proxy) => match host_port(&proxy) {
+            Some((_, Some(_))) => Some(proxy),
+            _ => return Err("CRAWL_TOR_PROXY must be host:port".into()),
+        },
+    };
     let observers = if let Some(raw) = extra {
         if !observatory {
             return Err(format!("{p}_OBSERVERS needs {p}_OBSERVATORY_ENABLED"));
@@ -1136,6 +1146,7 @@ fn network_config(
         observatory,
         observers,
         crawl,
+        crawl_tor,
         lightning,
         bark,
         arkade,
@@ -1412,6 +1423,36 @@ mod tests {
             .collect();
         let testnet5: Vec<_> = renamed.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         assert!(parse(&testnet5).unwrap().networks[0].crawl);
+    }
+
+    #[test]
+    fn the_tor_client_for_the_crawl_is_one_address_and_port() {
+        let mut v = signet();
+        assert_eq!(parse(&v).unwrap().networks[0].crawl_tor, None);
+        for proxy in ["tor:9050", "127.0.0.1:9050", "[::1]:9050"] {
+            v.push(("CRAWL_TOR_PROXY", proxy));
+            assert_eq!(
+                parse(&v).unwrap().networks[0].crawl_tor.as_deref(),
+                Some(proxy)
+            );
+            v.pop();
+        }
+        for bad in [
+            "tor",
+            "tor:",
+            "tor:0",
+            "tor:99999",
+            "socks5://tor:9050",
+            "tor:9050/x",
+        ] {
+            v.push(("CRAWL_TOR_PROXY", bad));
+            let error = parse(&v).unwrap_err();
+            assert!(
+                error.contains("CRAWL_TOR_PROXY must be host:port"),
+                "{bad}: {error}"
+            );
+            v.pop();
+        }
     }
 
     #[test]

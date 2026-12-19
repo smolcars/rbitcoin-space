@@ -888,6 +888,35 @@ Off unless `MAINNET_LIGHTNING_ENABLED=true` ([`CONFIG.md`](CONFIG.md#lightning))
 
 It keeps a 32-byte node key (created on first start, readable by the server's user only; it identifies the peer and holds no funds), its graph and saved answers (35 MB with 36,200 channels) in `/data/lightning/mainnet/`. Deleting that directory costs a fresh sync (273 s and 56 MB of gossip); deleting the SQLite file loses the record of closed channels ([`STORE.md`](STORE.md#ln_channels)). Plan for 250 to 330 MB more memory.
 
+#### Network observer
+
+Off unless `MAINNET_CRAWL_ENABLED=true` ([`CONFIG.md`](CONFIG.md#network-observer)). On, the server **connects out to strangers**: to each public address the network's nodes advertise, in rounds whose size and pace are fixed ([`OBSERVER.md`](OBSERVER.md#in-the-server)). Some hosting providers and networks treat that as scanning, so turn it on only where the traffic is acceptable. Nothing is published or listened on, and the compose file needs no change. What an outbound firewall blocks is counted as unreachable.
+
+#### Count Tor nodes too
+
+A round visits the network's Tor services only through a Tor client you run. Without one they are counted as known and not visited.
+
+1. In `.env`, beside the observer's switch: `CRAWL_TOR_PROXY=tor:9050`.
+
+2. Start the client with [`deploy/compose.crawl.yml`](../deploy/compose.crawl.yml):
+
+   ```sh
+   docker compose -f compose.yml -f compose.crawl.yml up -d
+   ```
+
+   With the tunnel, the proxy or the onion service, put this file's `-f` after theirs, here and in every later command. It runs the image of the [onion service](#as-a-tor-onion-service) as a client, in a container of its own: a round's load stays off the Tor that serves the site, and this one holds no key. Its SOCKS port is open to the compose network only.
+
+3. Check after the next round, which starts a minute after the server does:
+
+   ```sh
+   curl -s http://127.0.0.1:8080/app/nodes/public | jq '.latest.families.onion.measured'      # true
+   docker compose -f compose.yml -f compose.crawl.yml logs server | grep network_tor_unavailable   # nothing
+   ```
+
+The client is C Tor, with one setting of its own: it closes a circuit a minute after its use, not ten, because a round visits each service once. What a mainnet round costs it, and why the server visits 48 services at once and no more, is [measured](OBSERVER.md#through-tor). Tor logs a warning for each advertised key that is no valid service's, without the name; they are peers' inventions and not a fault.
+
+A Tor client you already run works as well, C Tor or Arti: point `CRAWL_TOR_PROXY` at its SOCKS port, which must be reachable from the server and take requests without a password. A round is a heavy load for one client, so do not share the one your node or your onion service depends on. **Never publish a SOCKS port beyond the host:** anyone who reaches it can use your Tor client as theirs.
+
 #### Add a network
 
 The compose file runs one node. For a second, add a node service with its own name and volumes, and give the server that network's six variables. For signet beside mainnet, in `compose.yml`:
@@ -945,6 +974,7 @@ From [`SECURITY.md`](SECURITY.md), for the operator:
 - [ ] `.env`, `server.env` and `rpc.cookie` are readable by their owners only, and the password is long and random.
 - [ ] Behind a tunnel: `cloudflared/credentials.json` is mode `400`, owned by 65532, and nowhere else but your backups; `cert.pem` is not on the server.
 - [ ] As an onion service: `172.30.111.3` is not in `TRUSTED_PROXIES`, and the key backup is owner-only and offline.
+- [ ] With a Tor client for the observer: its SOCKS port is published nowhere, and `CRAWL_TOR_PROXY` names that client and nothing else.
 - [ ] The limits are at their defaults or raised for a stated reason; none is switched off (none can be).
 - [ ] `BROADCAST_ENABLED=false` if you do not want the site to relay transactions.
 - [ ] The image is pinned to a version, and you watch the releases for security fixes.
