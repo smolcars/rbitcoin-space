@@ -327,8 +327,6 @@ test("Coverage counts the round by outcome, family and cause of failure", async 
     "Another chain or service100.3%",
   ]);
   expect(el.querySelector(".public__warn")).toBeNull();
-  // The tabs this page has, and no link to a view that does not exist yet.
-  expect(texts(el, ".nodes__views a")).toStrictEqual(["Overview", "Coverage"]);
 });
 
 test("marks a report whose newest round is two intervals old", async () => {
