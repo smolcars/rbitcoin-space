@@ -3,16 +3,56 @@
 use std::future::Future;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::Failure;
 use crate::endpoint::{Endpoint, Family, Host};
 use crate::onion;
+
+/// A reserved slot for one visit in a shared limit (and, for a Tor pool, which client it
+/// belongs to). Kept until the visit ends; dropping it returns the slot.
+pub struct Place {
+    _permit: Option<SemaphorePermit<'static>>,
+    tor: Option<(Arc<[TorClient]>, usize)>,
+}
+
+impl Place {
+    fn none() -> Self {
+        Self {
+            _permit: None,
+            tor: None,
+        }
+    }
+
+    fn from_permit(permit: SemaphorePermit<'static>) -> Self {
+        Self {
+            _permit: Some(permit),
+            tor: None,
+        }
+    }
+
+    fn tor_index(&self) -> Option<usize> {
+        self.tor.as_ref().map(|(_, idx)| *idx)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if let Some((clients, idx)) = self.tor.take()
+            && let Some(client) = clients.get(idx)
+        {
+            client.busy.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
 
 /// Opens connections for a crawl, and says how many of each family it will hold open at once.
 pub trait Dial: Send + Sync + 'static {
@@ -29,16 +69,50 @@ pub trait Dial: Send + Sync + 'static {
         None
     }
 
+    /// Whether a visit of `family` can currently take a place in any shared limit.
+    fn shared_available(&self, family: Family) -> bool {
+        self.shared(family)
+            .is_none_or(|limit| limit.available_permits() > 0)
+    }
+
+    /// Tries to reserve a place in `family`'s shared limit before counting or opening the visit.
+    /// Returns `None` when the shared limit is currently full.
+    fn try_place(&self, family: Family) -> Option<Place> {
+        match self.shared(family) {
+            Some(limit) => limit.try_acquire().ok().map(Place::from_permit),
+            None => Some(Place::none()),
+        }
+    }
+
+    /// Waits until a place opens in `family`'s shared limit (without holding it across pacing).
+    fn wait_shared(&self, family: Family) -> impl Future<Output = ()> + Send {
+        let shared = self.shared(family);
+        async move {
+            if let Some(limit) = shared {
+                let _ = limit.acquire().await;
+            }
+        }
+    }
+
     /// Opens a connection to `endpoint`, within a time limit of the dialer's own.
     fn dial(
         &self,
         endpoint: Endpoint,
     ) -> impl Future<Output = Result<Self::Stream, Failure>> + Send;
+
+    /// Opens a connection using the `place` reserved by [`Dial::try_place`].
+    fn dial_placed(
+        &self,
+        endpoint: Endpoint,
+        _place: Option<&Place>,
+    ) -> impl Future<Output = Result<Self::Stream, Failure>> + Send {
+        self.dial(endpoint)
+    }
 }
 
-/// Plain TCP for IPv4 and IPv6, and a Tor client's SOCKS port for Tor services where there is
-/// one. An IP address is never dialled through Tor, and a Tor service never without it.
-#[derive(Clone, Copy, Debug)]
+/// Plain TCP for IPv4 and IPv6, and one or more Tor clients' SOCKS ports for Tor services where
+/// configured. An IP address is never dialled through Tor, and a Tor service never without it.
+#[derive(Clone, Debug)]
 pub struct Tcp {
     pub connect: Duration,
     pub ipv4: usize,
@@ -48,19 +122,31 @@ pub struct Tcp {
     pub tor: Option<Tor>,
 }
 
-/// A Tor client to reach Tor services through.
+/// One Tor client's SOCKS port and the limit shared across every crawl that uses it.
 #[derive(Clone, Copy, Debug)]
-pub struct Tor {
+pub struct TorProxy {
     /// The client's SOCKS port. It is the operator's own, never an address a peer gave.
-    pub proxy: SocketAddr,
-    /// Connections through it at once. Each costs the client circuits to build.
+    pub addr: SocketAddr,
+    /// The limit on connections through this client over every crawl that uses it.
+    pub shared: Option<&'static Semaphore>,
+}
+
+#[derive(Debug)]
+struct TorClient {
+    addr: SocketAddr,
+    shared: Option<&'static Semaphore>,
+    busy: AtomicUsize,
+}
+
+/// One or more Tor clients to reach Tor services through.
+#[derive(Clone, Debug)]
+pub struct Tor {
+    clients: Arc<[TorClient]>,
+    /// Connections through each client at once. Each costs the client circuits to build.
     pub slots: usize,
     /// How long Tor has to reach a service: finding it and meeting it takes several relays'
     /// time, so this is longer than a TCP connection's.
     pub connect: Duration,
-    /// The limit on connections through this client over every crawl that uses it, where more
-    /// than one does. `slots` bounds one crawl; this bounds them together.
-    pub shared: Option<&'static Semaphore>,
 }
 
 impl Dial for Tcp {
@@ -70,24 +156,128 @@ impl Dial for Tcp {
         match family {
             Family::Ipv4 => self.ipv4,
             Family::Ipv6 => self.ipv6,
-            Family::OnionV3 => self.tor.map_or(0, |tor| tor.slots),
+            Family::OnionV3 => self
+                .tor
+                .as_ref()
+                .map_or(0, |tor| tor.slots.saturating_mul(tor.clients.len())),
         }
     }
 
     fn shared(&self, family: Family) -> Option<&'static Semaphore> {
         match family {
             Family::Ipv4 | Family::Ipv6 => None,
-            Family::OnionV3 => self.tor.and_then(|tor| tor.shared),
+            Family::OnionV3 => self
+                .tor
+                .as_ref()
+                .and_then(|tor| match tor.clients.as_ref() {
+                    [only] => only.shared,
+                    _ => None,
+                }),
+        }
+    }
+
+    fn shared_available(&self, family: Family) -> bool {
+        match family {
+            Family::Ipv4 | Family::Ipv6 => true,
+            Family::OnionV3 => self.tor.as_ref().is_some_and(|tor| {
+                tor.clients.iter().any(|client| {
+                    client.busy.load(Ordering::Relaxed) < tor.slots
+                        && client.shared.is_none_or(|s| s.available_permits() > 0)
+                })
+            }),
+        }
+    }
+
+    fn try_place(&self, family: Family) -> Option<Place> {
+        if family != Family::OnionV3 {
+            return Some(Place::none());
+        }
+        let tor = self.tor.as_ref()?;
+        if let [only] = tor.clients.as_ref() {
+            if only.busy.load(Ordering::Relaxed) >= tor.slots {
+                return None;
+            }
+            let permit = match only.shared {
+                Some(limit) => Some(limit.try_acquire().ok()?),
+                None => None,
+            };
+            only.busy.fetch_add(1, Ordering::Relaxed);
+            return Some(Place {
+                _permit: permit,
+                tor: Some((Arc::clone(&tor.clients), 0)),
+            });
+        }
+        // Pick the least-loaded client that has both crawl capacity and a free shared permit.
+        let mut order: Vec<(usize, usize)> = tor
+            .clients
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, client)| {
+                let busy = client.busy.load(Ordering::Relaxed);
+                (busy < tor.slots).then_some((busy, idx))
+            })
+            .collect();
+        order.sort_unstable();
+        for (_, idx) in order {
+            let Some(client) = tor.clients.get(idx) else {
+                continue;
+            };
+            let permit = match client.shared {
+                Some(limit) => match limit.try_acquire() {
+                    Ok(permit) => Some(permit),
+                    Err(_) => continue,
+                },
+                None => None,
+            };
+            client.busy.fetch_add(1, Ordering::Relaxed);
+            return Some(Place {
+                _permit: permit,
+                tor: Some((Arc::clone(&tor.clients), idx)),
+            });
+        }
+        None
+    }
+
+    fn wait_shared(&self, family: Family) -> impl Future<Output = ()> + Send {
+        let sems: Vec<&'static Semaphore> = match (family, &self.tor) {
+            (Family::OnionV3, Some(tor)) => tor
+                .clients
+                .iter()
+                .filter(|c| c.busy.load(Ordering::Relaxed) < tor.slots)
+                .filter_map(|c| c.shared)
+                .collect(),
+            _ => Vec::new(),
+        };
+        async move {
+            wait_any(&sems).await;
         }
     }
 
     async fn dial(&self, endpoint: Endpoint) -> Result<TcpStream, Failure> {
+        self.dial_placed(endpoint, None).await
+    }
+
+    async fn dial_placed(
+        &self,
+        endpoint: Endpoint,
+        place: Option<&Place>,
+    ) -> Result<TcpStream, Failure> {
         let socket = match endpoint.host() {
             Host::OnionV3(key) => {
-                let Some(tor) = self.tor else {
+                let Some(tor) = &self.tor else {
                     return Err(Failure::Local);
                 };
-                return through(tor, &onion::name(&key), endpoint.port()).await;
+                let proxy = place
+                    .and_then(Place::tor_index)
+                    .and_then(|idx| tor.clients.get(idx))
+                    .or_else(|| {
+                        tor.clients
+                            .iter()
+                            .min_by_key(|c| c.busy.load(Ordering::Relaxed))
+                    })
+                    .map(|c| c.addr)
+                    .ok_or(Failure::Local)?;
+                return through(proxy, tor.connect, &onion::name(&key), endpoint.port()).await;
             }
             Host::V4(_) | Host::V6(_) => endpoint.socket(),
         };
@@ -115,6 +305,24 @@ impl Dial for Tcp {
     }
 }
 
+async fn wait_any(semaphores: &[&'static Semaphore]) {
+    match semaphores {
+        [] => {}
+        [only] => {
+            let _ = only.acquire().await;
+        }
+        many => {
+            let mut waits = JoinSet::new();
+            for &sem in many {
+                waits.spawn(async move {
+                    let _ = sem.acquire().await;
+                });
+            }
+            let _ = waits.join_next().await;
+        }
+    }
+}
+
 /// SOCKS 5 (RFC 1928), as much of it as asking Tor for a service takes.
 const SOCKS: u8 = 5;
 const NO_AUTHENTICATION: u8 = 0;
@@ -126,13 +334,71 @@ impl Tor {
     /// client busy with another round's services answers in seconds, not at once.
     pub const READY: Duration = Duration::from_secs(15);
 
-    /// Whether a Tor client answers at the proxy's address and will take a request from us. A
-    /// round asks before it gives Tor services any slots, so a client that is down leaves the
-    /// family unmeasured rather than failed.
-    pub async fn ready(&self) -> bool {
-        timeout(Self::READY, greet(self.proxy))
+    /// A single Tor client.
+    pub fn single(
+        proxy: SocketAddr,
+        slots: usize,
+        connect: Duration,
+        shared: Option<&'static Semaphore>,
+    ) -> Self {
+        Self {
+            clients: Arc::from([TorClient {
+                addr: proxy,
+                shared,
+                busy: AtomicUsize::new(0),
+            }]),
+            slots,
+            connect,
+        }
+    }
+
+    /// One or more Tor clients sharing the work of a round. Returns `None` when empty.
+    pub fn pool(
+        proxies: impl IntoIterator<Item = TorProxy>,
+        slots: usize,
+        connect: Duration,
+    ) -> Option<Self> {
+        let clients: Vec<TorClient> = proxies
+            .into_iter()
+            .map(|p| TorClient {
+                addr: p.addr,
+                shared: p.shared,
+                busy: AtomicUsize::new(0),
+            })
+            .collect();
+        if clients.is_empty() {
+            return None;
+        }
+        Some(Self {
+            clients: Arc::from(clients),
+            slots,
+            connect,
+        })
+    }
+
+    /// The SOCKS addresses of the configured Tor clients.
+    pub fn proxies(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        self.clients.iter().map(|c| c.addr)
+    }
+
+    /// The shared limits of the configured Tor clients, in order.
+    pub fn shared_limits(&self) -> impl Iterator<Item = Option<&'static Semaphore>> + '_ {
+        self.clients.iter().map(|c| c.shared)
+    }
+
+    /// Whether a Tor client answers at `proxy` and will take a request without a password.
+    pub async fn ready_at(proxy: SocketAddr) -> bool {
+        timeout(Self::READY, greet(proxy))
             .await
             .is_ok_and(|s| s.is_ok())
+    }
+
+    /// Whether the first Tor client answers and will take a request from us.
+    pub async fn ready(&self) -> bool {
+        match self.clients.first() {
+            Some(client) => Self::ready_at(client.addr).await,
+            None => false,
+        }
     }
 }
 
@@ -146,10 +412,15 @@ async fn greet(proxy: SocketAddr) -> Result<TcpStream, Failure> {
     Ok(stream)
 }
 
-/// Asks the Tor client for a connection to the service called `name`. What comes back is the
-/// stream to the service itself: Tor carries the bytes and reads none of them.
-async fn through(tor: Tor, name: &str, port: u16) -> Result<TcpStream, Failure> {
-    within(Instant::now() + tor.connect, greet(tor.proxy), name, port).await
+/// Asks the Tor client at `proxy` for a connection to the service called `name`. What comes back
+/// is the stream to the service itself: Tor carries the bytes and reads none of them.
+async fn through(
+    proxy: SocketAddr,
+    connect: Duration,
+    name: &str,
+    port: u16,
+) -> Result<TcpStream, Failure> {
+    within(Instant::now() + connect, greet(proxy), name, port).await
 }
 
 /// One limit, `by`, over both steps. A client too busy to greet us in that time is our own
@@ -198,11 +469,15 @@ async fn ask<S: AsyncRead + AsyncWrite + Unpin>(
     let Ok(length) = u8::try_from(name.len()) else {
         return Err(Failure::Local);
     };
-    let mut request = Vec::with_capacity(7 + name.len());
-    request.extend_from_slice(&[SOCKS, CONNECT, 0, BY_NAME, length]);
-    request.extend_from_slice(name.as_bytes());
-    request.extend_from_slice(&port.to_be_bytes());
-    timeout_at(by, stream.write_all(&request))
+    let mut stack = [0u8; 5 + 255 + 2];
+    let total = 5 + name.len() + 2;
+    let request = stack.get_mut(..total).ok_or(Failure::Local)?;
+    let (head, rest) = request.split_at_mut(5);
+    let (host, tail) = rest.split_at_mut(name.len());
+    head.copy_from_slice(&[SOCKS, CONNECT, 0, BY_NAME, length]);
+    host.copy_from_slice(name.as_bytes());
+    tail.copy_from_slice(&port.to_be_bytes());
+    timeout_at(by, stream.write_all(request))
         .await
         .map_err(|_| Failure::Local)?
         .map_err(|_| Failure::Local)?;
@@ -447,12 +722,12 @@ mod tests {
         assert_eq!(tcp.slots(Family::OnionV3), 0);
         let service = Endpoint::onion_v3([7; 32], 8333).unwrap();
         assert_eq!(tcp.dial(service).await.err(), Some(Failure::Local));
-        let tor = Tor {
-            proxy: SocketAddr::from(([127, 0, 0, 1], 0)),
-            slots: 32,
-            connect: Duration::from_secs(30),
-            shared: None,
-        };
+        let tor = Tor::single(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            32,
+            Duration::from_secs(30),
+            None,
+        );
         assert_eq!(
             Tcp {
                 tor: Some(tor),
@@ -461,5 +736,115 @@ mod tests {
             .slots(Family::OnionV3),
             32
         );
+        let pool = Tor::pool(
+            [
+                TorProxy {
+                    addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                    shared: None,
+                },
+                TorProxy {
+                    addr: SocketAddr::from(([127, 0, 0, 1], 1)),
+                    shared: None,
+                },
+            ],
+            32,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert_eq!(
+            Tcp {
+                tor: Some(pool),
+                ..tcp
+            }
+            .slots(Family::OnionV3),
+            64
+        );
+    }
+
+    #[tokio::test]
+    async fn tor_pool_balances_clients_and_enforces_per_client_shared_limits() {
+        let s0: &'static Semaphore = Box::leak(Box::new(Semaphore::new(1)));
+        let s1: &'static Semaphore = Box::leak(Box::new(Semaphore::new(1)));
+        let pool = Tor::pool(
+            [
+                TorProxy {
+                    addr: SocketAddr::from(([127, 0, 0, 1], 1)),
+                    shared: Some(s0),
+                },
+                TorProxy {
+                    addr: SocketAddr::from(([127, 0, 0, 1], 2)),
+                    shared: Some(s1),
+                },
+            ],
+            2,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        let tcp = Tcp {
+            connect: Duration::from_secs(1),
+            ipv4: 8,
+            ipv6: 0,
+            tor: Some(pool),
+        };
+        assert!(tcp.shared_available(Family::OnionV3));
+        let p0 = tcp.try_place(Family::OnionV3).unwrap();
+        assert_eq!(p0.tor_index(), Some(0));
+        assert!(tcp.shared_available(Family::OnionV3));
+        // Second reservation moves to the other client instead of overloading client 0.
+        let p1 = tcp.try_place(Family::OnionV3).unwrap();
+        assert_eq!(p1.tor_index(), Some(1));
+        assert!(!tcp.shared_available(Family::OnionV3));
+        assert!(tcp.try_place(Family::OnionV3).is_none());
+        // Dropping client 0's place makes client 0 available again.
+        drop(p0);
+        assert!(tcp.shared_available(Family::OnionV3));
+        let p2 = tcp.try_place(Family::OnionV3).unwrap();
+        assert_eq!(p2.tor_index(), Some(0));
+        drop((p1, p2));
+        assert_eq!((s0.available_permits(), s1.available_permits()), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn tor_pool_wait_shared_wakes_when_any_client_has_a_place() {
+        let s0: &'static Semaphore = Box::leak(Box::new(Semaphore::new(1)));
+        let s1: &'static Semaphore = Box::leak(Box::new(Semaphore::new(1)));
+        let pool = Tor::pool(
+            [
+                TorProxy {
+                    addr: SocketAddr::from(([127, 0, 0, 1], 1)),
+                    shared: Some(s0),
+                },
+                TorProxy {
+                    addr: SocketAddr::from(([127, 0, 0, 1], 2)),
+                    shared: Some(s1),
+                },
+            ],
+            2,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        let tcp = Tcp {
+            connect: Duration::from_secs(1),
+            ipv4: 8,
+            ipv6: 0,
+            tor: Some(pool),
+        };
+        let hold0 = s0.acquire().await.unwrap();
+        let hold1 = s1.acquire().await.unwrap();
+        assert!(!tcp.shared_available(Family::OnionV3));
+
+        let wait = tokio::spawn(async move {
+            tcp.wait_shared(Family::OnionV3).await;
+            assert!(tcp.shared_available(Family::OnionV3));
+        });
+        tokio::task::yield_now().await;
+        assert!(!wait.is_finished());
+
+        // Releasing client 1's shared permit wakes the waiter without leaking any permit.
+        drop(hold1);
+        wait.await.unwrap();
+        assert_eq!((s0.available_permits(), s1.available_permits()), (0, 1));
+        drop(hold0);
+        assert_eq!((s0.available_permits(), s1.available_permits()), (1, 1));
     }
 }

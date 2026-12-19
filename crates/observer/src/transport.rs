@@ -5,15 +5,22 @@
 //! nodes accept nothing else. The cipher and its key exchange are the `bip324` crate's; the
 //! reads, their sizes and their time limits are ours.
 
+use std::sync::LazyLock;
+
 use bip324::{
     FillBytes, GarbageResult, Handshake, InboundCipher, Initialized, OutboundCipher, PacketType,
     Role, VersionResult,
 };
-use bitcoin::secp256k1::Secp256k1;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use bitcoin::secp256k1::{Secp256k1, VerifyOnly};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+};
 
 use crate::Failure;
 use crate::wire::{self, MAX_PAYLOAD, Message, WireError};
+
+/// Shared verification context for BIP 324 ElligatorSwift key generation.
+static SECP: LazyLock<Secp256k1<VerifyOnly>> = LazyLock::new(Secp256k1::verification_only);
 
 /// A peer's public key in the encoding BIP 324 sends: 64 bytes that look like noise.
 const KEY: usize = 64;
@@ -78,15 +85,14 @@ pub(crate) struct Ciphers {
 impl Link {
     /// Exchanges keys with the peer and returns the encrypted link. Any failure here leaves it
     /// unknown whether the peer speaks V1 instead: the caller may try that on a new connection.
-    pub(crate) async fn open_v2<S: AsyncRead + AsyncWrite + Unpin>(
+    pub(crate) async fn open_v2<S: AsyncBufRead + AsyncWrite + Unpin>(
         stream: &mut S,
         magic: [u8; 4],
         budget: &mut usize,
     ) -> Result<Link, Failure> {
         let mut random = Random::new()?;
-        let secp = Secp256k1::new();
         let handshake =
-            Handshake::<Initialized>::new_with_rng(magic, Role::Initiator, &mut random, &secp)
+            Handshake::<Initialized>::new_with_rng(magic, Role::Initiator, &mut random, &SECP)
                 .map_err(|_| Failure::Local)?;
 
         let mut ours = [0u8; KEY];
@@ -110,21 +116,42 @@ impl Link {
             .map_err(|_| Failure::Local)?;
         write(stream, &version).await?;
 
-        // The peer's random bytes end at its marker. They are read a byte at a time so nothing
-        // past the marker is taken; the caller's stream is buffered.
-        let mut garbage = vec![0u8; TERMINATOR];
-        read(stream, &mut garbage, budget).await?;
+        // The peer's random bytes end at its marker. Reading buffered chunks avoids scanning the
+        // whole buffer per byte while consuming nothing past the marker.
+        let mut garbage = Vec::with_capacity(TERMINATOR);
         let mut handshake = loop {
+            let prev = garbage.len();
+            let remaining = (MAX_GARBAGE + TERMINATOR).saturating_sub(prev);
+            let allowed = remaining.min(*budget);
+            if allowed == 0 {
+                return Err(Failure::Malformed);
+            }
+            let available = stream.fill_buf().await.map_err(|_| Failure::Closed)?;
+            if available.is_empty() {
+                return Err(Failure::Closed);
+            }
+            let take = available.len().min(allowed);
+            let Some(chunk) = available.get(..take) else {
+                return Err(Failure::Local);
+            };
+            garbage.extend_from_slice(chunk);
             match handshake.receive_garbage(&garbage) {
-                Ok(GarbageResult::FoundGarbage { handshake, .. }) => break handshake,
+                Ok(GarbageResult::FoundGarbage {
+                    handshake,
+                    consumed_bytes,
+                }) => {
+                    let used = consumed_bytes.saturating_sub(prev);
+                    stream.consume(used);
+                    *budget = budget.saturating_sub(used);
+                    break handshake;
+                }
                 Ok(GarbageResult::NeedMoreData(again)) => {
+                    stream.consume(take);
+                    *budget -= take;
                     handshake = again;
                     if garbage.len() >= MAX_GARBAGE + TERMINATOR {
                         return Err(Failure::Malformed);
                     }
-                    let mut byte = [0u8; 1];
-                    read(stream, &mut byte, budget).await?;
-                    garbage.extend_from_slice(&byte);
                 }
                 Err(_) => return Err(Failure::Malformed),
             }

@@ -105,6 +105,8 @@ struct Peer {
 #[derive(Clone)]
 enum Advert {
     Endpoint(Endpoint),
+    /// The same, advertised with an explicit Unix timestamp.
+    Timed(Endpoint, u32),
     /// The same, advertised with the service bit that says it speaks V2.
     SpeaksV2(Endpoint),
     /// An address `addrv2` carries verbatim: one the crawl must refuse or cannot use.
@@ -569,7 +571,7 @@ impl Wire {
 
 fn addr_v2(advert: &Advert) -> AddrV2Message {
     let (addr, port) = match advert {
-        Advert::Endpoint(endpoint) | Advert::SpeaksV2(endpoint) => (
+        Advert::Endpoint(endpoint) | Advert::Timed(endpoint, _) | Advert::SpeaksV2(endpoint) => (
             match endpoint.host() {
                 Host::V4(ip) => AddrV2::Ipv4(ip),
                 Host::V6(ip) => AddrV2::Ipv6(ip),
@@ -583,8 +585,12 @@ fn addr_v2(advert: &Advert) -> AddrV2Message {
     if matches!(advert, Advert::SpeaksV2(_)) {
         services |= ServiceFlags::P2P_V2;
     }
+    let time = match advert {
+        Advert::Timed(_, time) => *time,
+        _ => 1_800_000_000,
+    };
     AddrV2Message {
-        time: 1_800_000_000,
+        time,
         services,
         addr,
         port,
@@ -594,11 +600,17 @@ fn addr_v2(advert: &Advert) -> AddrV2Message {
 /// The legacy message has room for an IP address only.
 fn addr_v1(advert: &Advert) -> Option<(u32, Address)> {
     let socket = match advert {
-        Advert::Endpoint(endpoint) | Advert::SpeaksV2(endpoint) => endpoint.socket()?,
+        Advert::Endpoint(endpoint) | Advert::Timed(endpoint, _) | Advert::SpeaksV2(endpoint) => {
+            endpoint.socket()?
+        }
         Advert::Raw(AddrV2::Ipv4(ip), port) => SocketAddr::new((*ip).into(), *port),
         Advert::Raw(..) => return None,
     };
-    Some((1_800_000_000, Address::new(&socket, ServiceFlags::NETWORK)))
+    let time = match advert {
+        Advert::Timed(_, time) => *time,
+        _ => 1_800_000_000,
+    };
+    Some((time, Address::new(&socket, ServiceFlags::NETWORK)))
 }
 
 fn limits() -> Limits {
@@ -1281,4 +1293,103 @@ async fn an_endpoint_waiting_for_its_second_connection_at_the_end_is_a_failure()
         count.reached + count.failed.total() + count.unfinished
     );
     assert_eq!((count.reached, count.failed.closed), (1, 1));
+}
+
+fn unix_now_u32() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as u32
+}
+
+#[tokio::test(start_paused = true)]
+async fn freshest_advertisements_are_visited_first() {
+    let now = unix_now_u32();
+    let lab = Lab::new([
+        (
+            v4(1),
+            Peer {
+                knows: vec![
+                    Advert::Timed(v4(2), now - 30 * 3600),
+                    Advert::Timed(v4(3), now - 2 * 3600),
+                    Advert::Timed(v4(4), now - 10 * 3600),
+                ],
+                ..node(&[])
+            },
+        ),
+        (v4(2), node(&[])),
+        (v4(3), node(&[])),
+        (v4(4), node(&[])),
+    ])
+    .slots(1, 0, 0);
+    let (round, lab) = run(lab, &[v4(1)]).await;
+
+    assert_eq!(round.ended, Ended::Complete);
+    assert_eq!(lab.dialled(), [v4(1), v4(3), v4(4), v4(2)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn future_dated_advertisements_cannot_jump_ahead_of_recent_ones() {
+    let now = unix_now_u32();
+    // A peer sets far-future timestamps on v4(2); it is still dialled, but after honest recent
+    // advertisements rather than jumping to the front of the queue.
+    let lab = Lab::new([
+        (
+            v4(1),
+            Peer {
+                knows: vec![
+                    Advert::Timed(v4(2), u32::MAX),
+                    Advert::Timed(v4(3), now - 3600),
+                    Advert::Timed(v4(4), now - 7200),
+                ],
+                ..node(&[])
+            },
+        ),
+        (v4(2), node(&[])),
+        (v4(3), node(&[])),
+        (v4(4), node(&[])),
+    ])
+    .slots(1, 0, 0);
+    let (round, lab) = run(lab, &[v4(1)]).await;
+
+    assert_eq!(round.ended, Ended::Complete);
+    assert_eq!(lab.dialled(), [v4(1), v4(3), v4(4), v4(2)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn honest_mid_round_advertisements_are_not_demoted_as_future() {
+    let now = unix_now_u32();
+    // Seed v4(1) returns three addresses (under AN_ANSWER), so its visit completes after
+    // `timing.addresses` (15 minutes on the paused clock). At minute 15, v4(2) advertised with
+    // `now + 900` is current, not far-future, so it still goes ahead of older v4(3), while
+    // far-future v4(4) still goes last.
+    let lab = Lab::new([
+        (
+            v4(1),
+            Peer {
+                knows: vec![
+                    Advert::Timed(v4(4), u32::MAX),
+                    Advert::Timed(v4(3), now),
+                    Advert::Timed(v4(2), now + 900),
+                ],
+                ..node(&[])
+            },
+        ),
+        (v4(2), node(&[])),
+        (v4(3), node(&[])),
+        (v4(4), node(&[])),
+    ])
+    .slots(1, 0, 0);
+    let limits = Limits {
+        round: Duration::from_secs(7200),
+        timing: Timing {
+            addresses: Duration::from_secs(900),
+            ..Timing::default()
+        },
+        ..limits()
+    };
+    let (round, lab) = run_with(lab, &[v4(1)], limits).await;
+
+    assert_eq!(round.ended, Ended::Complete);
+    assert_eq!(lab.dialled(), [v4(1), v4(2), v4(3), v4(4)]);
 }

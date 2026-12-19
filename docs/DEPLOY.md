@@ -917,7 +917,7 @@ A round visits the network's Tor services only through a Tor client you run. Wit
 
 The client is C Tor, with one setting of its own for this load. That setting, what a mainnet round costs the client, and how many services the server visits at once are [measured](OBSERVER.md#through-tor). Tor logs a warning for each advertised key that is no valid service's, without the name; they are peers' inventions and not a fault.
 
-A Tor client you already run works as well, C Tor or Arti: point `CRAWL_TOR_PROXY` at its SOCKS port, which must be reachable from the server and take requests without a password. A round is a heavy load for one client, so do not share the one your node or your onion service depends on. **Never publish a SOCKS port beyond the host:** anyone who reaches it can use your Tor client as theirs.
+A Tor client you already run works as well, C Tor or Arti: point `CRAWL_TOR_PROXY` at its SOCKS port, which must be reachable from the server and take requests without a password. To shorten mainnet Tor rounds, an operator can also run several Tor clients and list their SOCKS ports comma-separated in `CRAWL_TOR_PROXY` (up to 8); each client still carries at most 48 visits at once across every network's round, and the compose file keeps one client by default. A round is a heavy load for one client, so do not share the one your node or your onion service depends on. **Never publish a SOCKS port beyond the host:** anyone who reaches it can use your Tor client as theirs.
 
 #### Add a network
 
