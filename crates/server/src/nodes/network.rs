@@ -51,15 +51,16 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
             // Asked after the wait, not before it: a round whose counts the store would refuse
             // is an hour of connections for nothing.
             match table.store.gate() {
-                Gate::Open => round(&table.store, chain).await.map(Some),
-                Gate::Refused => Err("refused"),
-                Gate::Held | Gate::Waiting => Ok(None),
+                Gate::Open => round(&table.store, chain).await.map(Outcome::Kept),
+                Gate::Refused => Ok(Outcome::Refused),
+                Gate::Held | Gate::Waiting => Ok(Outcome::Waiting),
             }
         };
         match kept.await {
-            Ok(None) => sleep(Duration::from_secs(2)).await,
-            Err("refused") => return,
-            Ok(Some(round)) => {
+            Ok(Outcome::Waiting) => sleep(Duration::from_secs(2)).await,
+            // The store is for another chain and takes nothing more: no round can be kept.
+            Ok(Outcome::Refused) => return,
+            Ok(Outcome::Kept(round)) => {
                 failures = 0;
                 logging::emit(&NetworkRoundFinished {
                     network,
@@ -96,6 +97,13 @@ async fn due(last: Option<u64>, now: u64) {
     let wait = last.map_or(0, |last| last.saturating_add(INTERVAL).saturating_sub(now));
     // A clock set back must not put the next round further away than one interval.
     sleep(Duration::from_secs(wait.min(INTERVAL))).await;
+}
+
+enum Outcome {
+    Kept(Kept),
+    /// The store is not accepting writes yet, or for now.
+    Waiting,
+    Refused,
 }
 
 /// What is logged of a round.
