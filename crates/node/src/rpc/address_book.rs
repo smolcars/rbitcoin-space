@@ -1,5 +1,5 @@
 //! Reduce getnodeaddresses to distinct IP endpoints as the rows decode.
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
@@ -12,23 +12,37 @@ mod geography;
 pub use geography::{Distribution, Geography};
 
 const MAX_ROWS: usize = 16_384;
+/// The service bit of an address that accepts the encrypted transport (BIP 324).
+const P2P_V2: u64 = 1 << 11;
 
-/// Deliberately neither serializable nor printable. Raw addresses stay in the RPC client.
-pub struct AddressBook(HashSet<SocketAddr>);
+/// Each endpoint, and whether it is advertised as accepting the encrypted transport.
+///
+/// Deliberately neither serializable nor printable. The addresses leave it one way,
+/// [`AddressBook::into_endpoints`], and no caller of that may keep, log or serve one.
+pub struct AddressBook(HashMap<SocketAddr, bool>);
 
 impl AddressBook {
     pub fn counts(&self) -> (u32, u32) {
-        let ipv4 = self.0.iter().filter(|s| s.is_ipv4()).count();
+        let ipv4 = self.0.keys().filter(|s| s.is_ipv4()).count();
         (ipv4 as u32, (self.0.len() - ipv4) as u32)
     }
 
     /// Combine books without exposing their contents to the caller.
     pub fn merge(&mut self, other: Self) {
-        self.0.extend(other.0);
+        for (endpoint, v2) in other.0 {
+            *self.0.entry(endpoint).or_default() |= v2;
+        }
     }
 
     pub fn contains(&self, endpoint: &SocketAddr) -> bool {
-        self.0.contains(endpoint)
+        self.0.contains_key(endpoint)
+    }
+
+    /// The endpoints themselves, each with whether it is advertised as accepting the encrypted
+    /// transport, for the network observer to connect to where a chain has no DNS seeds. The
+    /// book is spent.
+    pub fn into_endpoints(self) -> impl Iterator<Item = (SocketAddr, bool)> {
+        self.0.into_iter()
     }
 }
 
@@ -44,6 +58,9 @@ struct Entry {
     network: String,
     address: String,
     port: u16,
+    /// Absent from a node that does not say: the endpoint is then taken as speaking V1.
+    #[serde(default)]
+    services: u64,
 }
 
 impl<'de> Deserialize<'de> for AddressBook {
@@ -57,7 +74,7 @@ impl<'de> Deserialize<'de> for AddressBook {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut rows: A) -> Result<AddressBook, A::Error> {
-                let mut endpoints = HashSet::new();
+                let mut endpoints = HashMap::new();
                 let mut count = 0;
                 while let Some(row) = rows.next_element::<Entry>()? {
                     count += 1;
@@ -74,7 +91,8 @@ impl<'de> Deserialize<'de> for AddressBook {
                         ("ipv4", Ok(ip @ IpAddr::V4(_))) | ("ipv6", Ok(ip @ IpAddr::V6(_))) => ip,
                         _ => return Err(A::Error::custom("invalid address book entry")),
                     };
-                    endpoints.insert(SocketAddr::new(ip, row.port));
+                    *endpoints.entry(SocketAddr::new(ip, row.port)).or_default() |=
+                        row.services & P2P_V2 != 0;
                 }
                 Ok(AddressBook(endpoints))
             }
