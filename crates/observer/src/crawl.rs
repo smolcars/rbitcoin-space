@@ -192,21 +192,10 @@ pub async fn crawl<D: Dial>(
     let mut open_counts = [0usize; 3];
     let mut turn = 0;
     loop {
-        let next = frontier.ready(
-            &open_counts,
-            turn,
-            &[false; Family::ALL.len()],
-            dial.as_ref(),
-        );
-        let blocked = if next.is_none() {
-            frontier.blocked_on_shared(&open_counts, dial.as_ref())
-        } else {
-            None
-        };
-        if next.is_none() && blocked.is_none() && visits.is_empty() {
+        let next = frontier.ready(&open_counts, turn, &[false; Family::ALL.len()]);
+        if next.is_none() && visits.is_empty() {
             break;
         }
-        let wait_family = blocked.unwrap_or(Family::Ipv4);
         tokio::select! {
             biased;
             () = sleep_until(deadline) => {
@@ -257,7 +246,7 @@ pub async fn crawl<D: Dial>(
                 // must not cost this one's other families their dials.
                 let mut full = [false; Family::ALL.len()];
                 let taken = loop {
-                    let Some(family) = frontier.ready(&open_counts, turn, &full, dial.as_ref()) else {
+                    let Some(family) = frontier.ready(&open_counts, turn, &full) else {
                         break None;
                     };
                     let Some(place) = dial.try_place(family) else {
@@ -297,7 +286,6 @@ pub async fn crawl<D: Dial>(
                     *c += 1;
                 }
             }
-            () = dial.wait_shared(wait_family), if blocked.is_some() => {}
         }
     }
     // An endpoint still waiting for its second connection when the time ran out failed its first.
@@ -633,15 +621,14 @@ impl Frontier {
         }
     }
 
-    /// A family with an endpoint waiting, a free slot, and a free shared place (if any), looking
-    /// first at the one whose `turn` it is and past those marked `full`. Families take turns, so
-    /// one with a long queue does not use every dial.
-    fn ready<D: Dial>(
+    /// A family with an endpoint waiting and a free slot, looking first at the one whose `turn`
+    /// it is and past those marked `full`. Families take turns, so one with a long queue does
+    /// not use every dial.
+    fn ready(
         &self,
         open_counts: &[usize; 3],
         turn: usize,
         full: &[bool; Family::ALL.len()],
-        dial: &D,
     ) -> Option<Family> {
         for step in 0..Family::ALL.len() {
             let at = (turn + step) % Family::ALL.len();
@@ -653,30 +640,7 @@ impl Frontier {
             ) else {
                 continue;
             };
-            if !queue.is_empty()
-                && busy < slots
-                && full.get(at) != Some(&true)
-                && dial.shared_available(family)
-            {
-                return Some(family);
-            }
-        }
-        None
-    }
-
-    /// A family that has endpoints waiting and crawl slots free, but cannot proceed only because
-    /// its shared limit is currently full.
-    fn blocked_on_shared<D: Dial>(&self, open_counts: &[usize; 3], dial: &D) -> Option<Family> {
-        for at in 0..Family::ALL.len() {
-            let (Some(&family), Some(queue), Some(&slots), Some(&busy)) = (
-                Family::ALL.get(at),
-                self.queues.get(at),
-                self.slots.get(at),
-                open_counts.get(at),
-            ) else {
-                continue;
-            };
-            if !queue.is_empty() && busy < slots && !dial.shared_available(family) {
+            if !queue.is_empty() && busy < slots && full.get(at) != Some(&true) {
                 return Some(family);
             }
         }

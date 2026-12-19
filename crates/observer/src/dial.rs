@@ -10,7 +10,6 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, SemaphorePermit};
-use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::Failure;
@@ -69,28 +68,12 @@ pub trait Dial: Send + Sync + 'static {
         None
     }
 
-    /// Whether a visit of `family` can currently take a place in any shared limit.
-    fn shared_available(&self, family: Family) -> bool {
-        self.shared(family)
-            .is_none_or(|limit| limit.available_permits() > 0)
-    }
-
     /// Tries to reserve a place in `family`'s shared limit before counting or opening the visit.
     /// Returns `None` when the shared limit is currently full.
     fn try_place(&self, family: Family) -> Option<Place> {
         match self.shared(family) {
             Some(limit) => limit.try_acquire().ok().map(Place::from_permit),
             None => Some(Place::none()),
-        }
-    }
-
-    /// Waits until a place opens in `family`'s shared limit (without holding it across pacing).
-    fn wait_shared(&self, family: Family) -> impl Future<Output = ()> + Send {
-        let shared = self.shared(family);
-        async move {
-            if let Some(limit) = shared {
-                let _ = limit.acquire().await;
-            }
         }
     }
 
@@ -176,18 +159,6 @@ impl Dial for Tcp {
         }
     }
 
-    fn shared_available(&self, family: Family) -> bool {
-        match family {
-            Family::Ipv4 | Family::Ipv6 => true,
-            Family::OnionV3 => self.tor.as_ref().is_some_and(|tor| {
-                tor.clients.iter().any(|client| {
-                    client.busy.load(Ordering::Relaxed) < tor.slots
-                        && client.shared.is_none_or(|s| s.available_permits() > 0)
-                })
-            }),
-        }
-    }
-
     fn try_place(&self, family: Family) -> Option<Place> {
         if family != Family::OnionV3 {
             return Some(Place::none());
@@ -238,21 +209,6 @@ impl Dial for Tcp {
         None
     }
 
-    fn wait_shared(&self, family: Family) -> impl Future<Output = ()> + Send {
-        let sems: Vec<&'static Semaphore> = match (family, &self.tor) {
-            (Family::OnionV3, Some(tor)) => tor
-                .clients
-                .iter()
-                .filter(|c| c.busy.load(Ordering::Relaxed) < tor.slots)
-                .filter_map(|c| c.shared)
-                .collect(),
-            _ => Vec::new(),
-        };
-        async move {
-            wait_any(&sems).await;
-        }
-    }
-
     async fn dial(&self, endpoint: Endpoint) -> Result<TcpStream, Failure> {
         self.dial_placed(endpoint, None).await
     }
@@ -301,24 +257,6 @@ impl Dial for Tcp {
                 _ => Failure::Local,
             }),
             Err(_) => Err(Failure::ConnectTimeout),
-        }
-    }
-}
-
-async fn wait_any(semaphores: &[&'static Semaphore]) {
-    match semaphores {
-        [] => {}
-        [only] => {
-            let _ = only.acquire().await;
-        }
-        many => {
-            let mut waits = JoinSet::new();
-            for &sem in many {
-                waits.spawn(async move {
-                    let _ = sem.acquire().await;
-                });
-            }
-            let _ = waits.join_next().await;
         }
     }
 }
@@ -469,15 +407,11 @@ async fn ask<S: AsyncRead + AsyncWrite + Unpin>(
     let Ok(length) = u8::try_from(name.len()) else {
         return Err(Failure::Local);
     };
-    let mut stack = [0u8; 5 + 255 + 2];
-    let total = 5 + name.len() + 2;
-    let request = stack.get_mut(..total).ok_or(Failure::Local)?;
-    let (head, rest) = request.split_at_mut(5);
-    let (host, tail) = rest.split_at_mut(name.len());
-    head.copy_from_slice(&[SOCKS, CONNECT, 0, BY_NAME, length]);
-    host.copy_from_slice(name.as_bytes());
-    tail.copy_from_slice(&port.to_be_bytes());
-    timeout_at(by, stream.write_all(request))
+    let mut request = Vec::with_capacity(7 + name.len());
+    request.extend_from_slice(&[SOCKS, CONNECT, 0, BY_NAME, length]);
+    request.extend_from_slice(name.as_bytes());
+    request.extend_from_slice(&port.to_be_bytes());
+    timeout_at(by, stream.write_all(&request))
         .await
         .map_err(|_| Failure::Local)?
         .map_err(|_| Failure::Local)?;
@@ -786,65 +720,17 @@ mod tests {
             ipv6: 0,
             tor: Some(pool),
         };
-        assert!(tcp.shared_available(Family::OnionV3));
         let p0 = tcp.try_place(Family::OnionV3).unwrap();
         assert_eq!(p0.tor_index(), Some(0));
-        assert!(tcp.shared_available(Family::OnionV3));
         // Second reservation moves to the other client instead of overloading client 0.
         let p1 = tcp.try_place(Family::OnionV3).unwrap();
         assert_eq!(p1.tor_index(), Some(1));
-        assert!(!tcp.shared_available(Family::OnionV3));
         assert!(tcp.try_place(Family::OnionV3).is_none());
         // Dropping client 0's place makes client 0 available again.
         drop(p0);
-        assert!(tcp.shared_available(Family::OnionV3));
         let p2 = tcp.try_place(Family::OnionV3).unwrap();
         assert_eq!(p2.tor_index(), Some(0));
         drop((p1, p2));
-        assert_eq!((s0.available_permits(), s1.available_permits()), (1, 1));
-    }
-
-    #[tokio::test]
-    async fn tor_pool_wait_shared_wakes_when_any_client_has_a_place() {
-        let s0: &'static Semaphore = Box::leak(Box::new(Semaphore::new(1)));
-        let s1: &'static Semaphore = Box::leak(Box::new(Semaphore::new(1)));
-        let pool = Tor::pool(
-            [
-                TorProxy {
-                    addr: SocketAddr::from(([127, 0, 0, 1], 1)),
-                    shared: Some(s0),
-                },
-                TorProxy {
-                    addr: SocketAddr::from(([127, 0, 0, 1], 2)),
-                    shared: Some(s1),
-                },
-            ],
-            2,
-            Duration::from_secs(30),
-        )
-        .unwrap();
-        let tcp = Tcp {
-            connect: Duration::from_secs(1),
-            ipv4: 8,
-            ipv6: 0,
-            tor: Some(pool),
-        };
-        let hold0 = s0.acquire().await.unwrap();
-        let hold1 = s1.acquire().await.unwrap();
-        assert!(!tcp.shared_available(Family::OnionV3));
-
-        let wait = tokio::spawn(async move {
-            tcp.wait_shared(Family::OnionV3).await;
-            assert!(tcp.shared_available(Family::OnionV3));
-        });
-        tokio::task::yield_now().await;
-        assert!(!wait.is_finished());
-
-        // Releasing client 1's shared permit wakes the waiter without leaking any permit.
-        drop(hold1);
-        wait.await.unwrap();
-        assert_eq!((s0.available_permits(), s1.available_permits()), (0, 1));
-        drop(hold0);
         assert_eq!((s0.available_permits(), s1.available_permits()), (1, 1));
     }
 }

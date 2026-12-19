@@ -47,26 +47,24 @@ const MOVE: [usize; 24] = [
 
 /// `<56 characters>.onion`, the name Tor knows the service with this key by.
 pub(crate) fn name(key: &[u8; 32]) -> String {
-    let mut checked = [0u8; 15 + 32 + 1];
-    let (prefix, rest) = checked.split_at_mut(15);
-    let (body, tail) = rest.split_at_mut(32);
-    prefix.copy_from_slice(b".onion checksum");
-    body.copy_from_slice(key);
-    tail.copy_from_slice(&[VERSION]);
-    let [c0, c1, ..] = sha3_256(&checked);
-    let mut address = [0u8; 32 + 2 + 1];
-    let (addr_key, addr_tail) = address.split_at_mut(32);
-    addr_key.copy_from_slice(key);
-    addr_tail.copy_from_slice(&[c0, c1, VERSION]);
-    let mut name = String::with_capacity(56 + 6);
-    push_base32(&address, &mut name);
+    let mut checked = Vec::with_capacity(48);
+    checked.extend_from_slice(b".onion checksum");
+    checked.extend_from_slice(key);
+    checked.push(VERSION);
+    let digest = sha3_256(&checked);
+    let mut address = Vec::with_capacity(35);
+    address.extend_from_slice(key);
+    address.extend(digest.iter().take(2));
+    address.push(VERSION);
+    let mut name = base32(&address);
     name.push_str(".onion");
     name
 }
 
 /// RFC 4648 base32 in lower case, without padding: Tor's names are a whole number of groups.
-fn push_base32(bytes: &[u8], out: &mut String) {
+fn base32(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
     let (mut bits, mut held) = (0u32, 0u32);
     for &byte in bytes {
         bits = (bits << 8) | u32::from(byte);
@@ -81,12 +79,6 @@ fn push_base32(bytes: &[u8], out: &mut String) {
         let digit = ALPHABET.get(((bits << (5 - held)) & 31) as usize);
         out.extend(digit.map(|&d| char::from(d)));
     }
-}
-
-#[cfg(test)]
-fn base32(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
-    push_base32(bytes, &mut out);
     out
 }
 
