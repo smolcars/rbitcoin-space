@@ -398,6 +398,7 @@ mod tests {
                     event,
                     Event::ReadFailed {
                         read: Read::NetworkRounds,
+                        failures: 4,
                         ..
                     }
                 ) {
@@ -407,7 +408,8 @@ mod tests {
             ..Options::default()
         };
         let store = Store::open(&dir, "regtest", options).unwrap();
-        // A row whose counts cannot be parsed fails the read; it is repaired before a later try.
+        // A row whose counts cannot be parsed fails the read. It is repaired after the fourth
+        // failure: a report that gave up after a few tries would never be read.
         let families = serde_json::to_string(&Families::default()).unwrap();
         store
             .write(|sql| {
