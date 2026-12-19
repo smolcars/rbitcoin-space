@@ -89,19 +89,22 @@ It prints totals only: no address is printed or kept. It connects out from the m
 
 ## Measured
 
-On 2026-12-18, from one home connection with no IPv6 route: IPv4 only, V1 only. Both rounds ran to the end.
+On 2026-12-18, from one home connection with no IPv6 route, so IPv4 only. Every round ran to the end.
 
-| | Signet | Mainnet |
-|---|---|---|
-| Seeds from DNS | 15 | 242 |
-| Connections, dials a second | 64, 30 | 512, 100 |
-| Time | 205 s | 2,187 s |
-| IPv4 known and tried | 2,887 | 217,735 |
-| IPv4 reached | 155 | 7,325 |
-| Reached from the seeds, learned from peers | 10, 145 | 127, 7,198 |
-| Connect timeout, unreachable | 2,483, 241 | 180,511, 29,100 |
-| Closed, silent, wrong network, malformed | 8, 0, 0, 0 | 694, 92, 12, 1 |
-| Reached that advertise the V2 transport | 137 | 6,247 |
-| IPv6 and Tor v3 known, not tried | 1,259, 106 | 89,459, 18,189 |
+| | Signet, V1 only | Signet, both transports | Mainnet, V1 only |
+|---|---|---|---|
+| Seeds from DNS | 15 | 14 | 242 |
+| Connections, dials a second | 64, 30 | 256, 50 | 512, 100 |
+| Time | 205 s | 64 s | 2,187 s |
+| IPv4 known and tried | 2,887 | 2,891 | 217,735 |
+| IPv4 reached | 155 | 156 | 7,325 |
+| Reached over V2, over V1 | 0, 155 | 132, 24 | 0, 7,325 |
+| Reached from the seeds, learned from peers | 10, 145 | 7, 149 | 127, 7,198 |
+| Connect timeout, unreachable | 2,483, 241 | 2,486, 244 | 180,511, 29,100 |
+| Closed, silent, wrong network, malformed | 8, 0, 0, 0 | 5, 0, 0, 0 | 694, 92, 12, 1 |
+| Reached that advertise the V2 transport | 137 | 138 | 6,247 |
+| IPv6 and Tor v3 known, not tried | 1,259, 106 | 1,269, 106 | 89,459, 18,189 |
 
-Most advertised addresses are stale: one in thirty answered on mainnet. That is the cost of a round, and why its time and its dials are bounded rather than its list filtered: an address is not known to be dead until it is tried. The 694 that closed the connection are where V2-only nodes would be. These figures were not compared with another observer's.
+Most advertised addresses are stale: one in thirty answered on mainnet. That is the cost of a round, and why its time and its dials are bounded rather than its list filtered: an address is not known to be dead until it is tried.
+
+Speaking both transports reaches nodes that V1 alone counts as closed: on signet an rbitcoin node, which accepts only V2, and two bridges appeared, and the closed count fell from 8 to 5. The rounds ran minutes apart, so their totals differ by more than the transport. The 694 that closed on mainnet are where its V2-only nodes would be. These figures were not compared with another observer's.
