@@ -23,7 +23,7 @@ Bitcoin nodes speak the legacy transport in the clear (V1), the encrypted one of
 
 A second connection waits its turn at the round's dial rate like any other, ahead of endpoints not yet tried, and the bytes the endpoint may send are counted over both.
 
-The encrypted transport hides the messages from the network in between. It proves nothing about who the peer is, and the round sends nothing secret: it is spoken because some nodes accept nothing else. The cipher and key exchange come from the [`bip324`](https://crates.io/crates/bip324) crate. The reads around them are the crawler's own and are bounded like the rest: a peer may send at most 4,095 random bytes before its marker and 16 decoy packets before its first real one, as the protocol allows, and every byte counts against the same budget as a V1 message.
+The encrypted transport hides the messages from the network in between. It proves nothing about who the peer is, and the round sends nothing secret: it is spoken because some nodes accept nothing else. The cipher and key exchange come from the [`bip324`](https://crates.io/crates/bip324) crate. The reads around them are the crawler's own and are bounded like the rest: a peer may send at most 4,095 random bytes before its marker, which is the protocol's limit, and 16 decoy packets before its first real one, which is ours, and every byte counts against the same budget as a V1 message.
 
 ## What is counted
 
