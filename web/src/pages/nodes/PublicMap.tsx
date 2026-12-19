@@ -61,7 +61,9 @@ export default function PublicMap(props: { reached: Distribution; edition: strin
             )}
           </For>
         </ol>
-        <More label={`All ${countries().length} countries`}>
+        <More
+          label={countries().length === 1 ? "The country" : `All ${countries().length} countries`}
+        >
           <DataTable
             caption="Reached IPv4 and IPv6 endpoints by country"
             columns={columns}

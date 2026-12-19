@@ -182,6 +182,10 @@
     color: var(--color-text);
     font-weight: var(--weight-medium);
   }
+  /* A round's counts run to a million, so the ranked rows keep room for seven digits. */
+  .public {
+    --rank-count: 9ch;
+  }
   /* Counts that do not add up to their total never push a bar past its track. */
   .public .nodes__bar span {
     max-width: 100%;

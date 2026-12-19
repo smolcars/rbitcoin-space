@@ -36,6 +36,8 @@ const PublicMap = lazy(() => import("./PublicMap"));
 const COVERAGE = "/nodes/public?view=coverage";
 const ALL = { key: "all", label: "All" } as const;
 const share = (part: number, whole: number) => (whole === 0 ? 0 : (100 * part) / whole);
+/** The clients the Overview names; the ones past them are summed in a line under the list. */
+const LISTED = 6;
 const endpoints = (n: number) => `${groupDigits(n)} ${n === 1 ? "endpoint" : "endpoints"}`;
 
 export default function PublicPage() {
@@ -325,7 +327,18 @@ function Overview(props: { report: PublicReport }) {
       <div class="nodes__groups">
         <section>
           <SectionHeader title="Reported clients" />
-          <Ranks rows={clients().rows.slice(0, 3)} total={round().reached} />
+          <Ranks rows={clients().rows.slice(0, LISTED)} total={round().reached} />
+          <Show when={clients().rows.length > LISTED}>
+            <p class="public__foot">
+              {endpoints(
+                clients()
+                  .rows.slice(LISTED)
+                  .reduce((sum, row) => sum + row.count, 0),
+              )}{" "}
+              report {clients().rows.length - LISTED} other{" "}
+              {clients().rows.length - LISTED === 1 ? "client" : "clients"}.
+            </p>
+          </Show>
           <Show when={clients().remaining > 0}>
             <p class="public__foot">
               {endpoints(clients().remaining)} in smaller version groups{" "}

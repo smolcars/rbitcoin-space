@@ -109,7 +109,8 @@
   }
   .nodes__rank {
     display: grid;
-    grid-template-columns: minmax(6rem, 1.4fr) 1fr 4ch 7ch;
+    /* Wide enough for a local node's peers; a page with larger counts sets its own. */
+    grid-template-columns: minmax(6rem, 1.4fr) 1fr var(--rank-count, 4ch) 7ch;
     gap: var(--space-3);
     align-items: center;
     min-height: 2.5rem;

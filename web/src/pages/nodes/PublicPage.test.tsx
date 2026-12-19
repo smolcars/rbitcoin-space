@@ -135,6 +135,37 @@ test("ranks the reported clients over their releases and splits the transports",
   expect(plain(el)).toContain("30 endpoints in smaller version groups are not split by client.");
 });
 
+test("names six clients and sums the ones past them, so the list accounts for every endpoint", async () => {
+  const software = {
+    "Bitcoin Core 31.1.0": 500,
+    "Bitcoin Knots 29.2.0": 200,
+    "btcd 0.25.0": 80,
+    "rbitcoin 0.10.1": 50,
+    "libbitcoin 4.0.0": 30,
+    Other: 20,
+    "bcoin 2.2.0": 12,
+    Unknown: 8,
+  };
+  serve(() =>
+    Response.json({
+      ...report,
+      latest: { ...report.latest, versions: { ...report.latest.versions, software } },
+    }),
+  );
+  const el = mount(() => <PublicPage />, "/signet/nodes/public");
+  await waitFor(() => expect(el.querySelectorAll(".nodes__rank")).toHaveLength(8));
+  expect(texts(el, ".nodes__rank").slice(0, 6)).toStrictEqual([
+    "Bitcoin Core50055.6%",
+    "Bitcoin Knots20022.2%",
+    "btcd808.9%",
+    "rbitcoin505.6%",
+    "libbitcoin303.3%",
+    "Other202.2%",
+  ]);
+  expect(plain(el)).toContain("20 endpoints report 2 other clients.");
+  expect(plain(el)).not.toContain("smaller version groups");
+});
+
 test("says a round without geography has no map, and draws none", async () => {
   serve(() => Response.json(report));
   const el = mount(() => <PublicPage />, "/signet/nodes/public");

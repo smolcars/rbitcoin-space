@@ -136,6 +136,15 @@ export async function stubPublic(page: Page) {
   };
   const idle = { measured: false, tried: 0, reached: 0, unfinished: 0, failed: none };
   const round = { seconds: 2912, complete: true, reached: 8412, v2: 6124, onion: null };
+  // Both node pages listed as on, so the switch between them is drawn and swept too.
+  await page.route(/\/app\/config$/, async (route) => {
+    const response = await route.fetch();
+    const config = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: { ...config, nodes: ["regtest"], crawl: ["regtest"] },
+    });
+  });
   await page.route("**/regtest/app/nodes/public", (route) =>
     route.fulfill({
       json: {
