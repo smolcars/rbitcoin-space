@@ -53,10 +53,11 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
     let mut failures = 0u32;
     // What earlier runs kept is served from the start. A file not yet stamped with its chain may
     // be another network's: it is read once the store has taken a round of this one.
+    let warm = Instant::now() + WARM_UP;
     if !table.store.unstamped() {
         ctx.network.publish(&table.store).await;
     }
-    sleep(WARM_UP).await;
+    sleep_until(warm).await;
     loop {
         let kept = async {
             let last = rounds::latest(&table.store).await.map_err(|e| e.label())?;
