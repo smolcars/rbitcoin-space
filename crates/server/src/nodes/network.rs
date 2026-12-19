@@ -711,16 +711,25 @@ mod tests {
             address
         }
 
+        // A port that stays taken and greets no one: a client that is down, at a port no
+        // listener made later in this test can be given.
+        async fn down() -> SocketAddr {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+            address
+        }
+
         // Several clients: each that answers has the limit at its place in the setting, and
         // one that is down is left out without costing the round the others.
-        let (a, b) = (greets().await, greets().await);
-        let named = [a.to_string(), proxy.to_string(), b.to_string()];
+        let (a, b, gone) = (greets().await, greets().await, down().await);
+        let named = [a.to_string(), gone.to_string(), b.to_string()];
         let pool = tor(&named).await.unwrap();
         assert_eq!(pool.proxies().collect::<Vec<_>>(), vec![a, b]);
         let place = |at: usize| std::ptr::from_ref(&TOR[at]);
         assert_eq!(limits(&pool), [place(0), place(2)]);
         // A round that finds only the last of them has the same limit for it.
-        let named = [proxy.to_string(), other.to_string(), b.to_string()];
+        let named = [gone.to_string(), down().await.to_string(), b.to_string()];
         assert_eq!(limits(&tor(&named).await.unwrap()), [place(2)]);
 
         // One client named twice would have two limits: Tor is left out and the reason given.

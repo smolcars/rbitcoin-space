@@ -334,7 +334,6 @@ impl Tor {
         // Equals take turns at being first, so one that fails at once is not always chosen.
         let count = state.health.len();
         let first = state.turn % count.max(1);
-        state.turn = state.turn.wrapping_add(1);
         let mut order: Vec<(usize, usize, usize)> = (0..count)
             .filter_map(|turn| {
                 let at = (first + turn) % count;
@@ -359,6 +358,8 @@ impl Tor {
             let trial = working && health.failed >= FAILING;
             health.busy += 1;
             health.on_trial |= trial;
+            // The next turn is the client after this one's, whichever had this turn.
+            state.turn = at + 1;
             return Some(Place {
                 _permit: permit,
                 tor: Some((Arc::clone(&self.clients), at)),

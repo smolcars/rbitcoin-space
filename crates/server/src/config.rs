@@ -1223,17 +1223,18 @@ fn parse_crawl_tor_proxies(raw: &str) -> Result<Vec<String>, String> {
             .to_owned()
     };
     let mut proxies = Vec::new();
+    // By host and port as read, so the same client spelled another way is still the same.
+    let mut named: Vec<(String, u16)> = Vec::new();
     for item in raw.split(',') {
         let entry = item.trim();
-        if entry.is_empty() || host_port(entry).is_none_or(|(_, port)| port.is_none()) {
+        let Some((host, Some(port))) = host_port(entry) else {
+            return Err(err());
+        };
+        let name = (host.to_ascii_lowercase(), port);
+        if named.contains(&name) {
             return Err(err());
         }
-        if proxies
-            .iter()
-            .any(|existing: &String| existing.eq_ignore_ascii_case(entry))
-        {
-            return Err(err());
-        }
+        named.push(name);
         proxies.push(entry.to_owned());
     }
     if proxies.is_empty() || proxies.len() > MAX_CRAWL_TOR_PROXIES {
@@ -1480,6 +1481,7 @@ mod tests {
             "tor1:9050,",
             "tor1:9050,tor1:9050",
             "tor1:9050,TOR1:9050",
+            "tor1:9050,tor1:09050",
             "t1:9050,t2:9050,t3:9050,t4:9050,t5:9050,t6:9050,t7:9050,t8:9050,t9:9050",
         ] {
             v.push(("CRAWL_TOR_PROXY", bad));

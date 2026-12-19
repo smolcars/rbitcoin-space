@@ -976,7 +976,7 @@ From [`SECURITY.md`](SECURITY.md), for the operator:
 - [ ] `.env`, `server.env` and `rpc.cookie` are readable by their owners only, and the password is long and random.
 - [ ] Behind a tunnel: `cloudflared/credentials.json` is mode `400`, owned by 65532, and nowhere else but your backups; `cert.pem` is not on the server.
 - [ ] As an onion service: `172.30.111.3` is not in `TRUSTED_PROXIES`, and the key backup is owner-only and offline.
-- [ ] With a Tor client for the observer: its SOCKS port is published nowhere, and `CRAWL_TOR_PROXY` names that client and nothing else.
+- [ ] With Tor clients for the observer: no SOCKS port of theirs is published anywhere, and `CRAWL_TOR_PROXY` names those clients, each once, and nothing else.
 - [ ] The limits are at their defaults or raised for a stated reason; none is switched off (none can be).
 - [ ] `BROADCAST_ENABLED=false` if you do not want the site to relay transactions.
 - [ ] The image is pinned to a version, and you watch the releases for security fixes.
