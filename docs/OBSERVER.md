@@ -21,7 +21,7 @@ Bitcoin nodes speak the legacy transport in the clear (V1), the encrypted one of
 - When the connection opens and the handshake then fails in a way the wrong transport explains, the endpoint is tried once more on the other, over a new connection. From V1 that is a peer that hangs up. From V2 it is one that hangs up, answers with something that is not a key exchange, or says nothing.
 - An endpoint that does not accept the connection is not tried again. No endpoint gets more than two connections in a round, and it is counted once: as reached on the transport that worked, or as one failure. Of two failures the V1 one is kept, because only V1 can tell a node of another chain from a closed door.
 
-The second connection uses the visit's own slot and is not held to the round's dial rate; only endpoints that accepted a connection get one.
+A second connection waits its turn at the round's dial rate like any other, ahead of endpoints not yet tried, and the bytes the endpoint may send are counted over both.
 
 The encrypted transport hides the messages from the network in between. It proves nothing about who the peer is, and the round sends nothing secret: it is spoken because some nodes accept nothing else. The cipher and key exchange come from the [`bip324`](https://crates.io/crates/bip324) crate. The reads around them are the crawler's own and are bounded like the rest: a peer may send at most 4,095 random bytes before its marker and 16 decoy packets before its first real one, as the protocol allows, and every byte counts against the same budget as a V1 message.
 
@@ -43,7 +43,7 @@ A visit that fails has one cause:
 |---|---|
 | `unreachable` | The connection was refused or had no route |
 | `connect_timeout` | The connection did not open in time |
-| `closed` | The peer closed the connection before finishing the handshake, on both transports when both were tried |
+| `closed` | The peer closed the connection before finishing the handshake. When both transports were tried, this is what happened on V1 |
 | `silent` | The connection opened and the handshake did not finish in time |
 | `wrong_network` | Something answered without this chain's magic: another chain, or another service |
 | `malformed` | It answered under this chain's magic with something the protocol does not allow |
@@ -64,8 +64,8 @@ Peers choose what they advertise, so each address is a stranger asking us to con
 | Addresses taken from one peer | 2,000 (`MAX_LEARNED`): a full answer is 1,000 |
 | Endpoints heard of in a round | `Limits::max_candidates`. Past it new addresses are dropped and the round reports `truncated` |
 | Connections open at once | `Dial::slots`, for each family on its own |
-| New connections a second | `Limits::dials_per_second` |
-| Bytes read from one peer | 4 MiB, and 1 MiB a message |
+| New connections a second | `Limits::dials_per_second`, second connections included |
+| Bytes read from one endpoint | 4 MiB a round over its connections, and 1 MiB a message |
 | Time | `Timing` bounds each part of a visit, our own writes included, so a peer that stops reading cannot hold one open. `Limits::round` bounds the whole round |
 
 A message we have no use for is read and dropped unparsed and unchecked. In one we do read, a list longer than the protocol allows, a wrong checksum or a field past its length ends the visit.

@@ -16,9 +16,9 @@ use crate::{Failure, Transport};
 pub const MAX_LEARNED: usize = 2 * MAX_ADDRESSES;
 /// An answer to `getaddr` is longer than this. A shorter `addr` is a peer announcing itself.
 const AN_ANSWER: usize = 10;
-/// Bytes read from one peer, whatever the transport: a handshake and two full address messages
-/// fit several times over.
-const BUDGET: usize = 4 << 20;
+/// Bytes read from one endpoint in a round, over both its connections when it gets two: a
+/// handshake and two full address messages fit several times over.
+pub(crate) const BUDGET: usize = 4 << 20;
 /// Messages a peer may send between its `version` and its `verack`.
 const MAX_BEFORE_VERACK: usize = 16;
 
@@ -58,22 +58,23 @@ pub(crate) struct Observed {
 /// Completes the handshake over `stream`, speaking `transport`, and asks for addresses. A peer
 /// counts as reached once it has sent its `version` for this chain and acknowledged ours; what
 /// happens after (no addresses, a dropped connection) only decides how much we learn from it.
+/// `budget` is the bytes the endpoint may still send, and is charged for what is read.
 pub(crate) async fn observe<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     chain: &Chain,
     user_agent: &str,
     timing: &Timing,
     transport: Transport,
+    budget: &mut usize,
 ) -> Result<Observed, Failure> {
     // Buffered, so the many small reads of an encrypted link are not a system call each.
     let mut stream = BufReader::new(stream);
-    let mut budget = BUDGET;
     let (mut link, version) = timeout(timing.handshake, async {
         let mut link = match transport {
             Transport::V1 => Link::V1,
-            Transport::V2 => Link::open_v2(&mut stream, chain.magic, &mut budget).await?,
+            Transport::V2 => Link::open_v2(&mut stream, chain.magic, budget).await?,
         };
-        let version = handshake(&mut stream, &mut link, chain, user_agent, &mut budget).await?;
+        let version = handshake(&mut stream, &mut link, chain, user_agent, budget).await?;
         Ok::<_, Failure>((link, version))
     })
     .await
@@ -91,14 +92,7 @@ pub(crate) async fn observe<S: AsyncRead + AsyncWrite + Unpin>(
     // would otherwise hold a write, and with it the visit, for as long as it liked.
     let _ = timeout(
         timing.addresses,
-        addresses(
-            &mut stream,
-            &mut link,
-            chain,
-            timing,
-            &mut budget,
-            &mut observed,
-        ),
+        addresses(&mut stream, &mut link, chain, timing, budget, &mut observed),
     )
     .await;
     // Dropping the stream closes it; nothing more is awaited from the peer.

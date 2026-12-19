@@ -27,7 +27,7 @@ use bip324::{
 use bitcoin::consensus::{deserialize, serialize};
 use bitcoin::hashes::{Hash, sha256d};
 use bitcoin::p2p::address::{AddrV2, AddrV2Message, Address};
-use bitcoin::p2p::message::{NetworkMessage, RawNetworkMessage};
+use bitcoin::p2p::message::{CommandString, NetworkMessage, RawNetworkMessage};
 use bitcoin::p2p::message_network::VersionMessage;
 use bitcoin::p2p::{Magic, ServiceFlags};
 use bitcoin::secp256k1::Secp256k1;
@@ -77,6 +77,9 @@ enum Kind {
     PingsAndNeverReads,
     /// Answers a V2 key with its own, then random bytes without end and never the marker.
     GarbageWithoutEnd,
+    /// Sends its `version`, then messages of no use to anyone, as large as it is let: in V1 a few
+    /// before it hangs up, in V2 without end.
+    Floods,
 }
 
 /// Which transports a node accepts.
@@ -260,7 +263,8 @@ impl Peer {
             Kind::OtherChain
             | Kind::NeverAcks
             | Kind::PingsAndNeverReads
-            | Kind::GarbageWithoutEnd => true,
+            | Kind::GarbageWithoutEnd
+            | Kind::Floods => true,
         };
 
         // The first four bytes tell a V1 hello, which opens with the magic, from a V2 key.
@@ -328,6 +332,21 @@ impl Peer {
             wire.send(&mut stream, magic, NetworkMessage::SendAddrV2)
                 .await?;
         }
+        if matches!(self.kind, Kind::Floods) {
+            let v1 = matches!(wire, Wire::Plain(_));
+            let flood = NetworkMessage::Unknown {
+                command: CommandString::try_from_static("flood").unwrap(),
+                payload: vec![0; FLOOD],
+            };
+            for sent in 0.. {
+                if v1 && sent == FLOODS_IN_V1 {
+                    return Some(());
+                }
+                wire.send(&mut stream, magic, flood.clone()).await?;
+                // Written in full only if the crawl read it.
+                heard.lock().unwrap().push((me, "flood".into()));
+            }
+        }
         if matches!(self.kind, Kind::NeverAcks) {
             let mut rest = Vec::new();
             stream.read_to_end(&mut rest).await.ok()?;
@@ -372,6 +391,11 @@ impl Peer {
         }
     }
 }
+
+/// The size of one of a flooding peer's messages, and how many it sends in V1 before it hangs up:
+/// most of what one endpoint may send in a round.
+const FLOOD: usize = 900 << 10;
+const FLOODS_IN_V1: usize = 4;
 
 /// A lab peer's side of a connection: in the clear, or encrypted with the `bip324` crate's own
 /// responder.
@@ -1053,4 +1077,71 @@ async fn a_key_exchange_that_never_ends_is_given_up() {
     assert_eq!(count.failed.closed, 1);
     assert_eq!(dials(&lab, v4(2)), 2);
     assert_eq!(lab.open.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn second_connections_wait_their_turn_at_the_rate() {
+    // Ten nodes that hang up on V1: twenty connections, and one to the node that names them.
+    let nodes: Vec<_> = (2..=11).map(v4).collect();
+    let mut peers = vec![(v4(1), node(&nodes))];
+    peers.extend(nodes.iter().map(|&e| (e, speaking(Speaks::V2, &[]))));
+    let limits = Limits {
+        dials_per_second: 2,
+        ..limits()
+    };
+    let started = tokio::time::Instant::now();
+    let (round, lab) = run_with(Lab::new(peers), &[v4(1)], limits).await;
+
+    let count = round.family(Family::Ipv4);
+    assert_eq!((count.tried, count.reached), (11, 11));
+    assert_eq!(lab.dialled().len(), 21);
+    // Twenty-one dials at two a second: the last starts ten seconds after the first.
+    assert!(started.elapsed() >= Duration::from_secs(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_endpoint_gets_one_allowance_of_bytes_for_both_connections() {
+    let floods = Peer {
+        speaks: Speaks::Both,
+        ..other(Kind::Floods)
+    };
+    let lab = Lab::new([(v4(1), node(&[v4(2)])), (v4(2), floods)]);
+    let (round, lab) = run(lab, &[v4(1)]).await;
+
+    assert_eq!(round.ended, Ended::Complete);
+    assert_eq!(reached(&round), [v4(1)].into());
+    let count = round.family(Family::Ipv4);
+    assert_eq!((count.tried, count.failed.closed), (2, 1));
+    assert_eq!(dials(&lab, v4(2)), 2);
+    // Its first connection used most of the allowance, so the second, on V2, was dropped at
+    // its first large message and not after as many again.
+    let floods = lab.heard(v4(2)).iter().filter(|m| *m == "flood").count();
+    assert_eq!(floods, FLOODS_IN_V1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_endpoint_waiting_for_its_second_connection_at_the_end_is_a_failure() {
+    // One dial a second, and half a second after the seed's visit ends: time for the V1 hello
+    // the node hangs up on, and none for the V2 one.
+    let lab = Lab::new([
+        (v4(1), node(&[v4(2), v4(3)])),
+        (v4(2), speaking(Speaks::V2, &[])),
+        (v4(3), other(Kind::Mute)),
+    ])
+    .slots(1, 0, 0);
+    let limits = Limits {
+        dials_per_second: 1,
+        round: Timing::default().addresses + Duration::from_millis(500),
+        ..limits()
+    };
+    let (round, _) = run_with(lab, &[v4(1)], limits).await;
+
+    assert_eq!(round.ended, Ended::OutOfTime);
+    let count = round.family(Family::Ipv4);
+    assert_eq!(count.tried, 2);
+    assert_eq!(
+        count.tried,
+        count.reached + count.failed.total() + count.unfinished
+    );
+    assert_eq!((count.reached, count.failed.closed), (1, 1));
 }

@@ -194,6 +194,10 @@ impl Link {
                 let command = SHORT.get(usize::from(name)).copied().unwrap_or("");
                 (command.as_bytes(), rest)
             };
+            // The packet's limit allows for a name written out; a short one leaves no extra room.
+            if payload.len() > MAX_PAYLOAD {
+                return Err(WireError::Malformed);
+            }
             let Some(parse) = wire::parser(command) else {
                 return Ok(Message::Other);
             };
