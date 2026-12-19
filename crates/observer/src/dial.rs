@@ -145,11 +145,8 @@ async fn within<S: AsyncRead + AsyncWrite + Unpin>(
     let mut stream = timeout_at(by, greeted)
         .await
         .map_err(|_| Failure::Local)??;
-    match timeout_at(by, ask(&mut stream, name, port)).await {
-        Ok(Ok(())) => Ok(stream),
-        Ok(Err(failure)) => Err(failure),
-        Err(_) => Err(Failure::ConnectTimeout),
-    }
+    ask(&mut stream, name, port, by).await?;
+    Ok(stream)
 }
 
 /// The opening of SOCKS: we offer to speak without a password, and the client must agree.
@@ -171,11 +168,14 @@ async fn agree<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> Result<(), 
 /// at the service's first.
 ///
 /// A failure of the client (gone, not SOCKS, an answer we cannot read) is ours and is `Local`;
-/// only what the client says of the service is counted against the endpoint.
+/// only what the client says of the service is counted against the endpoint. So with time: a
+/// client that has not begun to answer by `by` is still looking for the service, and one that
+/// will not take the request or stops part way through its answer is at fault itself.
 async fn ask<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     name: &str,
     port: u16,
+    by: Instant,
 ) -> Result<(), Failure> {
     let Ok(length) = u8::try_from(name.len()) else {
         return Err(Failure::Local);
@@ -184,16 +184,28 @@ async fn ask<S: AsyncRead + AsyncWrite + Unpin>(
     request.extend_from_slice(&[SOCKS, CONNECT, 0, BY_NAME, length]);
     request.extend_from_slice(name.as_bytes());
     request.extend_from_slice(&port.to_be_bytes());
-    stream
-        .write_all(&request)
+    timeout_at(by, stream.write_all(&request))
         .await
+        .map_err(|_| Failure::Local)?
         .map_err(|_| Failure::Local)?;
-    let mut head = [0u8; 4];
+    let mut version = [0u8; 1];
+    timeout_at(by, stream.read_exact(&mut version))
+        .await
+        .map_err(|_| Failure::ConnectTimeout)?
+        .map_err(|_| Failure::Local)?;
+    timeout_at(by, answer(stream, u8::from_be_bytes(version)))
+        .await
+        .map_err(|_| Failure::Local)?
+}
+
+/// The rest of the client's answer after its first byte, `version`, and what it says.
+async fn answer<S: AsyncRead + Unpin>(stream: &mut S, version: u8) -> Result<(), Failure> {
+    let mut head = [0u8; 3];
     stream
         .read_exact(&mut head)
         .await
         .map_err(|_| Failure::Local)?;
-    let [version, reply, reserved, bound] = head;
+    let [reply, reserved, bound] = head;
     if version != SOCKS || reserved != 0 {
         return Err(Failure::Local);
     }
@@ -265,7 +277,8 @@ mod tests {
             client.write_all(after).await.unwrap();
         });
         agree(&mut ours).await.unwrap();
-        let outcome = ask(&mut ours, NAME, 8333).await;
+        let far = Instant::now() + Duration::from_secs(60);
+        let outcome = ask(&mut ours, NAME, 8333, far).await;
         tor.await.unwrap();
         let mut rest = Vec::new();
         ours.read_to_end(&mut rest).await.unwrap();
@@ -326,12 +339,16 @@ mod tests {
         assert_eq!(asked(reserved, b"").await.0, Err(Failure::Local));
     }
 
-    /// A visit under one `limit` to a Tor client in memory that greets us after `greeting` and
-    /// then answers the request after `answer`, or never.
+    /// A whole answer that the service was reached.
+    const REACHED: &[u8] = &[5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+
+    /// A visit under one `limit` to a Tor client in memory that greets us after `greeting`,
+    /// sends `reply` to the request after `answer`, or never, and then says no more.
     async fn timed(
         limit: Duration,
         greeting: Duration,
         answer: Option<Duration>,
+        reply: &'static [u8],
     ) -> Result<(), Failure> {
         let (mut ours, mut client) = duplex(1024);
         let tor = tokio::spawn(async move {
@@ -347,7 +364,9 @@ mod tests {
                 Some(after) => sleep(after).await,
                 None => std::future::pending().await,
             }
-            let _ = client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+            let _ = client.write_all(reply).await;
+            // The connection stays open, as a client's does while it has nothing to say.
+            std::future::pending::<()>().await;
         });
         let greeted = async move {
             agree(&mut ours).await?;
@@ -362,15 +381,27 @@ mod tests {
     async fn one_limit_covers_the_greeting_and_the_request_and_says_whose_the_delay_was() {
         let (limit, s) = (Duration::from_secs(30), Duration::from_secs);
         // A client too busy to greet us is our own trouble.
-        assert_eq!(timed(limit, s(31), Some(s(0))).await, Err(Failure::Local));
+        let late = timed(limit, s(31), Some(s(0)), REACHED).await;
+        assert_eq!(late, Err(Failure::Local));
         // One that greets us and never finds the service is the service's.
-        assert_eq!(timed(limit, s(1), None).await, Err(Failure::ConnectTimeout));
+        let never = timed(limit, s(1), None, REACHED).await;
+        assert_eq!(never, Err(Failure::ConnectTimeout));
         // The request has what the greeting left of the limit, and no more.
-        assert_eq!(timed(limit, s(25), Some(s(4))).await, Ok(()));
-        assert_eq!(
-            timed(limit, s(25), Some(s(6))).await,
-            Err(Failure::ConnectTimeout)
-        );
+        assert_eq!(timed(limit, s(25), Some(s(4)), REACHED).await, Ok(()));
+        let over = timed(limit, s(25), Some(s(6)), REACHED).await;
+        assert_eq!(over, Err(Failure::ConnectTimeout));
+        // A client that begins an answer and never ends it is at fault, whatever it began to
+        // say: a refusal cut short says nothing of the service.
+        for begun in [
+            &[5u8][..],
+            &[5, 4, 0],
+            &[5, 4, 0, 1, 0, 0],
+            &[5, 0, 0, 3, 9, b't'],
+        ] {
+            let begun: &'static [u8] = Box::leak(begun.to_vec().into_boxed_slice());
+            let stalled = timed(limit, s(1), Some(s(1)), begun).await;
+            assert_eq!(stalled, Err(Failure::Local), "{begun:?}");
+        }
     }
 
     #[tokio::test]

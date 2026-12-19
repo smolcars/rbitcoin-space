@@ -20,6 +20,7 @@ use observer::{Chain, Ended, Endpoint, FamilyCount, Limits, Tcp, Timing, Tor, Tr
 use serde::Serialize;
 use tokio::net::{UdpSocket, lookup_host};
 use tokio::sync::Notify;
+use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::payload::Payload;
@@ -43,6 +44,8 @@ const CONNECT: Duration = Duration::from_secs(5);
 /// on one core; past it the client falls behind and services time out that would have answered
 /// (docs/OBSERVER.md).
 const ONION: usize = 48;
+/// Addresses of the Tor client's name that a round asks. A name has one or two.
+const PROXY_ADDRESSES: usize = 8;
 /// How long Tor has to find a service and meet it: several relays' time, not one connection's.
 const TOR_CONNECT: Duration = Duration::from_secs(30);
 /// How long the node has to answer with its address book, where a round starts from it.
@@ -401,23 +404,25 @@ async fn tor(proxy: &str) -> Result<Tor, &'static str> {
     answering(found).await.ok_or("no_answer")
 }
 
-/// The first of the client's addresses that answers as a Tor client, within one limit for them
-/// all. A name can resolve to an IPv6 and an IPv4 address where the client listens on one.
+/// The first of the client's addresses to answer as a Tor client. A name can resolve to an IPv6
+/// and an IPv4 address where the client listens on one, so they are asked together: each has
+/// the whole of `Tor::READY`, and one that stays silent costs the others nothing.
 async fn answering(addresses: Vec<SocketAddr>) -> Option<Tor> {
-    let first = async {
-        for proxy in addresses {
-            let tor = Tor {
-                proxy,
-                slots: ONION,
-                connect: TOR_CONNECT,
-            };
-            if tor.ready().await {
-                return Some(tor);
-            }
+    let mut asked = JoinSet::new();
+    for proxy in addresses.into_iter().take(PROXY_ADDRESSES) {
+        let tor = Tor {
+            proxy,
+            slots: ONION,
+            connect: TOR_CONNECT,
+        };
+        asked.spawn(async move { tor.ready().await.then_some(tor) });
+    }
+    while let Some(answer) = asked.join_next().await {
+        if let Ok(Some(tor)) = answer {
+            return Some(tor);
         }
-        None
-    };
-    timeout(Tor::READY, first).await.ok().flatten()
+    }
+    None
 }
 
 /// Whether this host has a route to `to`, asked of its routing table: connecting a UDP socket
@@ -629,6 +634,26 @@ mod tests {
         let found = answering(vec![proxy, second]).await.unwrap();
         assert_eq!(found.proxy, second);
         assert_eq!(answering(vec![proxy, other]).await.map(|t| t.proxy), None);
+
+        // A first address that takes the connection and says nothing does not use up the time
+        // of the second: the client is found there at once, not when the first is given up.
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mute = silent.local_addr().unwrap();
+        let held = tokio::spawn(async move {
+            let _held = silent.accept().await;
+            std::future::pending::<()>().await;
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hello = [0u8; 3];
+            stream.read_exact(&mut hello).await.unwrap();
+            stream.write_all(&[5, 0]).await.unwrap();
+        });
+        let found = timeout(Duration::from_secs(5), answering(vec![mute, second])).await;
+        assert_eq!(found.unwrap().map(|t| t.proxy), Some(second));
+        held.abort();
     }
 
     #[test]
