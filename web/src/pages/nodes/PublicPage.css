@@ -67,6 +67,10 @@
     font-size: var(--text-sm);
     max-width: 68ch;
   }
+  /* A warning keeps its colour inside a panel, whose paragraphs are otherwise muted. */
+  .public :is(.public__count, .public__result) > p.public__warn {
+    color: var(--color-caution);
+  }
   .public__foot {
     margin-block-start: var(--space-3);
   }
