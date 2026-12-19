@@ -18,6 +18,7 @@ use logging::events::{NetworkRoundFailed, NetworkRoundFinished};
 use observer::{Chain, Ended, FamilyCount, Limits, Tcp, Timing, Transport};
 use serde::Serialize;
 use tokio::net::UdpSocket;
+use tokio::sync::Notify;
 use tokio::time::{Instant, sleep, sleep_until};
 
 use super::payload::Payload;
@@ -49,23 +50,27 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
     let (Some(table), Some(chain)) = (&ctx.blocks, ctx.config.network.chain()) else {
         return;
     };
+    // The report is kept beside the rounds, not between them: a store slow to read holds no
+    // round up, and a round holds no report up.
+    tokio::select! {
+        () = schedule(&ctx, &table.store, chain) => {}
+        () = ctx.network.keep(&table.store) => {}
+    }
+}
+
+/// Runs the rounds, each when it is due, for as long as the store can take them.
+async fn schedule(ctx: &NetworkContext, store: &Store, chain: Chain) {
     let network = ctx.config.network.name();
     let mut failures = 0u32;
-    // What earlier runs kept is served from the start. A file not yet stamped with its chain may
-    // be another network's: it is read once the store has taken a round of this one.
-    let warm = Instant::now() + WARM_UP;
-    if !table.store.unstamped() {
-        ctx.network.publish(&table.store).await;
-    }
-    sleep_until(warm).await;
+    sleep(WARM_UP).await;
     loop {
         let kept = async {
-            let last = rounds::latest(&table.store).await.map_err(|e| e.label())?;
+            let last = rounds::latest(store).await.map_err(|e| e.label())?;
             due(last, unix_now()).await;
             // Asked after the wait, not before it: a round whose counts the store would refuse
             // is an hour of connections for nothing.
-            match table.store.gate() {
-                Gate::Open => round(&table.store, chain).await.map(Outcome::Kept),
+            match store.gate() {
+                Gate::Open => round(store, chain).await.map(Outcome::Kept),
                 Gate::Refused => Ok(Outcome::Refused),
                 Gate::Held | Gate::Waiting => Ok(Outcome::Waiting),
             }
@@ -83,7 +88,7 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
                     reached: round.reached,
                     v2: round.v2,
                 });
-                ctx.network.publish(&table.store).await;
+                ctx.network.kept.notify_one();
                 // By this process's own clock, which no correction of the wall clock moves: the
                 // stored time alone would start a round at once after the clock jumped ahead.
                 sleep_until(round.began + Duration::from_secs(INTERVAL)).await;
@@ -116,17 +121,30 @@ async fn due(last: Option<u64>, now: u64) {
 
 /// The report of the rounds kept, prepared once a round and served from memory.
 #[derive(Default)]
-pub(crate) struct Published(Mutex<Option<Payload>>);
+pub(crate) struct Published {
+    report: Mutex<Option<Payload>>,
+    /// Told of each round kept.
+    kept: Notify,
+}
 
 impl Published {
-    /// Reads the rounds kept and replaces the report. A read that fails is tried twice more; the
-    /// report before it stays until one works. The store logs its own failures.
-    async fn publish(&self, store: &Store) {
-        for wait in [0, 30, 120] {
-            sleep(Duration::from_secs(wait)).await;
-            if self.refresh(store).await.is_ok() {
-                return;
+    /// Keeps the report current: it is read at the start, so what earlier runs kept is served at
+    /// once, and again after each round kept. A read that fails is tried again until one works,
+    /// after 30 seconds and then twice as long each time, up to 15 minutes; the report before it
+    /// stays meanwhile. The store logs its own failures.
+    async fn keep(&self, store: &Store) {
+        // A file not yet stamped with its chain may be another network's: it is read once the
+        // store has taken a round of this one.
+        if store.unstamped() {
+            self.kept.notified().await;
+        }
+        loop {
+            let mut wait = 30;
+            while self.refresh(store).await.is_err() {
+                sleep(Duration::from_secs(wait)).await;
+                wait = (wait * 2).min(900);
             }
+            self.kept.notified().await;
         }
     }
 
@@ -142,7 +160,7 @@ impl Published {
         .await
         .map_err(|_| "task")?;
         if let Some(body) = body {
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(body);
+            *self.report.lock().unwrap_or_else(PoisonError::into_inner) = Some(body);
         }
         Ok(())
     }
@@ -158,7 +176,7 @@ pub(crate) async fn route(
     }
     let body = ctx
         .network
-        .0
+        .report
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
@@ -365,6 +383,75 @@ mod tests {
             services: 0,
             user_agent: user_agent.into(),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_report_that_could_not_be_read_is_read_again_until_it_can() {
+        use engine::store::{Event, Options, Read};
+
+        let dir = std::env::temp_dir().join(format!("network-report-{}", std::process::id()));
+        let failed = Arc::new(Notify::new());
+        let notify = Arc::clone(&failed);
+        let options = Options {
+            observer: Arc::new(move |event| {
+                if matches!(
+                    event,
+                    Event::ReadFailed {
+                        read: Read::NetworkRounds,
+                        ..
+                    }
+                ) {
+                    notify.notify_one();
+                }
+            }),
+            ..Options::default()
+        };
+        let store = Store::open(&dir, "regtest", options).unwrap();
+        // A row whose counts cannot be parsed fails the read; it is repaired before a later try.
+        let families = serde_json::to_string(&Families::default()).unwrap();
+        store
+            .write(|sql| {
+                sql.prepare(
+                    "INSERT INTO network_rounds VALUES
+                     (7, 1, 1, 0, 0, 0, 'torn', '{\"software\":{},\"protocol\":{}}')",
+                )?
+                .execute([])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let published = Published::default();
+        {
+            let keep = published.keep(&store);
+            tokio::pin!(keep);
+            tokio::select! {
+                () = failed.notified() => {}
+                () = &mut keep => unreachable!("the report is kept for as long as the server runs"),
+            }
+            assert!(published.report.lock().unwrap().is_none());
+            store
+                .write(move |sql| {
+                    sql.prepare("UPDATE network_rounds SET families = ?1")?
+                        .execute([families])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let read = async {
+                while published.report.lock().unwrap().is_none() {
+                    sleep(Duration::from_secs(1)).await;
+                }
+            };
+            tokio::select! {
+                () = read => {}
+                () = &mut keep => unreachable!("the report is kept for as long as the server runs"),
+            }
+        }
+        let body = published.report.lock().unwrap().clone().unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&body.json).unwrap();
+        assert_eq!(report["latest"]["started"], 7);
+        store.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn found() -> observer::Round {

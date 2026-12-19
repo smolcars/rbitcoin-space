@@ -1321,7 +1321,7 @@ A sampled day can have zero endpoints. A day without a saved reading appears in 
 - `latest.versions` has two count maps of the reached endpoints, `software` and `protocol`, with the [peer directory](#bitcoin-nodes)'s client names and validated numeric releases, and the protocol version as a decimal. They list the 24 and the 8 largest groups; `Remaining versions` sums the rest. Both are the peers' own claims.
 - `rounds` lists up to 120 rounds, oldest first, the newest included: `started`, `seconds`, `complete`, `reached`, `v2`, and `ipv4`, `ipv6` and `onion`, the endpoints reached in each family. A family the round did not dial is `null`, never zero. A six-hour slot with no entry had no round kept.
 - A count is of reachable endpoints, an address and a port. It is not the number of nodes, machines or operators: nodes that accept no connections are not seen, and one machine on two families is two.
-- The report is prepared once when a round is kept, and once at startup from the rounds already kept. Requests read memory only, and a failed store read leaves the previous report. The route returns `404` when the observer is off and `503` while no report is available: before a round has been kept, or when the rounds kept could not be read at startup, until the next round is.
+- The report is prepared once when a round is kept, and once at startup from the rounds already kept. Requests read memory only. A failed store read leaves the previous report and is tried again, after 30 seconds and then doubling up to 15 minutes, without holding a round up. The route returns `404` when the observer is off and `503` while no report is available: before a round has been kept, or while the rounds kept cannot be read.
 
 ### Address book reports
 
