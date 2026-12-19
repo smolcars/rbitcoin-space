@@ -543,7 +543,6 @@ mod tests {
             (public("1.1.1.1"), Transport::V2),
         ];
         expected.sort_unstable_by_key(|(endpoint, _)| *endpoint);
-        expected.sort_unstable_by_key(|(endpoint, _)| *endpoint);
         assert_eq!(taken, expected);
     }
 
