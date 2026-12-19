@@ -38,7 +38,10 @@ export function Versions(props: { round: Round }) {
             ? "A protocol version is the number an endpoint sends in its handshake."
             : "A name is what an endpoint reports about itself."}
         </p>
-        <Ranks rows={groups().rows} total={props.round.reached} />
+        {/* Nothing named is not nothing reached: the unnamed groups below may hold the round. */}
+        <Show when={groups().rows.length > 0 || groups().apart.length === 0}>
+          <Ranks rows={groups().rows} total={props.round.reached} />
+        </Show>
         <Show when={groups().apart.length > 0}>
           <h3>Without a name</h3>
           <Ranks rows={groups().apart} total={props.round.reached} />

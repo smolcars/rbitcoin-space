@@ -52,8 +52,11 @@ const geography = {
       { asn: 64496, organization: "<img src=x>", count: 300 },
       { asn: 64497, organization: null, count: 200 },
       { asn: 64498, organization: "Third", count: 100 },
+      { asn: 64499, organization: "Fourth", count: 60 },
+      { asn: 64500, organization: "Fifth", count: 50 },
+      { asn: 64501, organization: "Sixth", count: 40 },
     ],
-    other_networks: 350,
+    other_networks: 200,
     unknown_network: 10,
   },
 };
@@ -202,10 +205,13 @@ describe("Geography", () => {
       "<img src=x> · AS6449630031.3%",
       "AS6449720020.8%",
       "Third · AS6449810010.4%",
+      "Fourth · AS64499606.3%",
+      "Fifth · AS64500505.2%",
+      "Sixth · AS64501404.2%",
     ]);
     // A network's name is data: text, never markup.
     expect(el.querySelector(".geo img")).toBeNull();
-    expect(text(el, ".geo__ranks")).toContain("350 endpoints on networks outside the top 32.");
+    expect(text(el, ".geo__ranks")).toContain("200 endpoints on networks outside the top 32.");
     expect(text(el, ".geo__foot")).toContain("10 with unknown network");
   });
 
@@ -214,14 +220,15 @@ describe("Geography", () => {
     expect(texts(el, ".public__tiles > div")).toStrictEqual([
       "Countries7940 of 960 endpoints placed",
       "Top 5 countries88091.7% of these endpoints",
-      "Top 5 networks60062.5% of these endpoints",
+      // The sixth network's 40 are left out.
+      "Top 5 networks71074.0% of these endpoints",
     ]);
     expect(measure(geography.reached)).toStrictEqual({
       total: 960,
       placed: 940,
       countries: 7,
       top_five_countries: 880,
-      top_five_networks: 600,
+      top_five_networks: 710,
     });
     expect(
       measure({ ...geography.reached, countries: {}, unknown_country: 0, networks: [] }),
@@ -232,6 +239,21 @@ describe("Geography", () => {
       top_five_countries: 0,
       top_five_networks: 0,
     });
+  });
+
+  it("gives no share of a round that placed and reached nothing", async () => {
+    const empty = { countries: {}, unknown_country: 0, networks: [], other_networks: 0 };
+    const el = await shown({
+      ...report,
+      latest: {
+        ...report.latest,
+        geography: { ...geography, reached: { ...empty, unknown_network: 0 } },
+      },
+    });
+    expect(texts(el, ".public__tiles > div").slice(1)).toStrictEqual([
+      "Top 5 countries0No endpoints to take a share of",
+      "Top 5 networks0No endpoints to take a share of",
+    ]);
   });
 
   it("says a round cut off is a floor", async () => {
@@ -298,6 +320,20 @@ describe("Versions", () => {
       "Smaller groupsEndpoints in groups past the largest the report lists, added up.303.0%",
     ]);
     expect(text(el, ".public__basis")).toContain("the number an endpoint sends in its handshake");
+  });
+
+  it("does not call a round of unnamed clients a round that reached nothing", async () => {
+    const el = await shown({
+      ...report,
+      latest: {
+        ...report.latest,
+        reached: 12,
+        versions: { ...report.latest.versions, software: { Other: 12 } },
+      },
+    });
+    expect(el.querySelector(".public__versions .state")).toBeNull();
+    expect(texts(el, ".public__versions .nodes__rank")).toHaveLength(1);
+    expect(text(el, ".public__versions .nodes__rank")).toContain("12100.0%");
   });
 
   it("has no heading for unnamed groups a round does not have", async () => {
@@ -375,6 +411,20 @@ describe("Transport", () => {
     expect(texts(figures, "tbody tr").some((row) => row.includes("65.0%"))).toBe(true);
   });
 
+  it("calls a move too small to print a move, and only equal shares no change", async () => {
+    const small = await shown({
+      ...report,
+      latest: { ...report.latest, reached: 3000, v2: 2099 },
+      rounds: [point(1, { reached: 3000, v2: 2098 }), point(0, { reached: 3000, v2: 2099 })],
+    });
+    expect(text(small, ".public__result")).toContain("+under 0.1 points of V2 share since");
+    const same = await shown({
+      ...report,
+      rounds: [point(1, { reached: 2000, v2: 1400 }), point(0)],
+    });
+    expect(text(same, ".public__result")).toContain("No change in the V2 share since");
+  });
+
   it("shows no change against a round over other families, and says why", async () => {
     const el = await shown({ ...report, rounds: [point(1, { onion: null }), point(0)] });
     expect(text(el, ".public__result")).toContain(
@@ -390,7 +440,10 @@ describe("Transport", () => {
 
   it("says a round cut off is a floor, once, and marks it in the chart", async () => {
     const el = await shown(cut);
-    expect(text(el, ".public__floor")).toContain("so its counts are a floor");
+    expect(texts(el, ".public__floor")).toStrictEqual([
+      "This round ran out of time before every endpoint was tried, so its counts are a floor.",
+    ]);
+    expect(el.querySelectorAll(".chart__partial")).toHaveLength(1);
     expect(text(el, ".public__result")).not.toContain("No change shown");
     expect(text(el, ".nodes__legend")).toContain("Diamonds mark rounds cut off");
   });

@@ -31,7 +31,11 @@ export default function PublicGeography(props: { round: Round }) {
     >
       {(geography) => {
         const focus = createMemo(() => measure(geography().reached));
-        const of = (count: number) => `${percent(share(count, focus().total))} of these endpoints`;
+        // A round that reached no IPv4 or IPv6 endpoint has nothing to take a share of.
+        const of = (count: number) =>
+          focus().total === 0
+            ? "No endpoints to take a share of"
+            : `${percent(share(count, focus().total))} of these endpoints`;
         return (
           <>
             <Floor complete={props.round.complete} />
@@ -40,7 +44,7 @@ export default function PublicGeography(props: { round: Round }) {
               set="reached IPv4 and IPv6"
               note={
                 tor().measured && tor().reached > 0
-                  ? `Only IPv4 and IPv6 endpoints can be placed: the ${groupDigits(tor().reached)} reached over Tor are left out.`
+                  ? `Only IPv4 and IPv6 endpoints can be placed: the ${groupDigits(tor().reached)} reached over Tor ${tor().reached === 1 ? "is" : "are"} left out.`
                   : "Only IPv4 and IPv6 endpoints can be placed."
               }
             />

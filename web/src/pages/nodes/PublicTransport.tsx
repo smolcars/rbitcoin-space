@@ -32,10 +32,14 @@ export function Transport(props: { report: PublicReport }) {
     const before = encrypted(result.before);
     if (now === null || before === null) return "No change shown: a round reached nothing.";
     const delta = now - before;
+    const sign = delta > 0 ? "+" : "−";
+    // A move too small for one decimal is still a move, and the shares beside it may show it.
     const moved =
-      Math.abs(delta) < 0.05
+      delta === 0
         ? "No change in the V2 share"
-        : `${delta > 0 ? "+" : "−"}${Math.abs(delta).toFixed(1)} points of V2 share`;
+        : Math.abs(delta) < 0.05
+          ? `${sign}under 0.1 points of V2 share`
+          : `${sign}${Math.abs(delta).toFixed(1)} points of V2 share`;
     return `${moved} since the round of ${formatUtc(result.before.started, false)}.`;
   };
   const times = createMemo(() => points().map((p) => p.started));
@@ -89,7 +93,7 @@ export function Transport(props: { report: PublicReport }) {
         <p>
           Shares are of the {endpoints(round().reached)} this round reached. V1 and V2 describe the
           connection this server made: it tries the transport an endpoint advertises first, and the
-          other one once if that fails.
+          other one once where the first handshake fails the way the wrong transport would.
         </p>
       </section>
       <section class="nodes__daily public__trend">

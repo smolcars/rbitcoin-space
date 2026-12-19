@@ -198,8 +198,11 @@
     align-items: center;
     justify-content: space-between;
     gap: 0 var(--space-3);
-    /* The link's target reaches into the panel's padding, so the title stays level with its
-       neighbour's. */
+  }
+  /* The link's target reaches into the panel's padding, so the title stays level with its
+     neighbour's. Without the link there is nothing to make room for. The margin is the row's,
+     not the link's: a link that wraps under the title on a phone keeps its whole target. */
+  .public__title:has(a) {
     margin-block-start: calc((var(--touch) - 1lh) / -2);
   }
   .public__title h2 {
@@ -270,7 +273,7 @@
   .public .nodes__bar span {
     max-width: 100%;
   }
-  .public__trend .section__meta .nodes__range {
+  .public .section__meta .nodes__range {
     margin: 0;
   }
   .public__causes {
