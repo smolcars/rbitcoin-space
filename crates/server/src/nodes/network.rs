@@ -3,8 +3,12 @@
 //! reaches is written to disk or to the log, and none outlives its round in memory.
 use std::collections::BTreeMap;
 use std::net::{Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::Response;
 
 use engine::history::{HOUR, unix_now};
 use engine::peers::Versions;
@@ -12,11 +16,13 @@ use engine::peers::rounds::{self, Failed, Families, Family};
 use engine::store::{Gate, Store};
 use logging::events::{NetworkRoundFailed, NetworkRoundFinished};
 use observer::{Chain, Ended, FamilyCount, Limits, Tcp, Timing, Transport};
+use serde::Serialize;
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, sleep, sleep_until};
 
+use super::payload::Payload;
 use super::{ranked_versions, software, software_label};
-use crate::NetworkContext;
+use crate::{ApiError, NetworkContext};
 
 /// From one round's start to the next. A mainnet round takes about forty minutes.
 const INTERVAL: u64 = 6 * HOUR;
@@ -34,6 +40,8 @@ const CONNECT: Duration = Duration::from_secs(5);
 /// Rows of each ranking a round keeps. The rest are summed into one.
 const SOFTWARE: usize = 24;
 const PROTOCOLS: usize = 8;
+/// Rounds in the report: thirty days of them at four a day.
+const REPORTED: u32 = 120;
 /// What we call ourselves to every node we reach, so its operator can tell who called.
 const USER_AGENT: &str = concat!("/rbitcoin.space:", env!("CARGO_PKG_VERSION"), "/");
 
@@ -43,6 +51,11 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
     };
     let network = ctx.config.network.name();
     let mut failures = 0u32;
+    // What earlier runs kept is served from the start. A file not yet stamped with its chain may
+    // be another network's: it is read once the store has taken a round of this one.
+    if !table.store.unstamped() {
+        ctx.network.publish(&table.store).await;
+    }
     sleep(WARM_UP).await;
     loop {
         let kept = async {
@@ -69,6 +82,7 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
                     reached: round.reached,
                     v2: round.v2,
                 });
+                ctx.network.publish(&table.store).await;
                 // By this process's own clock, which no correction of the wall clock moves: the
                 // stored time alone would start a round at once after the clock jumped ahead.
                 sleep_until(round.began + Duration::from_secs(INTERVAL)).await;
@@ -97,6 +111,107 @@ async fn due(last: Option<u64>, now: u64) {
     let wait = last.map_or(0, |last| last.saturating_add(INTERVAL).saturating_sub(now));
     // A clock set back must not put the next round further away than one interval.
     sleep(Duration::from_secs(wait.min(INTERVAL))).await;
+}
+
+/// The report of the rounds kept, prepared once a round and served from memory.
+#[derive(Default)]
+pub(crate) struct Published(Mutex<Option<Payload>>);
+
+impl Published {
+    /// Reads the rounds kept and replaces the report. A read that fails is tried twice more; the
+    /// report before it stays until one works. The store logs its own failures.
+    async fn publish(&self, store: &Store) {
+        for wait in [0, 30, 120] {
+            sleep(Duration::from_secs(wait)).await;
+            if self.refresh(store).await.is_ok() {
+                return;
+            }
+        }
+    }
+
+    async fn refresh(&self, store: &Store) -> Result<(), &'static str> {
+        let kept = rounds::history(store, REPORTED)
+            .await
+            .map_err(|e| e.label())?;
+        let body = tokio::task::spawn_blocking(move || {
+            let mut body = Payload::plain(report(&kept)?.ok()?.into());
+            body.compress();
+            Some(body)
+        })
+        .await
+        .map_err(|_| "task")?;
+        if let Some(body) = body {
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(body);
+        }
+        Ok(())
+    }
+}
+
+/// `GET /app/nodes/public` (docs/API.md, "Public network").
+pub(crate) async fn route(
+    State(ctx): State<Arc<NetworkContext>>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    if !ctx.config.crawl {
+        return Err(ApiError::NOT_FOUND);
+    }
+    let body = ctx
+        .network
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .ok_or(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "network observations unavailable",
+        ))?;
+    Ok(body.response(request.headers()))
+}
+
+#[derive(Serialize)]
+struct Report<'a> {
+    /// Seconds from one round's start to the next.
+    interval: u64,
+    /// The newest round, with every count and both rankings.
+    latest: &'a rounds::Round,
+    /// Every round reported, oldest first, the newest included.
+    rounds: Vec<Point>,
+}
+
+/// One round on a chart. A family the round could not dial is `null`, not zero.
+#[derive(Serialize)]
+struct Point {
+    started: u64,
+    seconds: u32,
+    complete: bool,
+    reached: u32,
+    v2: u32,
+    ipv4: Option<u32>,
+    ipv6: Option<u32>,
+    onion: Option<u32>,
+}
+
+/// The report's JSON, or `None` when no round is kept.
+fn report(kept: &[rounds::Round]) -> Option<Result<Vec<u8>, serde_json::Error>> {
+    let reached = |family: &Family| family.measured.then_some(family.reached);
+    let report = Report {
+        interval: INTERVAL,
+        latest: kept.last()?,
+        rounds: kept
+            .iter()
+            .map(|round| Point {
+                started: round.started,
+                seconds: round.seconds,
+                complete: round.complete,
+                reached: round.reached,
+                v2: round.v2,
+                ipv4: reached(&round.families.ipv4),
+                ipv6: reached(&round.families.ipv6),
+                onion: reached(&round.families.onion),
+            })
+            .collect(),
+    };
+    Some(serde_json::to_vec(&report))
 }
 
 enum Outcome {
@@ -234,8 +349,8 @@ fn counts(started: u64, seconds: u64, found: &observer::Round) -> rounds::Round 
 
 #[cfg(test)]
 mod tests {
-    // Public documentation addresses stand in for endpoints.
-    #![allow(clippy::unwrap_used)]
+    // Public documentation addresses stand in for endpoints, and the report read is our own.
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use observer::{Endpoint, Failures, Sighting};
     use std::net::{IpAddr, Ipv4Addr};
@@ -323,6 +438,39 @@ mod tests {
         assert_eq!(round.versions.protocol.len(), PROTOCOLS + 1);
         assert_eq!(round.versions.software.values().sum::<usize>(), 200);
         assert_eq!(round.versions.protocol.values().sum::<usize>(), 200);
+    }
+
+    #[test]
+    fn the_report_is_the_newest_round_in_full_and_each_round_as_a_point() {
+        assert!(report(&[]).is_none());
+        let older = counts(1_800_000_000, 2_187, &found());
+        let mut newer = counts(1_800_021_600, 2_000, &found());
+        newer.families.ipv6 = Family {
+            measured: true,
+            reached: 2,
+            ..newer.families.ipv6
+        };
+        newer.reached = 5;
+        let json = report(&[older, newer]).unwrap().unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&json).unwrap();
+
+        assert_eq!(report["interval"], 21_600);
+        assert_eq!(report["latest"]["started"], 1_800_021_600u64);
+        assert_eq!(
+            report["latest"]["families"]["ipv4"]["failed"]["connect_timeout"],
+            7
+        );
+        assert_eq!(report["latest"]["versions"]["software"]["Other"], 1);
+        // A family that was not dialled is null: nobody counted it, which is not a count of zero.
+        assert_eq!(
+            report["rounds"],
+            serde_json::json!([
+                {"started": 1_800_000_000u64, "seconds": 2_187, "complete": false, "reached": 3,
+                 "v2": 2, "ipv4": 3, "ipv6": null, "onion": null},
+                {"started": 1_800_021_600u64, "seconds": 2_000, "complete": false, "reached": 5,
+                 "v2": 2, "ipv4": 3, "ipv6": 2, "onion": null},
+            ])
+        );
     }
 
     #[tokio::test(start_paused = true)]

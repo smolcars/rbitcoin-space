@@ -1311,6 +1311,18 @@ Both [daily history](STORE.md#tables) arrays cover the previous 91 UTC dates, ol
 
 A sampled day can have zero endpoints. A day without a saved reading appears in neither array.
 
+### Public network
+
+`GET /app/nodes/public` reports the rounds of the [network observer](OBSERVER.md#in-the-server): how many Bitcoin nodes of this network anyone could connect to, counted by connecting to each address the network advertises. The [operator enables it](CONFIG.md#network-observer) with `{NET}_CRAWL_ENABLED`, apart from the routes above. It takes no query.
+
+- `interval` is the seconds from one round's start to the next: 21,600.
+- `latest` is the newest round in full. `started` is its start in Unix seconds and `seconds` how long it ran. `complete` is false when its time ran out before every endpoint was tried: its counts are then a floor. `truncated` is true when it heard of more endpoints than a round keeps. `reached` counts the endpoints that completed the handshake, over all address families, and `v2` those of them spoken to over the encrypted transport.
+- `latest.families` has `ipv4`, `ipv6` and `onion`. Each gives `measured`, `known`, `tried`, `reached`, `unfinished` and `failed`, the failures by cause, as [`OBSERVER.md`](OBSERVER.md#what-is-counted) defines them. A family with `measured` false was not dialled: its `known` is real and its other counts are zero because nobody tried, not because nothing answered.
+- `latest.versions` has two count maps of the reached endpoints, `software` and `protocol`, with the [peer directory](#bitcoin-nodes)'s client names and validated numeric releases, and the protocol version as a decimal. They list the 24 and the 8 largest groups; `Remaining versions` sums the rest. Both are the peers' own claims.
+- `rounds` lists up to 120 rounds, oldest first, the newest included: `started`, `seconds`, `complete`, `reached`, `v2`, and `ipv4`, `ipv6` and `onion`, the endpoints reached in each family. A family the round did not dial is `null`, never zero. A six-hour slot with no entry had no round kept.
+- A count is of reachable endpoints, an address and a port. It is not the number of nodes, machines or operators: nodes that accept no connections are not seen, and one machine on two families is two.
+- The report is prepared once when a round is kept, and once at startup from the rounds already kept. Requests read memory only, and a failed store read leaves the previous report. The route returns `404` when the observer is off and `503` before a round has been kept.
+
 ### Address book reports
 
 `GET /app/nodes/address-book?period=24h` reports what this node knew at each observation. It uses the [address book worker](CONFIG.md#address-book-observatory). A known endpoint may be stale, private or unreachable. These figures cannot establish the number of nodes on the network.
