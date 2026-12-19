@@ -894,8 +894,15 @@ async fn dials_are_spaced_by_the_rate() {
     let nodes: Vec<_> = (2..=11).map(v4).collect();
     let mut peers = vec![(v4(1), node(&nodes))];
     peers.extend(nodes.iter().map(|&e| (e, other(Kind::Down))));
+    // The seed's visit ends at once, so the time that passes is the spacing of the dials and not
+    // its wait for more addresses.
+    let brief = Duration::from_millis(100);
     let limits = Limits {
         dials_per_second: 2,
+        timing: Timing {
+            addresses: brief,
+            ..Timing::default()
+        },
         ..limits()
     };
     let started = tokio::time::Instant::now();
@@ -905,6 +912,7 @@ async fn dials_are_spaced_by_the_rate() {
     // Eleven dials at two a second: the last starts five seconds after the first. The clock is
     // paused, so this is the spacing itself, not how fast the machine ran.
     assert!(started.elapsed() >= Duration::from_secs(5));
+    assert!(started.elapsed() < Duration::from_secs(5) + 2 * brief);
 }
 
 #[tokio::test(start_paused = true)]
