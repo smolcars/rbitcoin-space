@@ -909,7 +909,7 @@ A round visits the network's Tor services only through a Tor client you run. Wit
 3. Check after the next round. The first starts a minute after the server does; with a round already stored, the next starts six hours after that one did.
 
    ```sh
-   curl -s http://127.0.0.1:8080/app/nodes/public | jq '.latest.families.onion.measured'      # true
+   curl -s http://127.0.0.1:8080/app/nodes/public | jq '.latest.families.onion | {measured, reached, local: .failed.local}'   # true, more than 0, 0
    docker compose -f compose.yml -f compose.crawl.yml logs server | grep network_tor_unavailable   # nothing
    ```
 
