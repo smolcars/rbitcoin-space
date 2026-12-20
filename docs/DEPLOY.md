@@ -719,7 +719,7 @@ docker compose up -d
 
 - List only the networks you run; leave out the Lightning line without Lightning.
 - `cp -p` keeps the graph's modification time, which records when it was last caught up. The node key (`node_key`) stays behind: the new instance makes its own.
-- A file from another network's node is refused (`store_open_failed`), and so is one from a newer release; an older release's is migrated forward ([upgrading](#upgrading)).
+- A file from another network's node is refused (`store_open_failed`), and so is one from a newer release; an older release's is migrated forward ([upgrading](#upgrading)). The one pair the check cannot tell apart is signet and Shrincsnet, whose first block is the same: never copy one's file under the other's name.
 - It worked when the first `block_backfill_progress` has `totals_done` and `rates_done` both `true`. The deployment seeded its three networks and the graph this way on 2026-11-14.
 
 ### The first start
