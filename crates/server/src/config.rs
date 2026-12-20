@@ -1186,10 +1186,16 @@ fn lightning_config(
 ) -> Result<LightningConfig, String> {
     let p = network.env_prefix();
     let Some(chain) = network.ln() else {
-        return Err(format!(
-            "{p}_LIGHTNING_ENABLED cannot be true: LDK, the Lightning library, does not know {}",
-            network.name()
-        ));
+        let why = if network == Network::Shrincsnet {
+            "shrincsnet's first block is signet's, so its Lightning gossip would be signet's"
+                .to_owned()
+        } else {
+            format!(
+                "LDK, the Lightning library, does not know {}",
+                network.name()
+            )
+        };
+        return Err(format!("{p}_LIGHTNING_ENABLED cannot be true: {why}"));
     };
     let d = ln::Config::new(chain, PathBuf::new());
     let peers = match var(&format!("{p}_LIGHTNING_PEERS")) {
@@ -1751,7 +1757,8 @@ mod tests {
         ));
         let e = parse_owned(&s).unwrap_err();
         assert!(
-            e.contains("SHRINCSNET_LIGHTNING_ENABLED cannot be true") && e.contains("shrincsnet"),
+            e.contains("SHRINCSNET_LIGHTNING_ENABLED cannot be true")
+                && e.contains("first block is signet's"),
             "{e}"
         );
         let c = parse_owned(&renamed("SHRINCSNET", &[])).unwrap();

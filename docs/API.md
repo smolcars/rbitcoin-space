@@ -8,6 +8,7 @@ The server serves rbitcoin's Esplora REST API under `/api`: the same routes, sta
 | Signet | `/signet/api` |
 | Testnet4 | `/testnet4/api` |
 | Testnet 5 | `/testnet5/api` |
+| Shrincsnet | `/shrincsnet/api` |
 | Regtest | `/regtest/api` |
 
 A disabled network's base is a `404`.
