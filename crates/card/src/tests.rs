@@ -372,6 +372,7 @@ const WORDS: &[&str] = &[
     "Signet",
     "Testnet4",
     "Testnet5",
+    "Shrincsnet",
     "Regtest",
     "Transaction ",
     "Block ",
