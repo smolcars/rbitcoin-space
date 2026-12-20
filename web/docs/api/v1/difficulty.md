@@ -29,20 +29,20 @@ curl https://rbitcoin.space/api/v1/difficulty-adjustment
 }
 ```
 
-| Field                   | Means                                                                                                                                                               |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `progressPercent`       | Blocks mined after the period's first block, out of the period's blocks, in percent                                                                                 |
-| `difficultyChange`      | The expected change at the next adjustment, in percent, if the rest of the period goes at its average pace so far. Exact once the tip is the period's last block    |
-| `estimatedRetargetDate` | When the next period's first block is expected, Unix milliseconds: the wall clock now plus `remainingTime`                                                          |
-| `remainingBlocks`       | Blocks still to mine, up to and including the next period's first block                                                                                             |
-| `remainingTime`         | `remainingBlocks` times `timeAvg`, milliseconds                                                                                                                     |
-| `previousRetarget`      | The change at the adjustment that started this period, in percent                                                                                                   |
-| `previousTime`          | The timestamp of this period's first block, Unix seconds                                                                                                            |
-| `nextRetargetHeight`    | The height of the next period's first block                                                                                                                         |
-| `timeAvg`               | The average time between this period's blocks so far, from their timestamps, in milliseconds. The target spacing (600000) while the tip is the period's first block |
-| `adjustedTimeAvg`       | Always equal to `timeAvg`                                                                                                                                           |
-| `timeOffset`            | Always `0`                                                                                                                                                          |
-| `expectedBlocks`        | The blocks the period would have by now at the target spacing, one every 10 minutes                                                                                 |
+| Field                   | Means                                                                                                                                                                                     |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `progressPercent`       | Blocks mined after the period's first block, out of the period's blocks, in percent                                                                                                       |
+| `difficultyChange`      | The expected change at the next adjustment, in percent, if the rest of the period goes at its average pace so far. Exact once the tip is the period's last block                          |
+| `estimatedRetargetDate` | When the next period's first block is expected, Unix milliseconds: the wall clock now plus `remainingTime`                                                                                |
+| `remainingBlocks`       | Blocks still to mine, up to and including the next period's first block                                                                                                                   |
+| `remainingTime`         | `remainingBlocks` times `timeAvg`, milliseconds                                                                                                                                           |
+| `previousRetarget`      | The change at the adjustment that started this period, in percent                                                                                                                         |
+| `previousTime`          | The timestamp of this period's first block, Unix seconds                                                                                                                                  |
+| `nextRetargetHeight`    | The height of the next period's first block                                                                                                                                               |
+| `timeAvg`               | The average time between this period's blocks so far, from their timestamps, in milliseconds. The target spacing (600000; 150000 on Shrincsnet) while the tip is the period's first block |
+| `adjustedTimeAvg`       | Always equal to `timeAvg`                                                                                                                                                                 |
+| `timeOffset`            | Always `0`                                                                                                                                                                                |
+| `expectedBlocks`        | The blocks the period would have by now at the target spacing: one every 10 minutes, or every 150 seconds on Shrincsnet                                                                   |
 
 The projection follows the consensus rule: the adjustment measures the time from the period's first block to its last, clamps it to between a quarter of and four times two weeks, and stops at the network's minimum difficulty. Because it measures block timestamps, the projected next difficulty counts the rest of the period from now, or from the tip's timestamp when that is later. `estimatedRetargetDate` is always counted from the wall clock now.
 

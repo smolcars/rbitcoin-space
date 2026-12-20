@@ -100,8 +100,9 @@ pub async fn watch(ctx: Arc<NetworkContext>) {
 
 /// What the node says it is when that is not `network`, in at most 16 characters: its chain, or
 /// for a signet signing blocks with another challenge than the network's, `signet:` and the first
-/// eight digits of the node's challenge. `None` when the node is the network's.
-fn other_chain(network: Network, info: &BlockchainInfo) -> Option<String> {
+/// eight digits of the node's challenge. `None` when the node is the network's. Every node the
+/// server takes data from for a network is asked this, the observatory's other nodes included.
+pub(crate) fn other_chain(network: Network, info: &BlockchainInfo) -> Option<String> {
     if info.chain != network.rpc_chain() {
         return Some(info.chain.chars().take(16).collect());
     }
