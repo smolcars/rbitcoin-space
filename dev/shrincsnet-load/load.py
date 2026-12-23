@@ -19,7 +19,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
-from datetime import datetime
+from datetime import UTC, datetime
 
 # The reference signers and serializers of the network's own node; the Dockerfile puts them here.
 from test_framework import p521, segwit_addr
@@ -249,8 +249,8 @@ def outpoint(coin):
 
 
 class Job:
-    def __init__(self, folder, rpc_url, cookie_file, per_block):
-        self.path = os.path.join(folder, "state.json")
+    def __init__(self, folder, rpc_url, cookie_file, per_block, until):
+        self.folder, self.path, self.until = folder, os.path.join(folder, "state.json"), until
         self.rpc_url, self.cookie_file, self.per_block = rpc_url, cookie_file, per_block
         try:
             with open(self.path) as f:
@@ -259,13 +259,18 @@ class Job:
             self.state = {"seed": secrets.token_hex(32), "positions": 0, "coins": {}, "unsent": []}
             self.save()
         self.keys = Keys(bytes.fromhex(self.state["seed"]))
-        self.sent = {}  # txid: (when, hex) of ours still waiting
         self.next_claim = 0
 
     def save(self):
         with open(os.open(self.path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             json.dump(self.state, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(self.path + ".new", self.path)
+        # A power cut must not bring back the state from before a signature went out.
+        folder = os.open(self.folder, os.O_RDONLY)
+        os.fsync(folder)
+        os.close(folder)
 
     def rpc(self, method, *params):
         with open(self.cookie_file, "rb") as f:
@@ -291,7 +296,8 @@ class Job:
         self.save()
         coins, left, refused, sent = self.state["coins"], {}, [], 0
         for tx in self.state["unsent"]:
-            if any(c["txid"] in left for c in tx["from"]):  # never before its parent
+            # Nothing after the end, and nothing before its parent.
+            if time.time() >= self.until or any(c["txid"] in left for c in tx["from"]):
                 left[tx["txid"]] = tx
                 continue
             try:
@@ -308,7 +314,6 @@ class Job:
             for c in tx["from"]:
                 coins.pop(outpoint(c), None)
             coins.update((outpoint(c), c) for c in tx["to"])
-            self.sent[tx["txid"]] = (time.time(), tx["hex"])
             sent += 1
         self.state["unsent"] = list(left.values())
         self.save()
@@ -337,8 +342,14 @@ class Job:
         """Sign and send one block's worth, from the coins that have waited longest."""
         signed = {outpoint(c) for tx in self.state["unsent"] for c in tx["from"]}
         free = deque(c for o, c in self.state["coins"].items() if o not in signed)
-        txs = [self.make(free) for _ in range(min(self.per_block, len(free)))]
-        self.send([tx for tx in txs if tx])
+        txs = []
+        # What is left from earlier rounds counts towards this one.
+        while free and len(txs) + len(self.state["unsent"]) < self.per_block:
+            tx = self.make(free)
+            if not tx:
+                break
+            txs.append(tx)
+        self.send(txs)
 
     def claim(self):
         """Ask the faucet for a coin, for its proof of work. Returns the coin once the node has it."""
@@ -374,41 +385,29 @@ class Job:
     def top_up(self):
         coins = self.state["coins"]
         enough = len(coins) >= POOL // 2 and sum(c["sats"] for c in coins.values()) >= CLAIM_SATS // 4
-        if enough or time.time() < self.next_claim:
+        if enough or self.state["unsent"] or time.time() < self.next_claim:
             return
         self.next_claim = time.time() + CLAIM_EVERY
         coin = self.claim()
         coins[outpoint(coin)] = coin
-        split = spend(self.state, self.keys, [coin], max(50, POOL - len(coins)))
-        self.send([split])
-        # The mempool takes at most 64 linked transactions, so its coins are of use once mined.
-        for _ in range(360):
-            if self.rpc("gettxout", split["txid"], 0, False):
-                break
-            time.sleep(5)
-        log("topped up from the faucet")
+        self.send([spend(self.state, self.keys, [coin], max(50, POOL - len(coins)))])
 
     def round(self):
-        self.top_up()
-        waiting = set(self.rpc("getrawmempool"))
-        self.sent = {t: v for t, v in self.sent.items() if t in waiting}
-        room = ROOM - self.rpc("getmempoolinfo")["bytes"]
-        if room < 0:
-            log("waiting for room:", len(waiting), "transactions wait,", len(self.sent), "of them ours")
+        mempool = self.rpc("getmempoolinfo")
+        if mempool["bytes"] >= ROOM:
+            log("waiting for room:", mempool["size"], "transactions,", mempool["bytes"], "vB")
             return
-        # A transaction no peer took is offered again.
-        for when, tx in list(self.sent.values()):
-            if when < time.time() - 1800:
-                self.rpc("sendrawtransaction", tx)
+        self.top_up()
         self.batch()
 
-    def run(self, until, every):
-        log("running until", until.isoformat(), "coins", len(self.state["coins"]))
-        while time.time() < until.timestamp():
+    def run(self, every):
+        log("running until", datetime.fromtimestamp(self.until, UTC), "coins", len(self.state["coins"]))
+        while time.time() < self.until:
             next_round = time.monotonic() + every
             try:
                 self.round()
-            except (RuntimeError, OSError, http.client.HTTPException, ValueError, KeyError) as e:  # the node or the faucet: try again
+            # The node or the faucet failed: try again next round.
+            except (RuntimeError, OSError, http.client.HTTPException, ValueError, KeyError) as e:
                 log("round failed:", repr(e)[:300])
             time.sleep(max(0, next_round - time.monotonic()))
         log("done")
@@ -424,4 +423,5 @@ if __name__ == "__main__":
         env["RPC_URL"],
         env["RPC_COOKIE_FILE"],
         int(env.get("PER_BLOCK", "50")),
-    ).run(until, 150)
+        until.timestamp(),
+    ).run(150)
