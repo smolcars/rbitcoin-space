@@ -320,7 +320,7 @@ fn shrincsnet_measures_its_period_against_150_seconds() {
 #[test]
 fn a_chains_first_period_is_expected_at_the_target_spacing() {
     // SHRINCSnet restarted on 2026-12-23 from signet's genesis block of 2020. At block 142, a
-    // pace measured from genesis said the next adjustment was 135,000 days away; one measured
+    // pace measured from genesis said the next adjustment was 128,571 days away; one measured
     // from block 1 would say 3 days, since the first hundred blocks were mined at once.
     let limit = 0x1e03_77ae;
     let (genesis, tip_time) = (1_598_918_400, 1_798_036_687);
