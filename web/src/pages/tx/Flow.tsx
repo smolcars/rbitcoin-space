@@ -45,9 +45,9 @@ function scriptLabel(out: Vout, network: Network): string {
  * An input's script type. Where a key can be of several kinds (hashstone.ts), also how many of its
  * keys had to sign, and a chip for each kind that did.
  */
-function SpentType(props: { vin: Vin; script: string }) {
+function SpentType(props: { vin: Vin; script: string; pasted: boolean | undefined }) {
   const network = useNetwork();
-  const leaf = createMemo(() => leafOf(props.vin, network()));
+  const leaf = createMemo(() => (props.pasted ? null : leafOf(props.vin, network())));
   const signed = () => [
     ...new Set((leaf()?.keys ?? []).filter((k) => k.size > 0).map((k) => k.kind)),
   ];
@@ -152,6 +152,9 @@ export function Flow(props: {
   /** False for a transaction the node does not have: its outputs exist nowhere yet, so no card
    * says whether one is spent. */
   known?: boolean | undefined;
+  /** True for a transaction from the reader, not the node: its signatures are unchecked, so no
+   * card says who signed. */
+  pasted?: boolean | undefined;
 }) {
   const network = useNetwork();
   const [inPresses, setInPresses] = createSignal(0);
@@ -422,7 +425,9 @@ export function Flow(props: {
                     <LookalikeTag />
                   </Show>
                   <Show when={payee(input.prevout) === undefined ? null : input.prevout}>
-                    {(p) => <SpentType vin={input} script={p().scriptpubkey} />}
+                    {(p) => (
+                      <SpentType vin={input} script={p().scriptpubkey} pasted={props.pasted} />
+                    )}
                   </Show>
                   <CardMarks marks={props.marks?.get(`in:${i()}`)} onFollow={props.onMark} />
                 </span>

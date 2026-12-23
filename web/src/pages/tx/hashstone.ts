@@ -52,9 +52,10 @@ export function leafOf(vin: Vin, network: Network): Leaf | null {
   const script = w[end - 2];
   // The leaf version, Taproot's internal key (P2MR has none), then 32 bytes a step of the path.
   const path = control.length / 2 - (p2mr ? 1 : 33);
-  const version = Number.parseInt(control.slice(0, 2), 16) & 0xfe;
-  if (script === undefined || version !== 0xc2 || path < 0 || path % 32 !== 0 || path > 32 * 128)
-    return null;
+  // Its low bit is the parity of Taproot's output key; P2MR, which has none, wants it set.
+  const version = Number.parseInt(control.slice(0, 2), 16) & (p2mr ? 0xff : 0xfe);
+  if (script === undefined || version !== (p2mr ? 0xc3 : 0xc2)) return null;
+  if (path < 0 || path % 32 !== 0 || path > 32 * 128) return null;
 
   const items = new Map([
     [end - 2, "script"],
@@ -78,7 +79,13 @@ type Value =
   | { is: "number"; n: number }
   /** The outcome of this many signature checks, added up. */
   | { is: "signed"; of: number }
+  /** Whether a threshold was met. */
+  | { is: "met" }
   | { is: "other" };
+
+/** Whether a script can drop or compare `v` and still need every signature it asked for. */
+const spare = (v: Value | undefined): boolean =>
+  v !== undefined && v.is !== "signed" && v.is !== "met";
 
 interface Followed {
   checks: { kind: KeyKind; at: number }[];
@@ -119,9 +126,8 @@ function follow(script: string, given: number): Followed | null {
         break;
       }
       case 0x75: {
-        // OP_DROP: a dropped outcome would make a signature optional.
-        const v = pop();
-        if (!v || v.is === "signed") return null;
+        // OP_DROP
+        if (!spare(pop())) return null;
         break;
       }
       case 0xa6: // OP_RIPEMD160
@@ -138,7 +144,7 @@ function follow(script: string, given: number): Followed | null {
       case 0x88: {
         // OP_EQUALVERIFY
         const [a, b] = [pop(), pop()];
-        if (!a || !b || a.is === "signed" || b.is === "signed") return null;
+        if (!spare(a) || !spare(b)) return null;
         break;
       }
       case 0xac: // OP_CHECKSIG
@@ -161,8 +167,9 @@ function follow(script: string, given: number): Followed | null {
         // OP_GREATERTHANOREQUAL
         const [need, sum] = [pop(), pop()];
         if (!need || sum?.is !== "signed" || threshold) return null;
+        if (need.is === "number" && (need.n < 1 || need.n > sum.of)) return null;
         threshold = { need: need.is === "number" ? need.n : null, of: sum.of };
-        if (op !== 0x9d) stack.push({ is: "other" });
+        if (op !== 0x9d) stack.push({ is: "met" });
         break;
       }
       default: {

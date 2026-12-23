@@ -148,6 +148,8 @@ export function Inspector(props: {
   lookalike?: ReadonlyMap<string, Lookalike> | undefined;
   /** False for a transaction the node does not have: no output says whether it is spent. */
   known?: boolean | undefined;
+  /** True for a transaction from the reader, not the node: its signatures are unchecked. */
+  pasted?: boolean | undefined;
 }) {
   const title = () =>
     `${props.selected.side === "in" ? "Input" : "Output"} ${props.selected.index}`;
@@ -172,7 +174,14 @@ export function Inspector(props: {
       </div>
       <Switch>
         <Match when={props.selected.side === "in" && props.tx.vin?.[props.selected.index]}>
-          {(vin) => <InputDetails vin={vin()} tx={props.tx} lookalike={props.lookalike} />}
+          {(vin) => (
+            <InputDetails
+              vin={vin()}
+              tx={props.tx}
+              lookalike={props.lookalike}
+              pasted={props.pasted}
+            />
+          )}
         </Match>
         <Match when={props.selected.side === "out" && props.tx.vout[props.selected.index]}>
           {(vout) => (
@@ -235,6 +244,7 @@ function InputDetails(props: {
   vin: Vin;
   tx: Transaction;
   lookalike: ReadonlyMap<string, Lookalike> | undefined;
+  pasted: boolean | undefined;
 }) {
   const inscription = createMemo(() => inscriptionOf(props.vin));
   const text = createMemo(() => inputText(props.vin, SHOW_ALL_MAX)?.parts ?? null);
@@ -246,7 +256,7 @@ function InputDetails(props: {
     props.vin.prevout ? classify(props.vin.prevout.scriptpubkey).kind : undefined;
   const witness = () => props.vin.witness ?? [];
   const network = useNetwork();
-  const leaf = createMemo(() => leafOf(props.vin, network()));
+  const leaf = createMemo(() => (props.pasted ? null : leafOf(props.vin, network())));
   // The script a P2SH, P2WSH, P2MR or taproot script-path spend reveals, named the way its type
   // names it.
   const inner = createMemo((): { label: string; hex: string } | null => {

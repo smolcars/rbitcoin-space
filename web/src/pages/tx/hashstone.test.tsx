@@ -97,6 +97,9 @@ describe("leafOf", () => {
     expect(read(spend(script, [600], `c2${internal}`, P2TR))).toStrictEqual([`${S} 600`, 1]);
     expect(leafOf(spend(script, [600], `c0${internal}`, P2TR), "shrincsnet")).toBeNull();
     expect(leafOf(spend(script, [600], "c1"), "shrincsnet")).toBeNull();
+    // Taproot takes either parity bit; P2MR wants it set.
+    expect(read(spend(script, [600], `c3${internal}`, P2TR))).toStrictEqual([`${S} 600`, 1]);
+    expect(leafOf(spend(script, [600], "c2"), "shrincsnet")).toBeNull();
     // A control block of the other type's length, and a Taproot key-path spend.
     expect(leafOf(spend(script, [600], "c3", P2TR), "shrincsnet")).toBeNull();
     expect(
@@ -122,6 +125,10 @@ describe("leafOf", () => {
 
   it.each([
     ["a branch", `63${key(48)}ac67${key(66)}ac68`, [600, 1]],
+    ["a dropped threshold", `${key(32)}ac${key(48)}ba529c7551`, [0, 0]],
+    ["an inverted threshold", `${key(32)}ac${key(48)}ba52a2008851`, [600, 0]],
+    ["a threshold of none", `${key(32)}ac${key(48)}ba009c`, [0, 0]],
+    ["a threshold past its keys", `${key(32)}ac${key(48)}ba539c`, [0, 0]],
     ["a dropped outcome", `${key(48)}ac75${key(66)}ac`, [132, 600]],
     ["a key of no known kind", `${key(33)}ac`, [64]],
     ["a key from the witness", "ac", [600, 48]],
@@ -141,18 +148,19 @@ describe("leafOf", () => {
 });
 
 describe("on the page", () => {
-  function show(start: string, url: string) {
+  function show(start: string, url: string, pasted = false) {
     const t = tx(start);
     const el = mount(
       () => (
         <div>
-          <Flow tx={t} outspends={() => []} selected={null} onSelect={() => {}} />
+          <Flow tx={t} outspends={() => []} selected={null} onSelect={() => {}} pasted={pasted} />
           <Inspector
             tx={t}
             selected={{ side: "in", index: 0 }}
             outspends={() => []}
             onClose={() => {}}
             ref={() => {}}
+            pasted={pasted}
           />
         </div>
       ),
@@ -196,6 +204,14 @@ describe("on the page", () => {
     expect(v.labels).toContain("Tapscript, assembly");
     expect(v.text).toContain("Pay to Merkle root (witness v2)");
     expect(show("b4af713a", "/shrincsnet/tx/x").chips).toStrictEqual([[P, K, S], [P], [S], [P]]);
+  });
+
+  it("a pasted transaction: its signatures are unchecked, so nobody is said to have signed", () => {
+    const v = show("8ec22fab", "/shrincsnet/push", true);
+    expect(v.meta[0]).toContain("P2MR");
+    expect(v.chips).toStrictEqual([[]]);
+    expect(v.caption).toStrictEqual([]);
+    expect(v.text).not.toMatch(/signed|SHRINCS|2 of 3/);
   });
 
   it("anywhere else: the same bytes are only witness v2", () => {
