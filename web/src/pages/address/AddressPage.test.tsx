@@ -662,14 +662,14 @@ describe("address page", () => {
   });
 
   it.each([
-    ["shrincsnet", "P2MR"],
-    ["signet", "SegWit"],
-  ])("names a 32-byte v2 address on %s %s", (network, name) => {
+    ["shrincsnet", "P2MR", "Pay to Merkle root (SegWit v2)"],
+    ["signet", "SegWit", "A SegWit version not yet in use"],
+  ])("names a 32-byte v2 address on %s %s", (network, name, long) => {
     const address = "tb1z3tejlh8qvhfcdyssfa9fkyjcsm3e9l2tchtj258tj868egc8t7msdpzlkc";
-    const at = `/${network}/api/address/${address}`;
-    serve({ [at]: never, [`${at}/txs`]: never });
+    serve({ [`/address/${address}`]: never, [`/address/${address}/txs`]: never });
     const el = open(`/${network}/address/${address}`);
-    expect(text(el.querySelector(".address-type") as Element)).toBe(name);
+    const type = el.querySelector(".address-type") as Element;
+    expect([text(type), type.getAttribute("title")]).toStrictEqual([name, long]);
   });
 
   it("points a test-network address on mainnet to the network that serves it", async () => {
