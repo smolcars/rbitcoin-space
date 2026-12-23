@@ -9,6 +9,7 @@ import { formatSize, groupDigits, MISSING } from "../../lib/format";
 import type { Lookalike } from "../../lib/lookalike";
 import { paths } from "../../lib/network";
 import { useNetwork } from "../../lib/page";
+import { sameContent } from "../../lib/steady";
 import type { TagPart } from "../block/chain";
 import {
   coinbaseText,
@@ -256,7 +257,10 @@ function InputDetails(props: {
     props.vin.prevout ? classify(props.vin.prevout.scriptpubkey).kind : undefined;
   const witness = () => props.vin.witness ?? [];
   const network = useNetwork();
-  const leaf = createMemo(() => (props.pasted ? null : leafOf(props.vin, network())));
+  // The leaf held while an answer comes again the same, so the table of keys keeps its rows.
+  const leaf = createMemo(() => (props.pasted ? null : leafOf(props.vin, network())), {
+    equals: sameContent,
+  });
   // The script a P2SH, P2WSH, P2MR or taproot script-path spend reveals, named the way its type
   // names it.
   const inner = createMemo((): { label: string; hex: string } | null => {
@@ -368,7 +372,7 @@ function InputDetails(props: {
             </p>
             <For each={witness().slice(0, witnessShown())}>
               {(item, i) => {
-                const what = () => leaf()?.items.get(i());
+                const what = () => leaf()?.items[i()];
                 return (
                   <Code
                     label={`Item ${i()}${what() ? `, ${what()}` : ""}`}

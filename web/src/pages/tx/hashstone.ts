@@ -24,8 +24,8 @@ export interface SignerKey {
 
 export interface Leaf {
   script: string;
-  /** What each witness item is, by its index, where the script says. */
-  items: ReadonlyMap<number, string>;
+  /** What each witness item is, by its index, where the script says. Plain, for `sameContent`. */
+  items: Readonly<Record<number, string>>;
   /** The keys the script checks, in its order; none when it is not a script followed here. */
   keys: readonly SignerKey[];
   /** How many of the keys have to sign; null when that is not one number. */
@@ -57,16 +57,13 @@ export function leafOf(vin: Vin, network: Network): Leaf | null {
   if (script === undefined || version !== (p2mr ? 0xc3 : 0xc2)) return null;
   if (path < 0 || path % 32 !== 0 || path > 32 * 128) return null;
 
-  const items = new Map([
-    [end - 2, "script"],
-    [end - 1, "control block"],
-  ]);
-  if (annex) items.set(end, "annex");
+  const items: Record<number, string> = { [end - 2]: "script", [end - 1]: "control block" };
+  if (annex) items[end] = "annex";
   const read = follow(script, end - 2);
-  for (const at of read?.preimages ?? []) items.set(at, "preimage");
+  for (const at of read?.preimages ?? []) items[at] = "preimage";
   const keys = (read?.checks ?? []).map(({ kind, at }) => {
     const size = (w[at] ?? "").length / 2;
-    items.set(at, size > 0 ? `${kind} signature` : `${kind}, no signature`);
+    items[at] = size > 0 ? `${kind} signature` : `${kind}, no signature`;
     return { kind, size };
   });
   return { script, items, keys, need: read?.need ?? null };

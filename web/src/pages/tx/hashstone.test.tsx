@@ -1,8 +1,8 @@
 // Shrincsnet's spends read from recorded transactions (fixtures/hashstone): which keys signed, and
 // what the cards and the inspector say of them.
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { describe, expect, it } from "vitest";
-import { mount } from "../../components/test-utils";
+import { expectSameNodes, mount } from "../../components/test-utils";
 import type { Transaction, Vin } from "../../lib/esplora";
 import type { Network } from "../../lib/network";
 import { Flow } from "./Flow";
@@ -64,7 +64,7 @@ describe("leafOf", () => {
 
   it("says what each witness item is", () => {
     const items = (vin: Vin) =>
-      vin.witness?.map((_, i) => leafOf(vin, "shrincsnet")?.items.get(i) ?? null);
+      vin.witness?.map((_, i) => leafOf(vin, "shrincsnet")?.items[i] ?? null);
     expect(items(input("3f819a7b"))).toStrictEqual([
       `${S}, no signature`,
       `${P} signature`,
@@ -204,6 +204,35 @@ describe("on the page", () => {
     expect(v.labels).toContain("Tapscript, assembly");
     expect(v.text).toContain("Pay to Merkle root (witness v2)");
     expect(show("b4af713a", "/shrincsnet/tx/x").chips).toStrictEqual([[P, K, S], [P], [S], [P]]);
+  });
+
+  it("keeps the table's rows when an answer comes again the same, and follows one that changed", () => {
+    const [t, setT] = createSignal(tx("8ec22fab"));
+    const el = mount(
+      () => (
+        <Inspector
+          tx={t()}
+          selected={{ side: "in", index: 0 }}
+          outspends={() => []}
+          onClose={() => {}}
+          ref={() => {}}
+        />
+      ),
+      "/shrincsnet/tx/x",
+    );
+    flush();
+    const rows = () => [...el.querySelectorAll(".tx-signers tbody tr")];
+    const before = rows();
+    expect(before).toHaveLength(3);
+    setT(structuredClone(tx("8ec22fab")));
+    flush();
+    expectSameNodes(rows(), before);
+    const changed = structuredClone(tx("8ec22fab"));
+    const witness = changed.vin?.[0]?.witness ?? [];
+    witness[1] = "11".repeat(600);
+    setT(changed);
+    flush();
+    expect(rows()[1]?.textContent).toContain("Yes600");
   });
 
   it("a pasted transaction: its signatures are unchecked, so nobody is said to have signed", () => {
