@@ -603,7 +603,7 @@ Running totals, and the whole list of transactions, for a bounded set of very la
 
 Cache size and the auto-checkpoint interval stay at SQLite's defaults (2 MiB, 1,000 pages); see the measurements below for why.
 
-Opening refuses a file that is not a database (`OpenError::Corrupt`, naming it), but **does not look for damaged pages**. That takes `PRAGMA quick_check`, which reads the whole file, last page first, so the disk's read-ahead does not help: on the live server on 2026-12-24 it held up every page for 100 s of a restart, 73 s of them signet's 1.5 GB. A read or write that meets a damaged page fails and is reported as `corrupt` ([Using it](#using-it)); the rest of the file keeps working. [Backup and recovery](#backup-and-recovery) has the check to run by hand.
+Opening refuses a file that is not a database (`OpenError::Corrupt`, naming it), but **does not look for damaged pages**. That takes `PRAGMA quick_check`, which reads the whole file a page at a time: on the live server on 2026-12-24 it held up every page for 100 s of a restart, 73 s of them signet's 1.5 GB. Damage in what opening itself reads (the schema, the chain, what a pending migration touches) refuses the file. Once it is open, a read or write that meets a damaged page fails and is reported as `corrupt` ([Using it](#using-it)), and the rest keeps working. [Backup and recovery](#backup-and-recovery) has the check to run by hand.
 
 ## Temporary data
 

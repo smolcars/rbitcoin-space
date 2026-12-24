@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use axum::Router;
 use axum::extract::{Path as UrlPath, RawQuery, State};
+use axum::http::StatusCode;
 use axum::routing::get;
 use engine::lightning::fees::{self, FeeRecord};
 use engine::lightning::{self as store_ln, Index};
@@ -28,6 +29,10 @@ const BATCH: usize = 2_000;
 /// A node's newest changes: how many by default, and at most.
 const CHANGES: usize = 10;
 const MAX_CHANGES: u64 = 50;
+const NO_HEADS: ApiError = ApiError::new(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "fee history is not loaded; retry later",
+);
 
 /// One round, after an index build: loads the kept heads once per run, compares the newest
 /// index with them, stores what differs and forgets channels the index no longer holds. A
@@ -47,7 +52,7 @@ pub(crate) async fn round(
     };
     if run.is_none() {
         match fees::heads(store).await {
-            Ok(h) => *l.fees.write().unwrap_or_else(PoisonError::into_inner) = h,
+            Ok(h) => l.set_fee_heads(h),
             Err(_) => {
                 l.fee_failures.fetch_add(1, Ordering::Relaxed);
                 return Vec::new();
@@ -236,6 +241,10 @@ async fn app_node_fees(
     };
     let (index, l, store) = graph(&ctx)?;
     let node = index.node(&id).ok_or(NO_NODE)?;
+    // Without the heads every node would seem to have no change.
+    if !l.fees_loaded.load(Ordering::Acquire) {
+        return Err(NO_HEADS);
+    }
     let mut dirs = moved(l, &index, node);
     dirs.truncate(limit);
     let wanted = dirs.iter().map(|d| (d.scid, d.side)).collect();

@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -102,6 +102,8 @@ pub struct Lightning {
     /// The newest fee record kept for each direction: what a round compares the index with, and
     /// what a node's newest fee changes are found by ([`fees`]).
     fees: RwLock<store_ln::fees::Heads>,
+    /// Whether `fees` was read from the table: until then it says nothing about any node.
+    fees_loaded: AtomicBool,
     /// Fee records stored since start, the last round's write (microseconds), failed rounds.
     fee_records: AtomicU64,
     fee_write_us: AtomicU64,
@@ -153,6 +155,7 @@ impl Lightning {
             index_failures: AtomicU32::new(0),
             funded: AtomicU64::new(0),
             fees: RwLock::default(),
+            fees_loaded: AtomicBool::new(false),
             fee_records: AtomicU64::new(0),
             fee_write_us: AtomicU64::new(0),
             fee_failures: AtomicU64::new(0),
@@ -241,6 +244,7 @@ impl Lightning {
     #[doc(hidden)]
     pub fn set_fee_heads(&self, heads: store_ln::fees::Heads) {
         *self.fees.write().unwrap_or_else(PoisonError::into_inner) = heads;
+        self.fees_loaded.store(true, Ordering::Release);
     }
 
     /// Stops the peer and waits, at most [`STOP_WAIT`], for it to write its graph.

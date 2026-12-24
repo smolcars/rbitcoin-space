@@ -545,7 +545,8 @@ impl Store {
         if let Some(genesis) = options.genesis {
             let found: Option<Vec<u8>> = conn
                 .query_row("SELECT genesis FROM chain", [], |r| r.get(0))
-                .optional()?;
+                .optional()
+                .map_err(corrupt)?;
             match found {
                 Some(found) if found != genesis => {
                     return Err(OpenError::WrongChain {
@@ -557,7 +558,8 @@ impl Store {
                 // Rows from before the file recorded its chain are checked against the node
                 // before it is recorded; an empty file has nothing to check.
                 None if conn
-                    .query_row("SELECT EXISTS (SELECT 1 FROM blocks)", [], |r| r.get(0))? =>
+                    .query_row("SELECT EXISTS (SELECT 1 FROM blocks)", [], |r| r.get(0))
+                    .map_err(corrupt)? =>
                 {
                     unstamped = true;
                 }
@@ -565,7 +567,8 @@ impl Store {
                     conn.execute(
                         "INSERT INTO chain (id, genesis) VALUES (0, ?1)",
                         [&genesis[..]],
-                    )?;
+                    )
+                    .map_err(corrupt)?;
                 }
             }
         }

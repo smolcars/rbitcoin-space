@@ -332,6 +332,20 @@ async fn a_corrupt_file_is_reported() {
         open(&dir.0, &[M1]),
         Err(OpenError::Corrupt { .. })
     ));
+
+    // A store of ours whose header is whole and whose schema is not: opening reads that.
+    let dir = TempDir::new();
+    let open = || Store::open(&dir.0, "regtest", for_chain(1));
+    open().unwrap().close().await;
+    let file = dir.0.join("regtest.sqlite");
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[100..4096].fill(0x5a);
+    std::fs::write(&file, bytes).unwrap();
+    match open() {
+        Err(OpenError::Corrupt { path, .. }) => assert_eq!(path, file),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("opened a store without a schema"),
+    }
 }
 
 /// Opening does not read the whole file, so a damaged page is met by whoever needs it, and only
