@@ -603,7 +603,7 @@ Running totals, and the whole list of transactions, for a bounded set of very la
 
 Cache size and the auto-checkpoint interval stay at SQLite's defaults (2 MiB, 1,000 pages); see the measurements below for why.
 
-Opening also runs `PRAGMA quick_check`: a file that is not a database, or whose pages are damaged, is refused with `OpenError::Corrupt` naming the file. It takes about 0.2 s on a million-row file.
+Opening refuses a file that is not a database (`OpenError::Corrupt`, naming it), but **does not look for damaged pages**. That takes `PRAGMA quick_check`, which reads the whole file, last page first, so the disk's read-ahead does not help: on the live server on 2026-12-24 it held up every page for 100 s of a restart, 73 s of them signet's 1.5 GB. A read or write that meets a damaged page fails and is reported as `corrupt` ([Using it](#using-it)); the rest of the file keeps working. [Backup and recovery](#backup-and-recovery) has the check to run by hand.
 
 ## Temporary data
 
@@ -648,6 +648,12 @@ sqlite3 data/mainnet.sqlite "VACUUM INTO 'backup/mainnet.sqlite'"
 
 To restore, stop the server and put the copy in place, removing any old `-wal` and `-shm` files. To recover from a corrupt file, restore a backup or delete it.
 
+To look for damage, while the server runs or on a copy, run the line below. It prints `ok`, or what is wrong. It cannot see a value that changed but still parses. Run it on a backup before relying on it: a copy can carry damage along.
+
+```sh
+sqlite3 -readonly data/mainnet.sqlite "PRAGMA quick_check"
+```
+
 **Deleting the file** loses only what was observed live: mempool history, first-seen times, block audits, Lightning channel history and statistics, and any other history a later feature records as it happens. Everything derived from the chain, such as block summaries, is rebuilt from the node by backfill. Each feature's doc says which of its tables are which.
 
 ## Measurements
@@ -665,7 +671,6 @@ cargo test --release -p engine -- --ignored --nocapture bulk_insert_benchmark
 | Throughput | 17,000 to 73,000 rows/s over 28 runs, median 38,000: a million rows in 14 to 59 s |
 | Slowest 10,000-row write | 0.2 to 11 s; usually under 2.5 s |
 | File size | 210 MiB, about 220 bytes a row with its hash index |
-| Reopen with `quick_check` | 0.18 to 0.28 s |
 
 The spread is the shared disk, not the code: the same build gave 17,000 and 71,000 rows/s in consecutive runs. With `synchronous=OFF` and no readers, one run reached 87,000 rows/s, so the time goes to fsync at commits and checkpoints. A 64 MiB writer cache with a 10,000-page checkpoint interval was no better than the defaults in an interleaved A/B (four runs each, both 17,000 to 71,000), so the defaults stay.
 

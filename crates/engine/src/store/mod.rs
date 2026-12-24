@@ -457,7 +457,8 @@ impl Readers {
 
 impl Store {
     /// Opens or creates `<dir>/<network>.sqlite` and brings its schema up to date. Blocking: call
-    /// it at startup, before serving.
+    /// it at startup, before serving. It does not look for damaged pages: that reads the whole
+    /// file, minutes on a large one (docs/STORE.md, "Pragmas"). A read or write that meets one fails.
     pub fn open(dir: &Path, network: &str, options: Options) -> Result<Self, OpenError> {
         Self::open_with(dir, network, options, MIGRATIONS)
     }
@@ -507,15 +508,6 @@ impl Store {
         // Delete triggers also fire for the rows `INSERT OR REPLACE` removes: the block table's
         // totals must hear of every row that leaves it.
         conn.pragma_update(None, "recursive_triggers", true)?;
-        let check: String = conn
-            .pragma_query_value(None, "quick_check", |r| r.get(0))
-            .map_err(corrupt)?;
-        if check != "ok" {
-            return Err(OpenError::Corrupt {
-                path,
-                detail: check,
-            });
-        }
         // Only the store begins and ends transactions. While caller or migration SQL runs
         // (`sealed`), transaction and savepoint statements are refused, so the transaction cannot
         // be ended or replaced; and any commit, such as an autocommit after `INSERT OR ROLLBACK`
