@@ -333,7 +333,25 @@ async fn a_corrupt_file_is_reported() {
         Err(OpenError::Corrupt { .. })
     ));
 
-    // A real database with a damaged page, past the header.
+    // A store of ours whose header is whole and whose schema is not: opening reads that.
+    let dir = TempDir::new();
+    let open = || Store::open(&dir.0, "regtest", for_chain(1));
+    open().unwrap().close().await;
+    let file = dir.0.join("regtest.sqlite");
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[100..4096].fill(0x5a);
+    std::fs::write(&file, bytes).unwrap();
+    match open() {
+        Err(OpenError::Corrupt { path, .. }) => assert_eq!(path, file),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("opened a store without a schema"),
+    }
+}
+
+/// Opening does not read the whole file, so a damaged page is met by whoever needs it, and only
+/// they fail.
+#[tokio::test]
+async fn a_damaged_page_fails_only_what_needs_it() {
     let dir = TempDir::new();
     let store = open(&dir.0, &[M1]).unwrap();
     store
@@ -349,14 +367,40 @@ async fn a_corrupt_file_is_reported() {
     store.close().await;
     let file = dir.0.join("regtest.sqlite");
     let mut bytes = std::fs::read(&file).unwrap();
-    assert!(bytes.len() > 3 * 4096);
+    assert!(bytes.len() > 4 * 4096);
     bytes[2 * 4096..3 * 4096].fill(0x5a);
     std::fs::write(&file, bytes).unwrap();
-    match open(&dir.0, &[M1]) {
-        Err(OpenError::Corrupt { .. }) => {}
-        Err(e) => panic!("{e}"),
-        Ok(_) => panic!("opened a damaged database"),
+
+    let store = open(&dir.0, &[M1]).unwrap();
+    match store
+        .read(Read::Blocks, |sql| {
+            Ok(sql
+                .prepare("SELECT max(label) FROM items")?
+                .query_row([], |r| r.get::<_, String>(0))?)
+        })
+        .await
+    {
+        Err(Error::Sql(e)) => assert_eq!(failure_kind(&e), Some("corrupt")),
+        other => panic!("{other:?}"),
     }
+    store
+        .write(|sql| {
+            sql.prepare("INSERT INTO items (label) VALUES ('new')")?
+                .execute([])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let last: String = store
+        .read(Read::Blocks, |sql| {
+            Ok(sql
+                .prepare("SELECT label FROM items WHERE id = 2001")?
+                .query_row([], |r| r.get(0))?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(last, "new");
+    store.close().await;
 }
 
 #[test]
@@ -1074,10 +1118,6 @@ async fn bulk_insert_benchmark() {
             percentile(times, 1.0)
         );
     }
-    let start = Instant::now();
-    let store = open(&dir.0, &[BLOCKS]).unwrap();
-    println!("reopen with quick_check: {:.2?}", start.elapsed());
-    store.close().await;
 }
 
 const TRACKED: Migration = (

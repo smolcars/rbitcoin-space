@@ -657,10 +657,24 @@ mod graph {
         nodes: Vec<GraphNode>,
         channels: Vec<GraphChannel>,
     ) {
+        install_index(dir, l, nodes, channels).await;
+        install_fee_heads(dir, l).await;
+    }
+
+    pub async fn install_index(
+        dir: &Path,
+        l: &rbitcoin_space::lightning::Lightning,
+        nodes: Vec<GraphNode>,
+        channels: Vec<GraphChannel>,
+    ) {
         // A second handle on the server's file, read-only use: the past as the server reads it.
         let store = Store::open(dir, "regtest", Options::default()).unwrap();
         let past = lightning::past(&store).await.unwrap();
         l.set_index(Index::build(nodes, channels, &past));
+    }
+
+    pub async fn install_fee_heads(dir: &Path, l: &rbitcoin_space::lightning::Lightning) {
+        let store = Store::open(dir, "regtest", Options::default()).unwrap();
         l.set_fee_heads(fees::heads(&store).await.unwrap());
     }
 }
@@ -815,7 +829,13 @@ async fn nodes_channels_search_and_rankings_answer_exactly_in_both_shapes() {
         assert_eq!((r.status, r.header("retry-after")), (503, Some("1")), "{p}");
         assert_eq!(r.json()["error"], "lightning graph is still syncing; retry");
     }
-    graph::install(&d.0, &ln.unwrap(), nodes, channels).await;
+    let ln = ln.unwrap();
+    graph::install_index(&d.0, &ln, nodes, channels).await;
+    // Fee history that could not be read is not "no changes".
+    let recent = format!("/regtest/app/lightning/nodes/{one}/fees");
+    assert_eq!(get(&addr, &recent).await.status, 503);
+    graph::install_fee_heads(&d.0, &ln).await;
+    assert_eq!(get(&addr, &recent).await.status, 200);
 
     // The MCP tool names every field of gossip text it passes on: a node's announced addresses
     // can be a hostname of its choosing.

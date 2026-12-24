@@ -785,9 +785,17 @@ impl Ledger {
     /// within the bounds.
     pub async fn status(&self, script: &Script, large: bool, client: IpAddr) -> Status {
         let sh = ScriptHash::from_script(script);
-        if self.is_tracked(sh)
-            && let Ok(Some(view)) = book::view(&self.store, sh).await
-        {
+        let view = if self.is_tracked(sh) {
+            match book::view(&self.store, sh).await {
+                Ok(view) => view,
+                // Kept but unreadable: a seed of a tracked script does nothing, so queueing one
+                // would have the page wait for ever.
+                Err(_) => return Status::Failed,
+            }
+        } else {
+            None
+        };
+        if let Some(view) = view {
             self.touch(sh);
             // Viewed: its whole list is taken (or taken again) if it is not held.
             if matches!(

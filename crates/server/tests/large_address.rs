@@ -468,6 +468,22 @@ impl Server {
             .unwrap();
         other.close().await;
     }
+
+    /// Makes every kept address unreadable while the list of them still reads, as a damaged page
+    /// of the chart's table does.
+    async fn lose_points(&self) {
+        let dir = self._dir.as_ref().unwrap().0.clone();
+        let other =
+            engine::store::Store::open(&dir, "regtest", engine::store::Options::default()).unwrap();
+        other
+            .write(|sql| {
+                sql.prepare("DROP TABLE ledger_points")?.execute([])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        other.close().await;
+    }
 }
 
 struct Dir(std::path::PathBuf);
@@ -746,6 +762,9 @@ async fn a_large_address_is_added_up_from_its_answer_and_then_served_from_the_le
     assert_eq!((r.status, r.body["error"].as_str()), (503, Some(TOO_LARGE)));
     assert_eq!(s.node.totals_calls(&a), 1);
     assert_eq!(s.node.pages().len(), 1);
+    // Kept but unreadable is a failure, not a place in the queue.
+    s.lose_points().await;
+    assert_eq!(ledger(&s, 1, &a).await["state"], "failed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
