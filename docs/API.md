@@ -254,7 +254,7 @@ Once a kept address's whole history is in the store, `/api/address/:a/txs`, `/tx
 | `queued` | `position` | Waiting its turn |
 | `seeding` | `seconds` | Being added up now |
 | `refused` | `creates`, `cap` (or `null`) | The node refused to add it up: its cap is in force, and the server reaches it over TCP |
-| `failed` | | The last seed failed; tried again in 10 minutes |
+| `failed` | | The last seed failed; tried again in 10 minutes. Also a kept address the store could not read |
 | `busy` | | Large, but the queue is full or this client holds its share: ask again later |
 | `none` | | Not known to be large |
 
