@@ -87,7 +87,7 @@ Every parameter is parsed into a typed value before the node is asked, and the n
 
 | Input | Node | Here |
 |---|---|---|
-| Txid or block hash | 64 hex digits; a bad one is `400`. Before rbitcoin `0.11.0`: optional `0x`, and `404` | Exactly 64 hex digits, any case; a bad one is `400` |
+| Txid or block hash | 64 hex digits; a bad one in a path is `400` on most routes (on a few, and on all before rbitcoin `0.11.0`, `404`). Some places take an optional `0x` | Exactly 64 hex digits, any case; a bad one is `400` |
 | Height, index, vout, `max_txs` | integer | Decimal digits only, at most `u32::MAX`; anything else is `400` |
 | Address | Parsed by the node; a bad or wrong-network one is `400` (`404` before rbitcoin `0.11.0`) | Parsed for the network in the URL: `400 invalid address` or `400 address is for another network` |
 | Public key in an address's place | `400`: not an address (`404` before rbitcoin `0.11.0`) | A point on the curve in hex: the pay-to-pubkey script it is paid by ([below](#public-keys)) |

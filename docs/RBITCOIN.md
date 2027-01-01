@@ -145,7 +145,7 @@ Earlier the same day the address balance chart's builder saw the first summary p
 
 | Missing | Consequence |
 |---|---|
-| Any mempool push (no ZMQ, WebSocket or SSE) | We poll the mempool |
+| A feed of every mempool change (no ZMQ, WebSocket or SSE) | We poll the mempool |
 | `/internal/*` bulk routes over TCP | They exist only on a unix-socket listener, so bulk fetches need the server on the node's host. All seven routes were verified over a shared socket on regtest ([`DEPLOY.md`](DEPLOY.md)); access is controlled by the socket's group |
 | Address-prefix search | Search is exact match only |
 | A large recent-transactions feed | `/mempool/recent` returns 10 entries; it cannot serve as a change feed |
