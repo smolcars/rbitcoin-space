@@ -450,29 +450,38 @@ pub struct ClusterChunk {
 
 /// A mining chunk of `getmempoolfeeratediagram`, a single one and not a running total.
 /// They come in mining order (decreasing modified feerate); negative-fee chunks are omitted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChunkPoint {
     pub weight: u64,
-    #[serde(deserialize_with = "btc")]
     pub fee: Amount,
+}
+
+/// A point as the node sends it. A running total of modified fees can be negative.
+#[derive(Deserialize)]
+pub(super) struct DiagramPoint {
+    weight: u64,
+    #[serde(deserialize_with = "signed_btc")]
+    fee: SignedAmount,
 }
 
 impl ChunkPoint {
     /// The chunks of an answer. Since rbitcoin 0.11.0 its points are running totals from a first
     /// one at zero, as Core's; before, each was a chunk already.
-    pub(super) fn chunks(points: Vec<Self>) -> Vec<Self> {
-        if points.first().is_none_or(|p| p.weight > 0) {
-            return points;
+    pub(super) fn chunks(points: &[DiagramPoint]) -> Vec<Self> {
+        let summed = points.first().is_some_and(|p| p.weight == 0);
+        let mut from = (0, SignedAmount::ZERO);
+        let mut chunks = Vec::new();
+        for p in points.iter().skip(usize::from(summed)) {
+            let weight = p.weight.checked_sub(from.0);
+            let fee = p.fee.checked_sub(from.1).and_then(|f| f.to_unsigned().ok());
+            if let (Some(weight), Some(fee)) = (weight, fee) {
+                chunks.push(Self { weight, fee });
+            }
+            if summed {
+                from = (p.weight, p.fee);
+            }
         }
-        let steps = points.iter().zip(points.iter().skip(1));
-        steps
-            .filter_map(|(from, to)| {
-                Some(Self {
-                    weight: to.weight.checked_sub(from.weight)?,
-                    fee: to.fee.checked_sub(from.fee)?,
-                })
-            })
-            .collect()
+        chunks
     }
 }
 
@@ -645,13 +654,14 @@ mod tests {
 
     #[test]
     fn a_fee_diagram_is_its_chunks_whether_summed_or_not() {
-        let chunks = |s: &str| ChunkPoint::chunks(serde_json::from_str(s).unwrap());
+        let chunks =
+            |s: &str| ChunkPoint::chunks(&serde_json::from_str::<Vec<DiagramPoint>>(s).unwrap());
         let each = chunks(r#"[{"weight":400,"fee":0.00002},{"weight":600,"fee":0.00001}]"#);
         assert_eq!(each.len(), 2);
-        // rbitcoin 0.11.0: totals from zero, the last chunk's fee prioritised below nothing.
+        // rbitcoin 0.11.0: totals from zero, the last chunk's fee prioritised below all the others.
         let summed = chunks(
             r#"[{"weight":0,"fee":0},{"weight":400,"fee":0.00002},{"weight":1000,"fee":0.00003},
-                {"weight":1400,"fee":0.000025}]"#,
+                {"weight":1400,"fee":-0.000025}]"#,
         );
         assert_eq!(summed, each);
         assert!(chunks("[]").is_empty() && chunks(r#"[{"weight":0,"fee":0}]"#).is_empty());

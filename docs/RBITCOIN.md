@@ -148,7 +148,6 @@ Earlier the same day the address balance chart's builder saw the first summary p
 | Any mempool push (no ZMQ, WebSocket or SSE) | We poll the mempool |
 | `/internal/*` bulk routes over TCP | They exist only on a unix-socket listener, so bulk fetches need the server on the node's host. All seven routes were verified over a shared socket on regtest ([`DEPLOY.md`](DEPLOY.md)); access is controlled by the socket's group |
 | Address-prefix search | Search is exact match only |
-| Outpoint pushes for mempool spends | `blockchain.outpoint.subscribe` notifies on each new block only. A spend shows up at the next block, or through `blockchain.outpoint.get_status` |
 | A large recent-transactions feed | `/mempool/recent` returns 10 entries; it cannot serve as a change feed |
 | The mempool.space `/api/v1` and WebSocket surface | A permanent non-goal upstream. This project is that surface |
 
@@ -204,7 +203,7 @@ Not required. Each would make this project faster or simpler, and is recorded he
 | Sub-sat precision in `getblockstats` percentiles | We could stop recomputing them |
 | A compact per-block transaction listing (txid, fee, weight and value for each transaction) | Delivered upstream by [rbitcoin PR 1578](https://github.com/rbitcoin-org/rbitcoin/pull/1578) as `GET /block/:hash/txs/summary`, and used ([above](#listing-a-blocks-transactions)). A year of fee-rate backfill went from about 550 GB read to about 17 GB, measured ([`STORE.md`](STORE.md#backfill)) |
 | A new tip announced only once the block can be served | Delivered upstream by [rbitcoin PR 1577](https://github.com/rbitcoin-org/rbitcoin/pull/1577): a just-announced block is served at the first request instead of being held 0.3 to 1.5 s |
-| Outpoint pushes for mempool spends | A transaction page could show an output being spent as it happens, without polling |
+| Outpoint pushes for mempool spends | Delivered upstream by `0.11.0`: `blockchain.outpoint.subscribe` pushes when the mempool takes or replaces a spend (read in its `COMPAT.md`, not used yet). A transaction page could show an output being spent as it happens, without polling |
 | Totals above `--max-sh-creates` on the unix socket only | Delivered upstream by [rbitcoin PR 1628](https://github.com/rbitcoin-org/rbitcoin/pull/1628) (first in the `nightly-20261114` image) as `GET /internal/address/:a` and `/internal/scripthash/:h`, and used over the unix socket: an operator keeps the cap on for everyone else and the explorer still adds large addresses up ([below](#totals-of-large-addresses)) |
 | The whole history list above `--max-sh-creates` on the unix socket only | Delivered upstream by rbitcoin PR 1636, first in `nightly-20261122`, as `GET /internal/scripthash/:h/history` and `/internal/address/:a/history`, streamed; not used yet. The list of a large address's transactions is asked once per address ([below](#the-whole-history-of-a-large-address)), and over Electrum the cap refuses it for everyone or for no one |
 | A history list written as it is read | The node builds the whole answer before its first byte (16 of the 18.5 s for 1.9 million rows on signet) and must write it within its Electrum idle timeout (120 s); a list streamed from the index would hold less in the node and start at once |

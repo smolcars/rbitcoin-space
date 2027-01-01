@@ -87,10 +87,10 @@ Every parameter is parsed into a typed value before the node is asked, and the n
 
 | Input | Node | Here |
 |---|---|---|
-| Txid or block hash | 64 hex digits, optional `0x`; a bad one is `400` (`404` before rbitcoin `0.11.0`) | Exactly 64 hex digits, any case; a bad one is `400` |
+| Txid or block hash | 64 hex digits; a bad one is `400`. Before rbitcoin `0.11.0`: optional `0x`, and `404` | Exactly 64 hex digits, any case; a bad one is `400` |
 | Height, index, vout, `max_txs` | integer | Decimal digits only, at most `u32::MAX`; anything else is `400` |
 | Address | Parsed by the node; a bad or wrong-network one is `400` (`404` before rbitcoin `0.11.0`) | Parsed for the network in the URL: `400 invalid address` or `400 address is for another network` |
-| Public key in an address's place | `404`: not an address | A point on the curve in hex: the pay-to-pubkey script it is paid by ([below](#public-keys)) |
+| Public key in an address's place | `400`: not an address (`404` before rbitcoin `0.11.0`) | A point on the curve in hex: the pay-to-pubkey script it is paid by ([below](#public-keys)) |
 | `?asof=` on a route that does not take it, any other unknown query parameter, or one given twice | `404` for `asof`; others ignored | `400` |
 | `/txs/outspends?txids=` | Up to 50; a token that is not a hash gets an empty slot | Up to 50; any token that is not a txid is `400`. `%2C` is accepted as the comma |
 | `/block/:hash/txs/:start_index` not a multiple of 25 | `400` | `400`, before asking the node |

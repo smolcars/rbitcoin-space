@@ -60,7 +60,7 @@ The credentials are throwaway and fixed in [`dev/regtest/compose.yml`](../dev/re
 
 The image is `FROM scratch` with only `rbitcoin-node` and `rbitcoin-cli`: there is no shell in the container. The CLI works through Compose: `REGTEST_PROJECT=<name> docker compose -f dev/regtest/compose.yml exec node rbitcoin-cli --network regtest getblockcount`.
 
-`REGTEST_IMAGE` overrides the pin, for example with an image built locally with rbitcoin's `Dockerfile`; only the pinned image is tested. A node older than `nightly-20261122` fails `ledger::tests::regtest::a_script_asked_by_hash_answers_as_its_address`.
+`REGTEST_IMAGE` overrides the pin, for example with an image built locally with rbitcoin's `Dockerfile`; only the pinned image is tested. A node before `0.11.0` does not know the two connection flags above and stops at start: take them out of `compose.yml` to run one. A node older than `nightly-20261122` fails `ledger::tests::regtest::a_script_asked_by_hash_answers_as_its_address`.
 
 ## Running several at once
 
