@@ -149,7 +149,7 @@ export interface RecentTx {
   txid: Hash;
   fee: number;
   vsize: number;
-  /** Sats in, so outputs plus fee; rbitcoin before 0.11.0 leaves the fee out. */
+  /** Sats: the outputs on the `transactions` topic; outputs plus fee from `/mempool/recent`. */
   value: number;
 }
 
