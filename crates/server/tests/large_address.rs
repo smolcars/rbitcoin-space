@@ -720,7 +720,7 @@ async fn a_large_address_is_added_up_from_its_answer_and_then_served_from_the_le
     let pages = s.node.pages();
     assert_eq!(pages.len(), 1, "{pages:?}");
     assert!(
-        pages[0].ends_with(&format!("?asof={}", hash(TIP))),
+        pages[0].ends_with(&format!("?limit=25&asof={}", hash(TIP))),
         "{pages:?}"
     );
     // From the ledger, in the node's shape, stamped with the ledger's block; the node's own

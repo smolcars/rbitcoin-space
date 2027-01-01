@@ -125,8 +125,9 @@ pub enum Status {
 
 /// Whether an output is spent, from `blockchain.outpoint.*`.
 ///
-/// rbitcoin reports the chain tip height beside a confirmed spend, not the
-/// spend's own height, so that number is dropped: it changes every block.
+/// Read from rbitcoin 0.11.0's answer (protocol 1.7: `{}`, or `funder_height` with
+/// `spender_txhash` and `spender_height` once spent) and from the earlier `spent` one, which put
+/// the tip's height beside a confirmed spend: heights are dropped, and so is its spender.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutpointStatus {
     /// Unspent, or not known to the node.
@@ -141,13 +142,23 @@ impl OutpointStatus {
     pub(crate) fn parse(value: &Value) -> Result<Self, Error> {
         #[derive(Deserialize)]
         struct Raw {
+            #[serde(default)]
             spent: bool,
             #[serde(default)]
             height: u32,
-            #[serde(default)]
             spending_txid: Option<Txid>,
+            spender_txhash: Option<Txid>,
+            /// 0 or -1 in the mempool.
+            spender_height: Option<i64>,
         }
         let raw = Raw::deserialize(value).map_err(protocol)?;
+        if let Some(spending_txid) = raw.spender_txhash {
+            return Ok(match raw.spender_height {
+                Some(h) if h > 0 => OutpointStatus::SpentConfirmed,
+                Some(_) => OutpointStatus::SpentInMempool { spending_txid },
+                None => return Err(protocol("a spender without its height")),
+            });
+        }
         Ok(match (raw.spent, raw.height, raw.spending_txid) {
             (false, _, _) => OutpointStatus::Unspent,
             (true, 0, Some(spending_txid)) => OutpointStatus::SpentInMempool { spending_txid },
@@ -284,4 +295,36 @@ pub(crate) fn parse_tip(value: &Value) -> Result<(u32, Header), Error> {
         .ok_or_else(|| protocol("tip without a height"))?;
     let header = parse_header(value.get("hex").unwrap_or(&Value::Null))?;
     Ok((height, header))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use serde_json::json;
+
+    /// The shapes rbitcoin 0.11.0 answered on the regtest scenario (docs/REGTEST.md).
+    #[test]
+    fn outpoint_statuses_of_protocol_1_7() {
+        let parse = |v: Value| OutpointStatus::parse(&v);
+        let by = "aa4652e9b6189d3569c54d148016f38538fea374c22965dbbe472ffef5c25f5f";
+        let spent = |funder: i64, spender: i64| json!({"funder_height": funder, "spender_txhash": by, "spender_height": spender});
+        assert_eq!(parse(json!({})).unwrap(), OutpointStatus::Unspent);
+        assert_eq!(
+            parse(json!({"funder_height": 106})).unwrap(),
+            OutpointStatus::Unspent
+        );
+        assert_eq!(
+            parse(spent(106, 107)).unwrap(),
+            OutpointStatus::SpentConfirmed
+        );
+        let spending_txid = by.parse().unwrap();
+        for height in [0, -1] {
+            assert_eq!(
+                parse(spent(106, height)).unwrap(),
+                OutpointStatus::SpentInMempool { spending_txid }
+            );
+        }
+        assert!(parse(json!({"funder_height": 106, "spender_txhash": by})).is_err());
+    }
 }

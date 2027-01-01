@@ -1593,13 +1593,9 @@ mod tests {
             format!("txs/outspends?txids={H},{H}"),
             format!("address/{MAIN_ADDR}"),
             format!("address/{MAIN_ADDR}/utxo?asof={H}"),
-            format!("address/{MAIN_ADDR}/txs"),
-            format!("address/{MAIN_ADDR}/txs?after_txid={H}&asof={H}"),
             format!("address/{MAIN_ADDR}/txs/chain"),
             format!("address/{MAIN_ADDR}/txs/chain/{H}"),
             format!("address/{MAIN_ADDR}/txs/mempool"),
-            format!("address/{MAIN_ADDR}/txs/summary"),
-            format!("address/{MAIN_ADDR}/txs/summary/{H}"),
             format!("scripthash/{H}"),
             format!("scripthash/{H}/txs/chain/{H}?asof={H}"),
             "mempool".into(),
@@ -1615,11 +1611,30 @@ mod tests {
     }
 
     #[test]
+    fn a_history_page_asks_the_node_for_its_length() {
+        let a = format!("address/{MAIN_ADDR}/txs");
+        for (asked, sent) in [
+            (a.clone(), format!("/{a}?limit=25")),
+            (
+                format!("{a}?after_txid={H}&asof={H}"),
+                format!("/{a}?limit=25&after_txid={H}&asof={H}"),
+            ),
+            (format!("{a}/summary"), format!("/{a}/summary?limit=25")),
+            (
+                format!("{a}/summary/{H}"),
+                format!("/{a}/summary/{H}?limit=25"),
+            ),
+        ] {
+            assert_eq!(ok(&asked), sent);
+        }
+    }
+
+    #[test]
     fn equivalent_forms_are_normalized() {
         assert_eq!(ok(&format!("block/{H}/txs")), format!("/block/{H}/txs/0"));
         assert_eq!(
             ok(&format!("address/{MAIN_ADDR}/txs/summary?after_txid={H}")),
-            format!("/address/{MAIN_ADDR}/txs/summary/{H}")
+            format!("/address/{MAIN_ADDR}/txs/summary/{H}?limit=25")
         );
         // Bech32 is case-insensitive; the node gets the canonical form.
         assert_eq!(
@@ -1632,7 +1647,7 @@ mod tests {
         );
         assert_eq!(
             ok(&format!("address/{MAIN_ADDR}/txs?after_txid=")),
-            format!("/address/{MAIN_ADDR}/txs")
+            format!("/address/{MAIN_ADDR}/txs?limit=25")
         );
         // Uppercase hex is a valid hash; the node gets lowercase.
         assert_eq!(ok(&format!("tx/{}", H.to_uppercase())), format!("/tx/{H}"));
@@ -1725,7 +1740,11 @@ mod tests {
     fn a_public_key_is_asked_by_the_hash_of_its_script() {
         for net in [Network::Mainnet, Network::Signet, Network::Regtest] {
             let r = parse(&format!("address/{KEY}/txs"), None, net).unwrap();
-            assert_eq!(path(&r), format!("/scripthash/{KEY_SH}/txs"), "{net:?}");
+            assert_eq!(
+                path(&r),
+                format!("/scripthash/{KEY_SH}/txs?limit=25"),
+                "{net:?}"
+            );
         }
         let upper = KEY.to_ascii_uppercase();
         assert_eq!(

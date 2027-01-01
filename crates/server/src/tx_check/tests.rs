@@ -140,7 +140,9 @@ fn output_forms_carry_esplora_names_and_this_networks_addresses() {
         ("6a0568656c6c6f".to_owned(), "op_return"),
         (format!("21{key}ac"), "p2pk"),
         (format!("5121{key}51ae"), "multisig"),
-        ("51024e73".to_owned(), "unknown"),
+        ("51024e73".to_owned(), "anchor"),
+        (String::new(), "empty"),
+        ("51024e74".to_owned(), "unknown"),
     ] {
         assert_eq!(
             out(&hex, bitcoin::Network::Bitcoin).scriptpubkey_type,

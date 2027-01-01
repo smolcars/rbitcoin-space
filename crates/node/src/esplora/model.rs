@@ -189,7 +189,7 @@ pub struct MempoolRecent {
     pub txid: Txid,
     pub fee: u64,
     pub vsize: u64,
-    /// Total output value in sats.
+    /// Sats in, so outputs plus fee; rbitcoin before 0.11.0 leaves the fee out.
     pub value: u64,
 }
 

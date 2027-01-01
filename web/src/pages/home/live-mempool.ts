@@ -94,6 +94,13 @@ export function createLiveMempool(network: Network, status: Accessor<LiveStatus>
     polling.recent,
   );
 
+  // The topic gives what a transaction pays out, and the node what it spends, fee included.
+  const polledPaid = createMemo(() =>
+    polledRecent
+      .data()
+      ?.map(({ txid, fee, vsize, value }) => ({ txid, fee, vsize, value: value - fee })),
+  );
+
   // The socket's state wins while it is live; otherwise the newer of the two.
   const mempool: Feed<MempoolFigures> = {
     data: createMemo(() => {
@@ -108,7 +115,7 @@ export function createLiveMempool(network: Network, status: Accessor<LiveStatus>
   const recent: Feed<RecentTx[]> = {
     data: () => {
       const s = seen();
-      const polled = polledRecent.data();
+      const polled = polledPaid();
       return s && (live() || !polled) ? s.txs : polled;
     },
     error: () => (live() && seen() ? undefined : polledRecent.error()),

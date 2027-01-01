@@ -355,7 +355,7 @@ impl Rpc {
     }
 
     /// `getnetworkhashps` over the `blocks` blocks ending at `height` (the tip when `None`).
-    /// `blocks == 0` means since the last difficulty change.
+    /// `blocks` is at least 1: rbitcoin 0.11.0 refuses 0.
     pub async fn network_hash_ps(&self, blocks: u32, height: Option<u32>) -> Result<f64, Error> {
         let height = height.map_or(-1, i64::from);
         self.call("getnetworkhashps", (blocks, height)).await
@@ -443,7 +443,9 @@ impl Rpc {
 
     /// `getmempoolfeeratediagram`: every mining chunk in the mempool, in mining order.
     pub async fn mempool_feerate_diagram(&self) -> Result<Vec<ChunkPoint>, Error> {
-        self.call("getmempoolfeeratediagram", NO_PARAMS).await
+        let points: Vec<model::DiagramPoint> =
+            self.call("getmempoolfeeratediagram", NO_PARAMS).await?;
+        Ok(ChunkPoint::chunks(&points))
     }
 
     /// `gettxspendingprevout`: the mempool spender of each outpoint, in the order given.

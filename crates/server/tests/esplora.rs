@@ -429,7 +429,7 @@ async fn the_node_sees_only_paths_we_wrote() {
         hits(&seen),
         [
             format!(
-                "/address/bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq/txs?after_txid={H}&asof={H}"
+                "/address/bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq/txs?limit=25&after_txid={H}&asof={H}"
             ),
             format!("/block/{H}/txs/0"),
         ]

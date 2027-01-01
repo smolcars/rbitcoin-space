@@ -14,6 +14,10 @@ use hyper::Method;
 
 /// Largest batch `POST /block-heights/txs/outs` accepts.
 pub const MAX_OUT_POSITIONS: usize = 300;
+/// Confirmed rows asked of a script's `/txs` and `/txs/summary`, what a page of `/txs/chain` holds.
+/// Said outright because rbitcoin 0.11.0 fills a page that does not say with up to 50 and 5,000;
+/// nodes before it always send 25 and ignore the parameter.
+pub const SCRIPT_PAGE: usize = 25;
 
 /// A script's SHA-256: the key the node's address index, its Electrum server and this server's
 /// own tables know a script by. It has no text form of its own, because the interfaces write it
@@ -417,9 +421,9 @@ impl Route {
                 asof: a,
             } => {
                 write_script(o, script)?;
-                o.push_str("/txs");
+                write!(o, "/txs?limit={SCRIPT_PAGE}")?;
                 if let Some(t) = after {
-                    write!(o, "?after_txid={t}")?;
+                    write!(o, "&after_txid={t}")?;
                 }
                 asof = *a;
             }
@@ -449,6 +453,7 @@ impl Route {
                 if let Some(t) = last_seen {
                     write!(o, "/{t}")?;
                 }
+                write!(o, "?limit={SCRIPT_PAGE}")?;
                 asof = *a;
             }
 
@@ -523,7 +528,6 @@ impl Route {
             }
         }
         if let Some(h) = asof {
-            // Only ScriptTxs can already have a query (`after_txid`).
             let sep = if o.contains('?') { '&' } else { '?' };
             write!(o, "{sep}asof={h}")?;
         }
@@ -602,7 +606,7 @@ mod tests {
                 after: Some(t),
                 asof: Some(h)
             }),
-            format!("/scripthash/{H}/txs?after_txid={H}&asof={H}")
+            format!("/scripthash/{H}/txs?limit=25&after_txid={H}&asof={H}")
         );
         assert_eq!(
             path(&Route::ScriptTxsSummary {
@@ -610,7 +614,7 @@ mod tests {
                 last_seen: Some(t),
                 asof: None
             }),
-            format!("/scripthash/{H}/txs/summary/{H}")
+            format!("/scripthash/{H}/txs/summary/{H}?limit=25")
         );
         let uncapped = Route::InternalScriptStats {
             script: sh,
@@ -722,7 +726,7 @@ mod tests {
                     after: None,
                     asof: None,
                 },
-                "/txs",
+                "/txs?limit=25",
             ),
             (Route::ScriptTxsMempool(script.clone()), "/txs/mempool"),
             (
@@ -739,7 +743,7 @@ mod tests {
                     last_seen: None,
                     asof: None,
                 },
-                "/txs/summary",
+                "/txs/summary?limit=25",
             ),
         ] {
             assert_eq!(path(&route), format!("/scripthash/{MINER_DIGEST}{tail}"));

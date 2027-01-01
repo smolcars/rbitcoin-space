@@ -125,6 +125,9 @@ describe("home page", () => {
     await waitFor(() =>
       expect(el.querySelector(".home-recent tbody")?.textContent).toContain("cccccccc"),
     );
+    // The node's 12,345 sats without the fee of 300.
+    const value = el.querySelector(".home-recent tbody tr td:last-child")?.textContent ?? "";
+    expect(value.replaceAll(/\D/g, "")).toBe("000012045");
     expect(el.querySelector(".live-state")?.textContent).toContain("Live");
   });
 

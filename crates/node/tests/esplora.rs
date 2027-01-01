@@ -228,7 +228,7 @@ fn fixtures(req: &Req) -> Reply {
         p if p == format!("/block/{BLOCK_800K}/header") => "mainnet/block-header.txt",
         "/block-heights/txs/outs" => "mainnet/outputs-at.json",
         "/address/bc1q9luv2de4z8mhg60mv0cx0d8s7wl3xzxq562pss" => "mainnet/address-empty.json",
-        "/address/bc1q9luv2de4z8mhg60mv0cx0d8s7wl3xzxq562pss/txs" => {
+        "/address/bc1q9luv2de4z8mhg60mv0cx0d8s7wl3xzxq562pss/txs?limit=25" => {
             "mainnet/address-empty-txs.json"
         }
         "/address/bc1q9luv2de4z8mhg60mv0cx0d8s7wl3xzxq562pss/utxo" => {
@@ -237,7 +237,7 @@ fn fixtures(req: &Req) -> Reply {
         "/address/tb1pd5lycwpxag9suvpwcuu974xj7tzf57jyqk3pr2c98e022r5s2zkqzg6xd2" => {
             "signet/address.json"
         }
-        "/address/tb1pd5lycwpxag9suvpwcuu974xj7tzf57jyqk3pr2c98e022r5s2zkqzg6xd2/txs/summary" => {
+        "/address/tb1pd5lycwpxag9suvpwcuu974xj7tzf57jyqk3pr2c98e022r5s2zkqzg6xd2/txs/summary?limit=25" => {
             "signet/address-summary.json"
         }
         "/address/tb1pd5lycwpxag9suvpwcuu974xj7tzf57jyqk3pr2c98e022r5s2zkqzg6xd2/utxo" => {

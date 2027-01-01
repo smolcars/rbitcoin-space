@@ -267,10 +267,10 @@ export const test = base.extend<{
 
 /** The chain `dev/regtest/regtest.py scenario` builds; every hash is fixed (docs/REGTEST.md). */
 export const chain = {
-  tip: { height: 110, hash: "3fa932c75119e4a4f4c4f5f43afe8fec03c5f3bc9b84fbadd1e96dd34bc6654d" },
+  tip: { height: 110, hash: "30d2689b68b4b60c88df3f07ede17d50e7671d8201baf03b62635eb4abc36e6e" },
   blocks: {
-    1: "55c72c83b6934bee3a62540b5bc7f0438e9dcefb03779b87e8456bc545171960",
-    106: "2ac64444e3172ee94aeeff3b09014b1d69b4daeccddac025d493332d54f6f145",
+    1: "398f9d84b7598e57a143b7afae66fbf978549664e78bed2544977082a17dd28a",
+    106: "633f2163aa0c1eb86363b5a551076b2f74310a77b95bbb2f6464bd9cab45e84d",
   },
   txs: {
     script_types: "44c64894ca2125fb361f286005f8e27d1c1846bfe00c692925ab4d6844721bbd",

@@ -47,6 +47,8 @@ export type ScriptType =
   | "v1_p2tr"
   | "op_return"
   | "multisig"
+  | "anchor"
+  | "empty"
   | "unknown";
 
 export interface Vout {
@@ -147,7 +149,7 @@ export interface RecentTx {
   txid: Hash;
   fee: number;
   vsize: number;
-  /** Total output value, sats. */
+  /** Sats: the outputs on the `transactions` topic; outputs plus fee from `/mempool/recent`. */
   value: number;
 }
 

@@ -288,11 +288,23 @@ fn apply_one(sql: &Sql<'_>, sh: ScriptHash, at: At, e: &Effect) -> Result<(), Er
     point(sql, sh, at)
 }
 
+/// Adds `rows`, in the order of the history, after the rows `hid` has of the same blocks: a list
+/// arrives in batches, and one may end partway through a block.
 fn insert_history(sql: &Sql<'_>, hid: i64, rows: &[HistoryRow]) -> Result<(), Error> {
     let mut insert = sql
-        .prepare("INSERT OR IGNORE INTO ledger_history (hid, height, txid) VALUES (?1, ?2, ?3)")?;
+        .prepare("INSERT INTO ledger_history (hid, height, place, txid) VALUES (?1, ?2, ?3, ?4)")?;
+    let mut free = sql.prepare(concat!(
+        "SELECT coalesce(max(place) + 1, 0) FROM ledger_history ",
+        "WHERE hid = ?1 AND height = ?2"
+    ))?;
+    let mut next: Option<(u32, i64)> = None;
     for r in rows {
-        insert.execute(params![hid, r.height, r.txid.to_byte_array()])?;
+        let place = match next {
+            Some((height, place)) if height == r.height => place,
+            _ => free.query_row(params![hid, r.height], |r| r.get(0))?,
+        };
+        insert.execute(params![hid, r.height, place, r.txid.to_byte_array()])?;
+        next = Some((r.height, place + 1));
     }
     Ok(())
 }
@@ -1030,31 +1042,29 @@ pub fn history_page(
         };
         // One row-value bound, so the read seeks straight to it: everything below the cursor, or
         // everything at or below the block.
-        let (height, txid) = match after {
-            None => (i64::from(at.height) + 1, [0; 32]),
+        let (height, place) = match after {
+            None => (i64::from(at.height) + 1, 0),
             Some(r) => {
-                let found = r.height <= at.height
-                    && sql
-                        .prepare(concat!(
-                            "SELECT 1 FROM ledger_history WHERE hid = ?1 AND height = ?2 ",
-                            "AND txid = ?3"
-                        ))?
-                        .query_row(params![hid, r.height, r.txid.to_byte_array()], |_| Ok(()))
-                        .optional()?
-                        .is_some();
-                if !found {
+                let place: Option<i64> = sql
+                    .prepare(concat!(
+                        "SELECT place FROM ledger_history WHERE hid = ?1 AND height = ?2 ",
+                        "AND txid = ?3"
+                    ))?
+                    .query_row(params![hid, r.height, r.txid.to_byte_array()], |r| r.get(0))
+                    .optional()?;
+                let Some(place) = place.filter(|_| r.height <= at.height) else {
                     return Ok(PageRead::CursorMissing);
-                }
-                (i64::from(r.height), r.txid.to_byte_array())
+                };
+                (i64::from(r.height), place)
             }
         };
         let mut stmt = sql.prepare(concat!(
             "SELECT height, txid FROM ledger_history WHERE hid = ?1 ",
-            "AND (height, txid) < (?2, ?3) ORDER BY height DESC, txid DESC LIMIT ?4"
+            "AND (height, place) < (?2, ?3) ORDER BY height DESC, place DESC LIMIT ?4"
         ))?;
         let rows = stmt
             .query_map(
-                params![hid, height, txid, i64::try_from(limit).unwrap_or(i64::MAX)],
+                params![hid, height, place, i64::try_from(limit).unwrap_or(i64::MAX)],
                 |r| {
                     Ok(HistoryRow {
                         height: int(r, 0)?,

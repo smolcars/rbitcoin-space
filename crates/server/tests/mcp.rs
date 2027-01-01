@@ -89,7 +89,7 @@ fn answer(pq: &str) -> Response {
             "address": ADDRESS, "chain_stats": stats(900, 400), "mempool_stats": stats(10, 30),
         }));
     }
-    if pq == format!("/address/{ADDRESS}/txs/summary") {
+    if pq == format!("/address/{ADDRESS}/txs/summary?limit=25") {
         let rows: Vec<Value> = (0..12)
             .map(|n| json!({ "txid": TXID, "height": 800_000 - n, "time": 1_700_000_000, "tx_position": 1, "value": -5 }))
             .collect();
@@ -608,7 +608,7 @@ async fn a_stateless_client_finds_and_calls_the_tools() {
     paths.dedup();
     let named = [
         format!("/address/{ADDRESS}"),
-        format!("/address/{ADDRESS}/txs/summary"),
+        format!("/address/{ADDRESS}/txs/summary?limit=25"),
         format!("/block/{TIP}"),
         "/block-height/800001".to_owned(),
         "/blocks/tip/hash".to_owned(),

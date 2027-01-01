@@ -447,18 +447,16 @@ impl Source for Fake {
 
 use node::esplora::model::TxSummary;
 
-/// Script `i`'s whole history at `height` in the node's list order: height, then txid bytes.
+/// Script `i`'s whole history at `height` in the node's list order: height, then place in the block.
 fn listed(fake: &Fake, i: usize, height: u32) -> Vec<HistoryRow> {
-    let mut rows: Vec<HistoryRow> = fake
-        .history(i, height)
+    fake.history(i, height)
         .into_iter()
+        .rev()
         .map(|r| HistoryRow {
             height: r.height,
             txid: r.txid,
         })
-        .collect();
-    rows.sort_unstable_by_key(node::electrum::history::order);
-    rows
+        .collect()
 }
 
 /// The whole history the ledger keeps for `i`, in the node's list order, read straight from the
@@ -472,7 +470,7 @@ async fn kept_history_of(store: &Store, sh: ScriptHash) -> Vec<HistoryRow> {
         .read(Read::Ledger, move |sql| {
             let mut stmt = sql.prepare(concat!(
                 "SELECT h.height, h.txid FROM ledger_history h JOIN ledger_scripts s ",
-                "ON h.hid = s.hid WHERE s.sh = ?1 ORDER BY h.height, h.txid"
+                "ON h.hid = s.hid WHERE s.sh = ?1 ORDER BY h.height, h.place"
             ))?;
             let rows = stmt
                 .query_map(crate::store::params![sh.to_byte_array()], |r| {
@@ -2114,6 +2112,48 @@ async fn a_reorg_below_the_lists_block_while_it_streams_starts_it_again() {
     assert!(matches!(r, Historied::Whole { .. }), "{r:?}");
     check_history(t.store(), &fake, "taken again").await;
     assert!(!kept_history(t.store(), 0).await.is_empty());
+}
+
+/// `0033_ledger_history_order.sql` over a history kept by an older server.
+#[tokio::test]
+async fn histories_kept_in_the_old_order_are_taken_again() {
+    let mut rng = Rng(212);
+    let fake = Fake::new(20, &mut rng);
+    let t = Temp::new();
+    fake.push_txs(pays(0, 4));
+    seed(t.store(), &fake, &script(0), false, 10, 0)
+        .await
+        .unwrap();
+    follow(t.store(), &fake).await.unwrap();
+    history(t.store(), &fake, sh(0), ROWS, NOBODY, NOW)
+        .await
+        .unwrap();
+    let before = tracked(t.store(), sh(0)).await.unwrap().unwrap();
+    assert!(matches!(before.history, History::Whole { .. }));
+    t.store()
+        .write(|sql| {
+            let text: &'static str =
+                include_str!("../store/migrations/0033_ledger_history_order.sql");
+            for stmt in text.split(';').filter(|s| !s.trim().is_empty()) {
+                sql.prepare(stmt)?.execute([])?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(history_table_rows(t.store()).await, 0);
+    assert_eq!(
+        unhistoried(t.store()).await.unwrap(),
+        vec![(sh(0), History::None, None)]
+    );
+    fake.push_txs(pays(0, 3));
+    follow(t.store(), &fake).await.unwrap();
+    let after = tracked(t.store(), sh(0)).await.unwrap().unwrap();
+    assert_eq!(after.totals.tx_count, before.totals.tx_count + 3);
+    history(t.store(), &fake, sh(0), ROWS, NOBODY, NOW)
+        .await
+        .unwrap();
+    check_history(t.store(), &fake, "taken again").await;
 }
 
 #[tokio::test]

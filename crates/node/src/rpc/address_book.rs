@@ -61,7 +61,9 @@ struct Entry {
     port: u16,
     /// Only a hint of the transport to try first, so it is kept as the text it came as and never
     /// built into a value: absent, or anything but a plain unsigned number, it says nothing, and
-    /// neither costs the book its row nor more memory than its own text.
+    /// neither costs the book its row nor more memory than its own text. Zero is a book that keeps
+    /// no services (rbitcoin since 0.11.0): V2 first then, since a round falls back to V1 from it
+    /// and a peer that speaks both would otherwise be counted as V1.
     #[serde(default)]
     services: Option<Box<RawValue>>,
 }
@@ -97,7 +99,7 @@ impl<'de> Deserialize<'de> for AddressBook {
                     *endpoints.entry(SocketAddr::new(ip, row.port)).or_default() |= row
                         .services
                         .and_then(|raw| raw.get().parse::<u64>().ok())
-                        .is_some_and(|services| services & P2P_V2 != 0);
+                        .is_some_and(|services| services == 0 || services & P2P_V2 != 0);
                 }
                 Ok(AddressBook(endpoints))
             }
@@ -154,9 +156,11 @@ mod tests {
             row(11, "2048"),
             row(12, "2048"),
             row(12, "1"),
+            // A book that keeps no services.
+            row(13, "0"),
         ];
         let book = serde_json::from_str::<AddressBook>(&format!("[{}]", rows.join(","))).unwrap();
-        assert_eq!(book.counts(), (12, 0));
+        assert_eq!(book.counts(), (13, 0));
         let mut v2: Vec<_> = book
             .into_endpoints()
             .filter_map(|(socket, v2)| v2.then_some(socket.to_string()))
@@ -164,7 +168,12 @@ mod tests {
         v2.sort();
         assert_eq!(
             v2,
-            ["192.0.2.11:18353", "192.0.2.12:18353", "192.0.2.1:18353"]
+            [
+                "192.0.2.11:18353",
+                "192.0.2.12:18353",
+                "192.0.2.13:18353",
+                "192.0.2.1:18353"
+            ]
         );
     }
 }

@@ -17,7 +17,7 @@ It sends no transaction or block and asks for none, relays nothing, and keeps no
 
 Bitcoin nodes speak the legacy transport in the clear (V1), the encrypted one of BIP 324 (V2), or both. Most accept both; rbitcoin accepts only V2, and older nodes only V1. A round that spoke one would not see the other's nodes, so it speaks both:
 
-- An endpoint is first tried on the transport its advertisement names: V2 when the address came with the service bit that says so (`P2P_V2`, bit 11), V1 otherwise. A seed from DNS comes with no such bit and is tried on V1 first; one from a node's address book comes with the bit that node heard.
+- An endpoint is first tried on the transport its advertisement names: V2 when the address came with the service bit that says so (`P2P_V2`, bit 11), V1 otherwise. A seed from DNS comes with no such bit and is tried on V1 first; one from a node's address book comes with the bit that node heard, or, from rbitcoin `0.11.0`, with no services at all, and is tried on V2 first.
 - When the connection opens and the handshake then fails in a way the wrong transport explains, the endpoint is tried once more on the other, over a new connection. From V1 that is a peer that hangs up. From V2 it is one that hangs up, answers with something that is not a key exchange, or says nothing.
 - An endpoint that does not accept the connection is not tried again. No endpoint gets more than two connections in a round, and it is counted once: as reached on the transport that worked, or as one failure. Of two failures the V1 one is kept, because only V1 can tell a node of another chain from a closed door.
 
