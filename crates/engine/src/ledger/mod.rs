@@ -835,8 +835,8 @@ pub async fn unhistoried(
 
 pub use self::db::PageRead;
 
-/// A page of `sh`'s whole history, newest first in the node's order (height, then txid bytes,
-/// both descending), as the node's Esplora pages it: as of block `asof` (one of the ledger's last
+/// A page of `sh`'s whole history, newest first in the node's order (height, then place in
+/// the block, both descending), as the node's Esplora pages it: as of block `asof` (one of the ledger's last
 /// [`UNDO_DEPTH`]) or the ledger's tip, after the row `after`, at most `limit` rows.
 pub async fn history_page(
     store: &Store,
@@ -866,12 +866,13 @@ pub async fn history_restarted(store: &Store) -> Result<(), store::Error> {
 }
 
 /// Rows in a page of the node's history (Esplora's page size).
-const PAGE: usize = 25;
+const PAGE: usize = node::esplora::SCRIPT_PAGE;
 
 /// The node's newest history page as window rows, newest first in block order, or `None` if any
 /// row is not a confirmed row at or below the anchor with its position. The window must be an
-/// exact prefix of the history: the node does not list a block's rows in block order, so a full
-/// page may end partway through its oldest block, and that block's rows are left out.
+/// exact prefix of the history in block order, which nodes before rbitcoin 0.11.0 do not list a
+/// block's rows in, and a full page may end partway through its oldest block: that block's rows
+/// are left out.
 fn page_rows(rows: Vec<node::esplora::model::TxSummary>, anchor: u32) -> Option<Vec<TxRow>> {
     let full = rows.len() >= PAGE;
     let mut rows: Vec<TxRow> = rows

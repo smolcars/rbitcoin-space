@@ -252,7 +252,7 @@ Why not the other calls:
 | Call | Why not, on every change |
 |---|---|
 | `getblocktemplate` | Only the first block, and 450 ms and 4.2 MB a call (measured). At one call per update that is about 175 MB a minute, more than the tracker's own listing, for an answer we already match (below) |
-| `getmempoolfeeratediagram` | Every chunk in order, but no txids: it cannot say which transaction is where. Our chunks match it: same count at every check, and the fixture test replays its top 118 points exactly |
+| `getmempoolfeeratediagram` | Every chunk in order (as a running total from rbitcoin `0.11.0`, which the client turns back into chunks), but no txids: it cannot say which transaction is where. Our chunks match it: same count at every check, and the fixture test replays its top 118 points exactly |
 | `getmempoolentry` | Has the chunk's fee and weight but not its members or order; it would have to be fetched again for every transaction whose chunk changes |
 
 ### Agreement with the node

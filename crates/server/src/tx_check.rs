@@ -74,6 +74,9 @@ struct Checked {
     known: Option<Value>,
 }
 
+/// `OP_1 <4e73>`, the one pay-to-anchor script.
+const PAY_TO_ANCHOR: [u8; 4] = [0x51, 0x02, 0x4e, 0x73];
+
 /// Esplora's name for an output script's form.
 fn kind(s: &Script) -> &'static str {
     if s.is_p2pkh() {
@@ -92,6 +95,10 @@ fn kind(s: &Script) -> &'static str {
         "p2pk"
     } else if s.is_multisig() {
         "multisig"
+    } else if s.as_bytes() == PAY_TO_ANCHOR {
+        "anchor"
+    } else if s.is_empty() {
+        "empty"
     } else {
         "unknown"
     }

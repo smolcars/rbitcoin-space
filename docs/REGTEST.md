@@ -50,9 +50,10 @@ The credentials are throwaway and fixed in [`dev/regtest/compose.yml`](../dev/re
 
 | Setting | Value |
 |---|---|
-| Image | `ghcr.io/rbitcoin-org/rbitcoin:0.10.0`, pinned by digest (`sha256:448c9971…5560cbf5d6`). Published by rbitcoin's release workflow for linux/amd64 and linux/arm64; its revision label is commit `c04e9fc7c213e6549691252d53086ecce8fa8265` (tag `v0.10.0`). The pin moves with each rbitcoin release |
+| Image | `ghcr.io/rbitcoin-org/rbitcoin:0.11.0`, pinned by digest (`sha256:ddf3a3d1…09b4b61d24`). Published by rbitcoin's release workflow for linux/amd64 and linux/arm64; its revision label is commit `31ebb680a01a1af5e7dd84635dcb82b455598104` (tag `v0.11.0`). The pin moves with each rbitcoin release |
 | Interfaces | JSON-RPC (`--rpc-listen`), Electrum (`--electrum-listen`), Esplora (`--esplora-listen`), all over TCP |
 | Address index | On (`--sh-index`) |
+| Connections | No cap per source address (`--esplora-max-conn-per-source=0`, `--electrum-max-conn-per-source=0`): every client comes from Docker's one gateway address |
 | Peers | None: `--no-seeds --no-listen` |
 | Tip age | `--max-tip-age` set to about 30 years, so relay stays on although scenario blocks carry past timestamps |
 | Data | A named volume, removed by `down` and `reset` |
@@ -88,7 +89,7 @@ So inputs come in three types only: P2WSH, P2SH and P2A. P2PKH, P2WPKH and P2TR 
 
 ## The scenario
 
-`scenario` starts from an empty chain and needs about 6 seconds. Block times are fixed (block *h* is at 2026-01-01T00:00:00Z plus *h* × 10 minutes), so every block hash and txid is the same on every run and on both architectures. Tests may hard-code them.
+`scenario` starts from an empty chain and needs about 6 seconds. Block times are fixed (block *h* is at 2026-01-01T00:00:00Z plus *h* × 10 minutes), so every block hash and txid is the same on every run and on both architectures. The block hashes belong to the pinned node, which builds the blocks: `0.11.0` changed them by stamping another version. Tests may hard-code them.
 
 | Height | Contents |
 |---|---|
@@ -106,10 +107,10 @@ The manifest it prints:
 
 ```json
 {
-  "tip": { "height": 110, "hash": "3fa932c75119e4a4f4c4f5f43afe8fec03c5f3bc9b84fbadd1e96dd34bc6654d" },
+  "tip": { "height": 110, "hash": "30d2689b68b4b60c88df3f07ede17d50e7671d8201baf03b62635eb4abc36e6e" },
   "blocks": {
-    "1": "55c72c83b6934bee3a62540b5bc7f0438e9dcefb03779b87e8456bc545171960",
-    "106": "2ac64444e3172ee94aeeff3b09014b1d69b4daeccddac025d493332d54f6f145"
+    "1": "398f9d84b7598e57a143b7afae66fbf978549664e78bed2544977082a17dd28a",
+    "106": "633f2163aa0c1eb86363b5a551076b2f74310a77b95bbb2f6464bd9cab45e84d"
   },
   "txs": {
     "script_types": "44c64894ca2125fb361f286005f8e27d1c1846bfe00c692925ab4d6844721bbd",
@@ -154,6 +155,6 @@ Measured 2026-11-11 with the v0.9.1 image, on an Apple Silicon Mac (Docker in a 
 The browser tests' `e2e` job runs this harness through [`web/scripts/e2e.sh`](../web/scripts/e2e.sh) ([`CI.md`](CI.md#how-it-stays-fast)):
 
 - **Through Compose and `regtest.py`, not a GitHub service container.** A service container cannot pass arguments to the image's entrypoint, and this node needs its flags. Services also start before checkout, so `compose.yml` would not exist yet.
-- **The image is pulled, not cached.** It is 11.9 MB compressed (`0.10.0`, linux/amd64; `nightly-20261122`'s was 11 MB), pinned by digest, and served from ghcr.io next to GitHub's runners; restoring a cached `docker save` would cost about as much as the pull.
+- **The image is pulled, not cached.** It is 13.9 MB compressed (`0.11.0`, linux/amd64; `0.10.0`'s was 11.9 MB), pinned by digest, and served from ghcr.io next to GitHub's runners; restoring a cached `docker save` would cost about as much as the pull.
 - **In parallel with the build.** The script starts `scenario` in the background, builds the server and frontend, then waits for it and `eval`s the output of `env`, so the node is off the critical path.
 - **One instance per run,** named `e2e-` and the script's process id with `REGTEST_PROJECT`, so runs on one machine never share a node. Tests that change the chain are the `*.mine.e2e.ts` files: they mine and pay through the node's RPC with helpers in [`web/e2e/regtest.ts`](../web/e2e/regtest.ts) that build transactions the harness's way, the hostile test runs `hostile` and the Stratum V2 test `tagged`.

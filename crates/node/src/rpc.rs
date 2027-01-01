@@ -443,7 +443,8 @@ impl Rpc {
 
     /// `getmempoolfeeratediagram`: every mining chunk in the mempool, in mining order.
     pub async fn mempool_feerate_diagram(&self) -> Result<Vec<ChunkPoint>, Error> {
-        self.call("getmempoolfeeratediagram", NO_PARAMS).await
+        let points = self.call("getmempoolfeeratediagram", NO_PARAMS).await?;
+        Ok(ChunkPoint::chunks(points))
     }
 
     /// `gettxspendingprevout`: the mempool spender of each outpoint, in the order given.

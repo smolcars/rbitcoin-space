@@ -448,13 +448,32 @@ pub struct ClusterChunk {
     pub txs: Vec<Txid>,
 }
 
-/// One point of `getmempoolfeeratediagram`: a single mining chunk, not a running total.
-/// Points come in mining order (decreasing modified feerate); negative-fee chunks are omitted.
+/// A mining chunk of `getmempoolfeeratediagram`, a single one and not a running total.
+/// They come in mining order (decreasing modified feerate); negative-fee chunks are omitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct ChunkPoint {
     pub weight: u64,
     #[serde(deserialize_with = "btc")]
     pub fee: Amount,
+}
+
+impl ChunkPoint {
+    /// The chunks of an answer. Since rbitcoin 0.11.0 its points are running totals from a first
+    /// one at zero, as Core's; before, each was a chunk already.
+    pub(super) fn chunks(points: Vec<Self>) -> Vec<Self> {
+        if points.first().is_none_or(|p| p.weight > 0) {
+            return points;
+        }
+        let steps = points.iter().zip(points.iter().skip(1));
+        steps
+            .filter_map(|(from, to)| {
+                Some(Self {
+                    weight: to.weight.checked_sub(from.weight)?,
+                    fee: to.fee.checked_sub(from.fee)?,
+                })
+            })
+            .collect()
+    }
 }
 
 /// One answer of `gettxspendingprevout`.
@@ -622,6 +641,20 @@ mod tests {
 
     fn a(s: &str) -> Result<u64, serde_json::Error> {
         serde_json::from_str::<A>(s).map(|a| a.0.to_sat())
+    }
+
+    #[test]
+    fn a_fee_diagram_is_its_chunks_whether_summed_or_not() {
+        let chunks = |s: &str| ChunkPoint::chunks(serde_json::from_str(s).unwrap());
+        let each = chunks(r#"[{"weight":400,"fee":0.00002},{"weight":600,"fee":0.00001}]"#);
+        assert_eq!(each.len(), 2);
+        // rbitcoin 0.11.0: totals from zero, the last chunk's fee prioritised below nothing.
+        let summed = chunks(
+            r#"[{"weight":0,"fee":0},{"weight":400,"fee":0.00002},{"weight":1000,"fee":0.00003},
+                {"weight":1400,"fee":0.000025}]"#,
+        );
+        assert_eq!(summed, each);
+        assert!(chunks("[]").is_empty() && chunks(r#"[{"weight":0,"fee":0}]"#).is_empty());
     }
 
     #[test]

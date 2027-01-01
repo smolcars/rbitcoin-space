@@ -10,7 +10,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
-use bitcoin::hashes::Hash;
 use bitcoin::{BlockHash, Txid};
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -24,13 +23,6 @@ pub struct Row {
     pub txid: Txid,
 }
 
-/// The order rbitcoin lists a history in: height, then the txid's bytes in internal order, both
-/// ascending (`apply_history_filter` in rbitcoin's `scripthash.rs`; its Esplora pages are the
-/// same order reversed). Checked on every row, so a node that lists otherwise is an error.
-pub fn order(r: &Row) -> (u32, [u8; 32]) {
-    (r.height, r.txid.to_byte_array())
-}
-
 /// What a whole read moved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Listed {
@@ -40,8 +32,9 @@ pub struct Listed {
 }
 
 /// Reads the confirmed history of `sh` as of block `at` (height `at_height`) from the Electrum
-/// server at `addr`, giving `sink` at most `batch` rows at a time, in the node's order. `sink`
-/// returns `false` to stop; the read then ends with [`Error::Disconnected`]. The whole read must
+/// server at `addr`, giving `sink` at most `batch` rows at a time, in the node's order: height
+/// ascending (a list that is not is an error), then within a block its own order, which is the
+/// transactions' order in the block since rbitcoin 0.11.0 and their txids' before. `sink` returns `false` to stop; the read then ends with [`Error::Disconnected`]. The whole read must
 /// finish within `deadline`. A refusal is [`Error::Server`] with the node's message.
 pub fn list(
     addr: &str,
@@ -98,7 +91,7 @@ pub fn list(
         batch: batch.max(1),
         sink,
         rows: 0,
-        last: None,
+        last: 0,
         tip: None,
         error: None,
         stopped: false,
@@ -181,7 +174,7 @@ struct State<'a> {
     batch: usize,
     sink: &'a mut dyn FnMut(Vec<Row>) -> bool,
     rows: u64,
-    last: Option<(u32, [u8; 32])>,
+    last: u32,
     tip: Option<String>,
     error: Option<RpcError>,
     stopped: bool,
@@ -247,17 +240,15 @@ impl<'de> Visitor<'de> for Rows<'_, '_> {
                 .ok()
                 .filter(|h| (1..=s.at_height).contains(h))
                 .ok_or_else(|| de::Error::custom("a row outside the chain asked"))?;
-            let row = Row {
+            if height < s.last {
+                return Err(de::Error::custom("rows out of height order"));
+            }
+            s.last = height;
+            s.rows += 1;
+            out.push(Row {
                 height,
                 txid: item.tx_hash,
-            };
-            let key = order(&row);
-            if s.last.is_some_and(|l| l >= key) {
-                return Err(de::Error::custom("rows out of the node's order"));
-            }
-            s.last = Some(key);
-            s.rows += 1;
-            out.push(row);
+            });
             if out.len() >= s.batch {
                 let full = std::mem::replace(&mut out, Vec::with_capacity(s.batch));
                 if !(s.sink)(full) {
@@ -271,5 +262,67 @@ impl<'de> Visitor<'de> for Rows<'_, '_> {
             return Err(de::Error::custom("stopped"));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    use bitcoin::hashes::Hash;
+    use std::net::TcpListener;
+
+    /// What [`list`] makes of a node that lists `rows` (height, a byte naming the txid), pinned to
+    /// block 9, two rows a batch.
+    fn listed(rows: &[(u32, u8)]) -> Result<Vec<(u32, u8)>, Error> {
+        let at = BlockHash::from_byte_array([9; 32]);
+        let items: Vec<_> = rows
+            .iter()
+            .map(|(height, id)| {
+                let txid = Txid::from_byte_array([*id; 32]).to_string();
+                serde_json::json!({"height": height, "tx_hash": txid})
+            })
+            .collect();
+        let reply = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": items,
+            "chain_tip": at.to_string(), "chain_tip_height": 9});
+        let node = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = node.local_addr().unwrap().to_string();
+        let answer = std::thread::spawn(move || {
+            let (mut peer, _) = node.accept().unwrap();
+            let mut asked = BufReader::new(peer.try_clone().unwrap());
+            let mut line = String::new();
+            asked.read_line(&mut line).unwrap();
+            asked.read_line(&mut line).unwrap();
+            writeln!(
+                peer,
+                "{{\"id\":0,\"result\":[\"rbitcoin\",\"1.4\"]}}\n{reply}"
+            )
+            .unwrap();
+        });
+        let mut got = Vec::new();
+        let sh = ScriptHash::from_script(bitcoin::Script::new());
+        let read = list(&addr, &sh, at, 9, Duration::from_secs(5), 2, &mut |batch| {
+            assert!(batch.len() <= 2);
+            got.extend(batch.iter().map(|r| (r.height, r.txid.to_byte_array()[0])));
+            true
+        });
+        answer.join().unwrap();
+        read.map(|l| {
+            assert_eq!(l.rows, got.len() as u64);
+            got
+        })
+    }
+
+    #[test]
+    fn a_block_s_rows_are_taken_in_the_order_the_node_lists_them() {
+        // By place in the block (rbitcoin 0.11.0), and by txid (before it).
+        for rows in [
+            [(3, 7), (5, 9), (5, 1), (5, 4), (8, 2)],
+            [(3, 7), (5, 1), (5, 4), (5, 9), (8, 2)],
+        ] {
+            assert_eq!(listed(&rows).unwrap(), rows);
+        }
+        let back = listed(&[(5, 1), (3, 2)]);
+        assert!(matches!(back, Err(Error::Protocol(_))), "{back:?}");
     }
 }

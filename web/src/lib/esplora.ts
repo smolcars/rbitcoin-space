@@ -47,6 +47,8 @@ export type ScriptType =
   | "v1_p2tr"
   | "op_return"
   | "multisig"
+  | "anchor"
+  | "empty"
   | "unknown";
 
 export interface Vout {
@@ -147,7 +149,7 @@ export interface RecentTx {
   txid: Hash;
   fee: number;
   vsize: number;
-  /** Total output value, sats. */
+  /** Sats in, so outputs plus fee; rbitcoin before 0.11.0 leaves the fee out. */
   value: number;
 }
 

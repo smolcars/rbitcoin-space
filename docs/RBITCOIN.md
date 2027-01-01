@@ -1,10 +1,33 @@
 # What we rely on from rbitcoin
 
-**The explorer needs rbitcoin `nightly-20261122` (commit `e0b2c68`) or later**, and is tested against release `0.10.0` only (commit `c04e9fc`, image `ghcr.io/rbitcoin-org/rbitcoin:0.10.0@sha256:448c99710b4034113709d85a07746d13e61e386de3d7999a54884a5560cbf5d6`, [`REGTEST.md`](REGTEST.md)). A v0.9.2 node, or any build before rbitcoin PR 1671, reads Esplora's `/scripthash/:hash` byte-reversed and answers the explorer's scripthash questions with empty histories: it is not supported. The pin moves with each rbitcoin release. When it moves, re-check this page. Facts below dated before 2026-11-22 were read from v0.9.1 or v0.9.2 or measured on nodes running them, and say so; the interfaces they describe are unchanged unless the tables below say otherwise.
+**The explorer needs rbitcoin `nightly-20261122` (commit `e0b2c68`) or later**, and is tested against release `0.11.0` only (commit `31ebb68`, image `ghcr.io/rbitcoin-org/rbitcoin:0.11.0@sha256:ddf3a3d1090b79e10597a2bdc747a22c2cc6abe1cbeb2bf5ee5bd609b4b61d24`, [`REGTEST.md`](REGTEST.md)). A v0.9.2 node, or any build before rbitcoin PR 1671, reads Esplora's `/scripthash/:hash` byte-reversed and answers the explorer's scripthash questions with empty histories: it is not supported. The pin moves with each rbitcoin release. When it moves, re-check this page. Facts below dated before 2026-11-22 were read from v0.9.1 or v0.9.2 or measured on nodes running them, and say so; the interfaces they describe are unchanged unless the tables below say otherwise.
 
 What the required node gives that v0.9.2 did not, and the explorer relies on: `GET /block/:hash/txs/summary` ([below](#listing-a-blocks-transactions)), a tip announced only once the block can be served (PR 1577, [the wishlist](#upstream-wishlist)), totals above `--max-sh-creates` on its Esplora unix socket (PR 1628, [below](#totals-of-large-addresses)), and scripthashes in digest order ([below](#scripthash-order)).
 
 Upstream references, at commit `e0b2c68`: [`COMPAT.md`](https://github.com/rbitcoin-org/rbitcoin/blob/e0b2c688487b7699c9d64bcf678b308cf34978b7/COMPAT.md), `docs/rpc.md`, `docs/lightning.md` and [`docs/esplora-openapi.yaml`](https://github.com/rbitcoin-org/rbitcoin/blob/e0b2c688487b7699c9d64bcf678b308cf34978b7/docs/esplora-openapi.yaml).
+
+## What `0.11.0` changed
+
+The pin was `0.10.0` before it; release `0.11.0` (tag `v0.11.0`) is 2,150 commits later. Read from upstream's `CHANGELOG.md`, its upgrade guide and `COMPAT.md` for that range, and checked on regtest in Docker on 2027-01-01 (the scenario, the browser tests, the ledger's tests against a node). Only changes to Esplora, Electrum, RPC, the mempool, regtest and the store are listed. An explorer before this pin cannot take a large address's whole history from `0.11.0`; the explorer with these changes works with both.
+
+| Change | What it means for the explorer |
+|---|---|
+| A block's transactions come in **block order** in Electrum's `get_history`, `/internal/…/history` and Esplora's history pages; before, by txid bytes (2874) | The reader of whole histories refused such a list. It now checks heights only, and the store keeps each row's place in its block; lists kept in the old order are taken again once ([below](#the-whole-history-of-a-large-address), [`STORE.md`](STORE.md#ledger)) |
+| Without `?limit=`, `/txs` holds 50 rows in all, mempool rows included, and `/txs/summary` 5,000; they held up to 50 and then 25 confirmed, and 25. New `?limit=` and `?order=` | The explorer sends `?limit=25` on both, which sets the confirmed part, so its API is unchanged. An older node ignores it and answers 25 |
+| Electrum's outpoint status has protocol 1.7's shape: `{}`, `funder_height`, `spender_txhash` and `spender_height`, without `spent` | `OutpointStatus::parse` (`crates/node/src/electrum/types.rs`) reads both shapes. No server feature subscribes to an outpoint |
+| `getmempoolfeeratediagram` is Core's running total, from `{0, 0}`; before, one point per chunk | The RPC client turns it back into chunks and reads both. Only `projected_watch` asks for it |
+| `getnodeaddresses` answers a random sample, with `services` always 0 | The network observer tries an address without services on V2 first ([`OBSERVER.md`](OBSERVER.md)) |
+| Esplora names two more `scriptpubkey_type`s, `anchor` and `empty`, and no longer takes a 34-byte program ending in `ae` or `af` for `multisig` | `/api/v1/tx/check` and the frontend's types know both |
+| `/mempool/recent`'s `value` is the sum of the inputs (outputs and fee); before, of the outputs | Passed on as given |
+| A malformed hash or address is `400`, not `404`; the `404` texts are `Transaction not found` and `Block not found` | None: requests are parsed before the node is asked, and errors are in our words |
+| At most 16 connections from one address to each of the TCP Esplora and Electrum listeners (`--esplora-max-conn-per-source`, `--electrum-max-conn-per-source`, 0 for no cap). Loopback and unix sockets are not capped | A node reached over TCP from another host or container needs `--esplora-max-conn-per-source=0` ([`DEPLOY.md`](DEPLOY.md#the-node-on-another-host)). The regtest harness turns both off |
+| `pruneheight` is the first height kept; before, the last one pruned | The backfill leaves out that one block on a pruned node ([`STORE.md`](STORE.md#backfill)) |
+| RPC listens while the node catches up, and mempool calls answer `-10` until its pool is ready | The tracker retries, as on any refusal |
+| Regtest blocks are stamped version `0x20000000` | The scenario's block hashes changed; its txids and addresses did not ([`REGTEST.md`](REGTEST.md)) |
+| `--test-activation-height hashstone@<height>` is refused at startup: Waystone took Hashstone's place | Shrincsnet stays on its nightly ([below](#a-newer-node-shrincsnet)) |
+| The store schema is still 31, but the address index writes files `0.10` cannot read | A node rolled back to `0.10` must re-sync or rebuild its address index |
+
+Upstream also advises one rebuild of an address index written by `0.10` or earlier (`RBITCOIN_SH_FORCE_REBUILD=1` on one start), since in rare cases it missed a payment. Address lookups are down while it runs, which takes hours on mainnet.
 
 ## What `0.10.0` changed
 
@@ -20,14 +43,17 @@ The live nodes and the pin were `nightly-20261122` before it; release `0.10.0` (
 
 ## A newer node: Shrincsnet
 
-Shrincsnet ([`DEPLOY.md`](DEPLOY.md#shrincsnet)) is the one network that needs a node newer than the pin: `master` from 2026-12-23, which has custom signets with their own block time and Hashstone, the proposal under test (upstream PR 2769). Checked on 2026-12-23 with `nightly-20261223` beside Shrincsnet's own node: with `hashstone@1` it synced the new chain, its spends with each of the three key types included, to the same tip and followed it. What the explorer meets on that build:
+Shrincsnet ([`DEPLOY.md`](DEPLOY.md#shrincsnet)) is the one network that needs a node other than the pin: a nightly of `master` from 2026-12-23, which has custom signets with their own block time and Hashstone, the proposal under test (upstream PR 2769). Checked on 2026-12-23 with `nightly-20261223` beside Shrincsnet's own node: with `hashstone@1` it synced the new chain, its spends with each of the three key types included, to the same tip and followed it.
+
+`0.11.0` has no Hashstone: it refuses the flag, and without it follows the chain as a node that does not know the proposal. Checked on 2027-01-01, side by side: `0.11.0` without the flag and the nightly with it synced to the same block 5,407 and answered the seven recorded transactions of `fixtures/hashstone/shrincsnet.json` alike. But such a node does not check the post-quantum rules, and its mempool policy refuses spends of witness programs it does not know (read in its source, not run), so unconfirmed post-quantum spends would be missing from the explorer and a broadcast of one would fail.
+
+What the explorer meets on the nightly:
 
 | What the node does | What it means for the explorer |
 |---|---|
 | `getblockchaininfo` says `chain` `signet` for every signet, with the challenge in `signet_challenge` | The server compares the challenge with Shrincsnet's, so another signet behind `SHRINCSNET_*` is refused as the wrong network ([`LOGGING.md`](LOGGING.md)) |
 | A custom signet keeps the two-week target timespan, so with 150-second blocks its difficulty period is 8,064 blocks | The difficulty answer, the block-time bars and the mining page's retargets take the period from the network's rules (`crates/engine/src/difficulty.rs`) |
-| Esplora answers a P2MR output (`OP_2` and 32 bytes) as `scriptpubkey_type` `unknown`, or `multisig` when its last byte is `ae` or `af`, with its `tb1z…` address | The transaction page reads the script itself, so it names the output P2MR, and says which keys signed a leaf of version `0xc2` ([`FRONTEND.md`](FRONTEND.md#kinds-of-key-on-shrincsnet)); the address page and the search read the address and name it P2MR too |
-| Electrum's outpoint status has protocol 1.7's shape (`{}`, `funder_height`, `spender_txhash`), without `spent` | `OutpointStatus::parse` (`crates/node/src/electrum/types.rs`) expects `spent` and would refuse it. No server feature subscribes to an outpoint today; the parser must learn the new shape before one does, or before the pin moves past `0.10` |
+| Esplora answers a P2MR output (`OP_2` and 32 bytes) as `scriptpubkey_type` `unknown`, or, before `0.11.0`, `multisig` when its last byte is `ae` or `af`, with its `tb1z…` address | The transaction page reads the script itself, so it names the output P2MR, and says which keys signed a leaf of version `0xc2` ([`FRONTEND.md`](FRONTEND.md#kinds-of-key-on-shrincsnet)); the address page and the search read the address and name it P2MR too |
 
 ## What `nightly-20261122` changed
 
@@ -160,7 +186,7 @@ Mainnet, 54,297 transactions in the mempool, client and node on the same private
 - **Fee estimates are a 10-minute inclusion product,** not Core's historical estimator.
 - **rbitcoin's mempool policy is libre-relay class:** 0.1 sat/vB minimum, no dust limit, full RBF. Do not assume Core's standardness rules in the UI.
 - **A malformed entry in `/internal/txs/outspends/by-outpoint` is answered as unspent,** not as an error (200 with `{"spent":false}`). Build the entries from typed values only, so a bad one cannot be sent.
-- **`getmempoolfeeratediagram` returns one point per chunk,** in mining order, not Core's running total.
+- **`getmempoolfeeratediagram` returns Core's running total,** one point after each chunk in mining order, from `0.11.0`; before it, each chunk's own fee and size. The RPC client gives chunks either way.
 - **`getblock` verbosity 2 carries every transaction's fee** (the coinbase has none). Its `vsize` is the plain BIP141 size, not adjusted for sigops. `/block/:hash/txs/summary` gives the coinbase a fee of 0 and weight instead of vsize; the listing turns both into `getblock`'s shape.
 - **`getmininginfo.networkhashps` does not fit a `u64`** on mainnet.
 - **`getblocktemplate` on signet needs the `signet` rule;** mainnet and testnet4 accept it too, so we always send it.
@@ -217,7 +243,7 @@ The explorer keeps every transaction id of a kept large address itself ([`STORE.
 
 **Its cap.** It is an unpaged join, so `--max-sh-creates` refuses it like totals, with `{"code": 1, "message": "scripthash join exceeds --max-sh-creates (<n> creates, cap <N>)"}`; `--heavy-sh-creates` queues it behind other heavy joins. A height window starting above 0 takes another path in the node, which from `nightly-20261122` takes the cap too; the explorer does not use it. Unchanged in `nightly-20261122`.
 
-**The order, and what we rely on.** The node sorts the list by height, then by the txid's 32 bytes in internal order (the reverse of the hex shown), both ascending (`apply_history_filter`, `HistoryOrder::HeightAsc`). Its Esplora chain pages (`/txs/chain`, `/txs`, `/txs/summary`) are the same order reversed: height descending, then txid bytes descending (`HistoryOrder::NewestFirst`), and a `last_seen_txid` cursor continues after that txid in it. So a list sorted that way pages exactly as the node does, whatever the transactions' positions in their blocks. The explorer checks the order on every row as it reads and refuses a list that breaks it. Verified on a real v0.9.2 on regtest: the node's list, its chain pages read to the end, and the explorer's kept list were identical, with up to 12 rows sharing a block, before and after a two-block reorg (`cargo test -p engine -- --ignored ledger::tests::regtest::whole_histories_equal_the_nodes_across_a_reorg`).
+**The order, and what we rely on.** The node lists by height, and a block's transactions in block order, both ascending. Its Esplora chain pages (`/txs/chain`, `/txs`, `/txs/summary`) are the same order reversed, and a `last_seen_txid` cursor continues after that txid in it. So a list kept as it came, with the rows of later blocks added in block order, pages exactly as the node does. Before `0.11.0` the node sorted a block's transactions by the txid's bytes instead: the explorer keeps such a list as it came too, and only the blocks it adds afterwards may be ordered differently from that node's own pages. The explorer checks on every row that the height does not go down and refuses a list that breaks it; it cannot check the order within a block. Verified on `0.11.0` on regtest: the node's list, its chain pages read to the end, and the explorer's kept list were identical, with up to 12 rows sharing a block, before and after a two-block reorg (`cargo test -p engine -- --ignored ledger::tests::regtest::whole_histories_equal_the_nodes_across_a_reorg`).
 
 **Measured on signet** (2026-11-14, read-only, one request at a time; the owner's node, cap off), twice: first the list alone, read and written into SQLite in batches of 10,000 rows, pinned to block 330,808; then the server's own path (`NET=SIGNET cargo run --release -p engine --example history_list -- <script hex>` under `/usr/bin/time -l`: the script seeded into a fresh store, then `ledger::history`), pinned to block 330,810. Peak memory is the whole measuring process's resident size.
 

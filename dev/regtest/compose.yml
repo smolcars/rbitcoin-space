@@ -1,4 +1,4 @@
-# rbitcoin 0.10.0 on regtest. Run it through regtest.py, which picks a project
+# rbitcoin 0.11.0 on regtest. Run it through regtest.py, which picks a project
 # name per checkout so parallel instances never collide.
 name: ${REGTEST_PROJECT:?run dev/regtest/regtest.py, or set REGTEST_PROJECT}
 
@@ -6,7 +6,7 @@ services:
   node:
     # Multi-arch (linux/amd64, linux/arm64) release image, the build the explorer is tested against,
     # pinned by digest.
-    image: ${REGTEST_IMAGE:-ghcr.io/rbitcoin-org/rbitcoin:0.10.0@sha256:448c99710b4034113709d85a07746d13e61e386de3d7999a54884a5560cbf5d6}
+    image: ${REGTEST_IMAGE:-ghcr.io/rbitcoin-org/rbitcoin:0.11.0@sha256:ddf3a3d1090b79e10597a2bdc747a22c2cc6abe1cbeb2bf5ee5bd609b4b61d24}
     command:
       - --network=regtest
       - --no-seeds
@@ -20,6 +20,9 @@ services:
       - --rpc-cookie-perms=all
       - --electrum-listen=0.0.0.0:50001
       - --esplora-listen=0.0.0.0:3000
+      # Every client reaches a published port from Docker's one gateway address; the default is 16.
+      - --esplora-max-conn-per-source=0
+      - --electrum-max-conn-per-source=0
     configs:
       - source: cookie
         target: /run/rpc.cookie

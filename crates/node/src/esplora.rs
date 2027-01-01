@@ -28,7 +28,8 @@ use serde::de::DeserializeOwned;
 pub use crate::http::Endpoint;
 pub use error::{Error, ScriptSize};
 pub use route::{
-    BlockTxsStart, MAX_OUT_POSITIONS, OutPosition, OutPositions, Route, ScriptHash, ScriptRef,
+    BlockTxsStart, MAX_OUT_POSITIONS, OutPosition, OutPositions, Route, SCRIPT_PAGE, ScriptHash,
+    ScriptRef,
 };
 
 use crate::http::Transport;
