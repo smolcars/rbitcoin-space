@@ -293,16 +293,15 @@ fn apply_one(sql: &Sql<'_>, sh: ScriptHash, at: At, e: &Effect) -> Result<(), Er
 fn insert_history(sql: &Sql<'_>, hid: i64, rows: &[HistoryRow]) -> Result<(), Error> {
     let mut insert = sql
         .prepare("INSERT INTO ledger_history (hid, height, place, txid) VALUES (?1, ?2, ?3, ?4)")?;
+    let mut free = sql.prepare(concat!(
+        "SELECT coalesce(max(place) + 1, 0) FROM ledger_history ",
+        "WHERE hid = ?1 AND height = ?2"
+    ))?;
     let mut next: Option<(u32, i64)> = None;
     for r in rows {
         let place = match next {
             Some((height, place)) if height == r.height => place,
-            _ => sql
-                .prepare(concat!(
-                    "SELECT coalesce(max(place) + 1, 0) FROM ledger_history ",
-                    "WHERE hid = ?1 AND height = ?2"
-                ))?
-                .query_row(params![hid, r.height], |r| r.get(0))?,
+            _ => free.query_row(params![hid, r.height], |r| r.get(0))?,
         };
         insert.execute(params![hid, r.height, place, r.txid.to_byte_array()])?;
         next = Some((r.height, place + 1));

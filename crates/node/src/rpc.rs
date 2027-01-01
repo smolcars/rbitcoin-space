@@ -355,7 +355,7 @@ impl Rpc {
     }
 
     /// `getnetworkhashps` over the `blocks` blocks ending at `height` (the tip when `None`).
-    /// `blocks == 0` means since the last difficulty change.
+    /// `blocks` is at least 1: rbitcoin 0.11.0 refuses 0.
     pub async fn network_hash_ps(&self, blocks: u32, height: Option<u32>) -> Result<f64, Error> {
         let height = height.map_or(-1, i64::from);
         self.call("getnetworkhashps", (blocks, height)).await
